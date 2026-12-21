@@ -321,20 +321,24 @@ class Driver:
         self.quiesce()
 
     def deinit(self):
-        """airoha_ppe_deinit(): engine off + BUSY clear before the
-        coherent table is freed."""
+        """airoha_ppe_deinit(): engine off, BUSY clear (twice) before the
+        coherent table is freed. Returns True when the table may be freed;
+        False means it is leaked on purpose (a timeout is not quiescence)."""
         self.engine(False)
-        self.wait_idle()
+        ok = self.wait_idle()
+        return ok and not self.busy()
 
     def wait_idle(self):
-        waited = 0
+        waited, ok = 0, True
         while self.h.rd(GLO_CFG) & GLO_BUSY:
             if waited >= BUSY_TIMEOUT_MS * 1000:
                 self.c["engine_busy_timeout"] += 1
+                ok = False
                 break
             self.h.tick(BUSY_POLL_US)
             waited += BUSY_POLL_US
         self.h.tick(1000)                   # usleep_range(1000, 2000)
+        return ok
 
     def wipe(self):
         bound, ok = 0, True
@@ -599,15 +603,55 @@ def v_unload_reload(prof):
     starts through the same wipe + verify gate."""
     h, d = _bound_world(prof)
     h.packet(3)
-    d.deinit()
+    may_free = d.deinit()
     engine_after_unload = d.engine_on()
     gap = h.packet(3)                        # table kept, engine stopped
     d2 = Driver(h, sram_n=8, dram_idx=(SRAM_N + 5,))   # module reload
     res = d2.flush()
     out = _flush_outcome(h, d2, res, [3, SRAM_N + 5])
     out.update(engine_on_after_unload=engine_after_unload,
-               fwd_after_unload=gap)
+               fwd_after_unload=gap, table_may_be_freed=may_free)
     return out
+
+
+def v_unload_busy_stuck(prof):
+    """rmmod while BUSY never clears: the coherent table must NOT be freed
+    (the engine may still own it); it is leaked instead."""
+    p = copy.copy(PROFILES[prof])
+    p.busy_covers_wb, p.late_wb, p.wb_delay_ms = True, "unbounded", None
+    h = Ppe(p)
+    d = Driver(h, sram_n=8)
+    h.wr(GLO_CFG, GLO_EN)
+    d.sram_write(3, entry(ST_BIND, gem=0x101, tcont=1))
+    h.packet(3)
+    may_free = d.deinit()
+    return dict(table_may_be_freed=may_free, engine_on=d.engine_on(),
+                busy_timeouts=d.c["engine_busy_timeout"] > 0)
+
+
+def v_destroy(prof):
+    """Firewall rule removed: FLOW_CLS_DESTROY of a bound entry. In-place
+    invalidate alone may be undone by a write-back; the gate stops the
+    engine first, so no stale forwarding even on the same GEM."""
+    h, d = _bound_world(prof)
+    h.packet(3)
+    d.quiesce()                              # airoha_ppe_en7523_flow_destroyed()
+    d.sram_write(3, [0] * WORDS)             # in-place invalidate
+    gap = h.packet(3)
+    res = d.flush()
+    out = _flush_outcome(h, d, res, [3, SRAM_N + 5])
+    out["fwd_during_destroy_gap"] = gap
+    return out
+
+
+def v_destroy_inplace_only(prof):
+    """Same event handled by the old in-place delete alone (exp3): shows the
+    stale window the gate closes."""
+    h, d = _bound_world(prof)
+    h.packet(3)
+    d.sram_write(3, [0] * WORDS)
+    h.tick(10_000)
+    return dict(fwd_after_inplace_delete=h.packet(3))
 
 
 VECTORS = [
@@ -637,6 +681,12 @@ VECTORS = [
     ("PPE-RACE-01", "bind vs flush ordering", v_race),
     ("PPE-UNLOAD-01", "module unload with bound entries, then reload",
      v_unload_reload),
+    ("PPE-UNLOAD-02", "unload while BUSY never clears: table is leaked, "
+     "not freed", v_unload_busy_stuck),
+    ("PPE-DESTROY-01", "firewall rule removed: DESTROY of a bound entry "
+     "stops the engine first", v_destroy),
+    ("PPE-DESTROY-02", "same event with the old in-place delete only "
+     "(shows the stale window)", v_destroy_inplace_only),
     ("PPE-AGE-01", "hardware aging of a bound entry (UNVERIFIED)", v_aging),
     ("PPE-DMA-01", "DRAM table addressing (VERIFIED-SRC)", v_dma_layout),
 ]
@@ -667,6 +717,19 @@ def check_safety(vecs):
                     fails.append("%s/%s: stuck BUSY did not latch the fault"
                                  % (v["id"], prof))
             continue
+        if v["id"] == "PPE-UNLOAD-02":
+            for prof, r in v["expect_by_profile"].items():
+                if r["table_may_be_freed"]:
+                    fails.append("%s/%s: table freed although BUSY never "
+                                 "cleared" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-DESTROY-02":
+            continue            # documents the old behaviour, no claim
+        if v["id"] == "PPE-DESTROY-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["fwd_during_destroy_gap"] not in (None, "cpu"):
+                    fails.append("%s/%s: forwarding after DESTROY"
+                                 % (v["id"], prof))
         if v["id"] == "PPE-UNLOAD-01":
             for prof, r in v["expect_by_profile"].items():
                 if r["engine_on_after_unload"] or r["fwd_after_unload"] not in (None, "cpu"):

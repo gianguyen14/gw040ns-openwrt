@@ -21,9 +21,9 @@ modem), `DEFERRED`.
 | ID | Sev | Issue | Evidence | Status |
 |---|---|---|---|---|
 | H-01 | P0 | FOE SRAM/DRAM synchronisation: cannot prove that a stopped engine never writes back | UNVERIFIED (profiles) | BLOCKED |
-| H-02 | P0 | In-place delete of a bound entry under traffic (firewall reload, flow teardown) is not reliable under a full-entry write-back | MODEL-TESTED (`PPE-BIND-01`) | OPEN |
+| H-02 | P0 | In-place delete of a bound entry under traffic (firewall rule removed, flow teardown) is not reliable under a full-entry write-back | MODEL-TESTED (`PPE-BIND-01`, `PPE-DESTROY-01/02`) | MITIGATED (exp4b); restart still depends on H-01 |
 | H-03 | P0 | PPPoE session / VLAN / MAC change did not stop the engine | VERIFIED-SRC | FIXED (exp4), MODEL-TESTED |
-| H-04 | P0 | `airoha_ppe_deinit()` left the engine running on freed DMA memory | VERIFIED-SRC | FIXED (exp4), MODEL-TESTED |
+| H-04 | P0 | `airoha_ppe_deinit()` left the engine running on freed DMA memory; a BUSY timeout was not treated as unproven | VERIFIED-SRC | FIXED (exp4, exp4b: table leaked on timeout), MODEL-TESTED |
 | H-05 | P0 | Global `en7523_ppe` pointed at freed devm memory after a failed probe | VERIFIED-SRC | FIXED (exp4) |
 | H-06 | P0 | BUSY timeout was only counted, the engine restarted anyway | VERIFIED-SRC | FIXED (exp4), MODEL-TESTED |
 | H-07 | P0 | Userspace fail-open: missing debugfs / counters read as 0 or "ok"; `validate` exit code lost in a pipeline | VERIFIED-SRC | FIXED (exp4), tested |
@@ -31,8 +31,9 @@ modem), `DEFERRED`.
 | H-09 | P1 | Egress fields vs stock: PCP, SHAPER, PSE_QOS, SP_TAG, TX magic | VERIFIED-STOCK-RE for the layout | OPEN (silicon) |
 | H-10 | P1 | QDMA1 back-pressure (58c59825) | VERIFIED-STOCK-RE (partial) | DEFERRED |
 | H-11 | P1 | IPv4 TCP/UDP checksum and NAT rewrite done by the PPE | INFERRED | BLOCKED |
-| H-12 | P2 | `preflight` does not refuse when `tc` is missing | VERIFIED-SRC | OPEN |
-| H-13 | P2 | Twin has no packet-level datapath | n/a | OPEN (twin) |
+| H-12 | P2 | `preflight` did not refuse when `tc` was missing or failed; the image had no `tc` | VERIFIED-SRC | FIXED (exp4b), tested |
+| H-13 | P2 | Twin has no packet-level datapath, concurrency or counters | n/a | OPEN (twin); hand-over in `docs/twin-handoff.md` |
+| H-14 | P1 | Nothing on silicon yet: SRAM port with EN=0 and idle BUSY behaviour are unmeasured | UNVERIFIED | BLOCKED: RAM-boot diagnostic image (`gw040ns-ppe-diag`) prepared, not run |
 
 ## 2. P0
 
@@ -87,22 +88,37 @@ write-backs and no BUSY timeouts over many cycles under load supports the
 `believed` profile. It still would not prove an upper bound; it only makes the
 unbounded profiles unlikely.
 
-### H-02 In-place delete under traffic
+### H-02 In-place delete under traffic (mitigated)
 
 `PPE-BIND-01` shows that under profiles where the write-back restores the
 whole entry (`believed`, `busy_short_bounded`), a runtime delete of a bound
 entry is undone: the flow keeps forwarding on the same GEM until hardware
 aging removes it. Under the ib1-only profiles the delete holds. Stock deletes
-in place, which is consistent with ib1-only write-back (INFERRED).
+in place (zero the whole entry, no stop, `docs/en7523-hw-nat-re.md` §6), which
+is consistent with ib1-only write-back (INFERRED) but does not prove it.
 
-Consequence: after a firewall rule change, an already-offloaded flow can
-outlive its rule until it ages. That is a policy bypass on the **same** GEM,
-not cross-GEM traffic. Changes that alter the egress (GEM/T-CONT, O5 loss,
-PPPoE/VLAN/MAC) do not use an in-place delete; they use the gate (H-03).
+Consequence before exp4b: after a firewall rule was removed, an offloaded flow
+could outlive it until it aged. That is a policy bypass, even on the same GEM.
 
-Not fixed. Options: flush on every `FLOW_CLS_DESTROY` of a bound entry
-(correct, but a flush per flow expiry is expensive; it would need batching),
-or accept the aging bound. Needs the device result of H-01 first.
+Fix (VERIFIED-SRC, compiled `W=1`): `FLOW_CLS_DESTROY` of a flow that is bound
+in hardware first stops the engine (`quiesce()`, atomic), then removes the
+entry; the flush work wipes and verifies the table and restarts the engine.
+Bursts coalesce (a firewall reload is one flush, not hundreds). `PPE-DESTROY-01`
+(MODEL-TESTED): no packet forwards between the DESTROY and the verified wipe,
+in every profile. `PPE-DESTROY-02` documents the old window.
+
+Cost: every teardown of an offloaded flow pauses all hardware forwarding for
+the wipe time (the SRAM wipe is 512 port round trips plus a 20 ms settle, so
+tens of ms), and traffic falls back to the CPU path meanwhile. With steady flow
+churn the hardware path is used less. That is the price of not tolerating a
+stale entry; the pause count is `quiesce_events` / `flush_runs`. If it proves
+too costly on the modem, the options are to batch teardowns on a short timer
+(which reintroduces a bounded stale window, so it needs a decision) or to
+accept H-01's evidence and use in-place delete.
+
+Still open: the **restart** after the wipe depends on H-01. If a late
+write-back can land after the restart, a stopped-and-wiped engine does not
+help.
 
 ### H-03 PPPoE / VLAN / MAC change (fixed)
 
@@ -123,10 +139,15 @@ what depends on H-01.
 
 ### H-04, H-05, H-06 (fixed)
 
-- **H-04.** `airoha_ppe_deinit()` did not clear `EN`. The FOE table is
-  `dmam_alloc_coherent()` memory, freed after remove. The engine could keep
+- **H-04.** `airoha_ppe_deinit()` did not clear `EN`. The FOE table was
+  `dmam_alloc_coherent()` memory, freed after remove, so the engine could keep
   reading and writing back into it. Now `EN` is cleared under the gate lock
-  and `BUSY` is waited for before teardown continues. `PPE-UNLOAD-01`.
+  and `BUSY` must read clear twice. The table is no longer device-managed: a
+  devres action (it runs after `remove()`) frees it only if that check passed;
+  if `BUSY` never clears the table (about 1 MiB) is **leaked on purpose** and
+  `dev_crit` says so, because a timeout is not quiescence. Even when it
+  passes, "EN=0 stops the DMA" is an assumption (stock and upstream V1 also
+  rely on it); only the diagnostic image can test it. `PPE-UNLOAD-01/02`.
 - **H-05.** `en7523_ppe` was set early in `airoha_ppe_init()`. A later
   allocation failure left the global (used by the module-parameter handlers)
   pointing at freed devm memory. It is now published at the end of init, after
@@ -213,10 +234,11 @@ packet capture on the modem.
 
 ## 5. P2
 
-- **H-12.** `preflight` skips the qdisc check when `tc` is not installed. The
-  image config does not list `tc`. A missing `tc` cannot show that no shaping is
-  active, so this should refuse (or check for `ifb` devices). Left open
-  because it changes whether enable works at all on the current image.
+- **H-12 (fixed).** `preflight` skipped the qdisc check when `tc` was not
+  installed, and ignored a failing `tc`. The image config had no `tc` at all
+  (no busybox `tc` applet, no `tc-tiny`), so the check never ran. Now a missing
+  or failing `tc` refuses, and both image configs carry `tc-tiny`. A missing
+  `tc` still cannot be worked around by the user without installing it.
 - **H-13.** The reference model has entries and a table, not packets. See
   `docs/en7523-ppe-twin-spec.md` §8 for what a QEMU twin has to add.
 
@@ -224,7 +246,7 @@ packet capture on the modem.
 
 | Condition | State |
 |---|---|
-| ARM build of the patched driver | `airoha_ppe.o` builds with `W=1`, no warnings; full image build not rerun for this change |
+| ARM build of the patched driver | `airoha_ppe.o` builds with `W=1`, no warnings. RAM-boot diagnostic image built from this tree (not published): 9,900,191 B, SHA-256 `7e6cab18b0086e7f4a9af2d64fa555a03d8d5e4681e0fe2923cc66fd82fcc25b`; HDR2/FIT/RAM-bound checks pass (+3.42 MiB margin), no GPON/Wi-Fi modules, DTB MTD read-only. The full sysupgrade image was **not** rebuilt. Neither image has been booted on the modem. |
 | checkpatch | Not applicable to an OpenWrt overlay patch; the upstream kernel PRs are checked separately |
 | Automated regression tests | `tests/test_accel_preflight.sh` (45), `test_accel_safety.sh`, `test_twin_ppe.sh`, model vectors (15 x 6 profiles) |
 | Stock-RE vs implementation table | H-09 |

@@ -84,5 +84,12 @@ mkdev 1 1 1 0 0 0 0 "$GOOD_LOG" 0xe0000430
 run --cycle; [ "$(cat "$T/dev/accel.calls" 2>/dev/null | tr '\n' ' ')" = "disable enable " ] \
 	&& ok "device --cycle: offload on -> disable, then enable through gw040ns-accel" || { cat "$T/out"; ko "cycle order"; }
 
+mkdev 0 1 0 1 0 0 0 "$GOOD_LOG" 0xe0000430
+rm -f "$T/dev/dbg"
+run || true
+if grep -q "RESULT FAIL" "$T/out" && grep -q "cannot be verified" "$T/out"; then
+	ok "device: missing debugfs is a FAIL (was an INFO and PASS)"
+else cat "$T/out"; ko "missing debugfs must fail"; fi
+
 [ "$fails" = 0 ] && echo "PASS test_twin_ppe" || echo "FAIL test_twin_ppe ($fails)"
 exit "$fails"

@@ -63,7 +63,7 @@ reset_dev() {
 	esac
 	EOF
 	printf '#!/bin/sh\nexit 0\n' > "$D/bin/logger"
-	printf '#!/bin/sh\nexit 1\n' > "$D/bin/tc"
+	printf '#!/bin/sh\nexit 0\n' > "$D/bin/tc"
 	chmod +x "$D/bin/"*
 }
 
@@ -138,6 +138,15 @@ reset_dev; mknet pon0.35 9 1 vlan; expect "VLAN not inspectable (was fail-open i
 reset_dev; printf '#!/bin/sh\n[ "$4" = pon0 ] && echo "qdisc cake 8001: root bandwidth 100Mbit"\nexit 0\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
 expect "SQM/cake on WAN" refuse "shaping"
 reset_dev; rm "$D/params/en7523_hw_offload"; expect "not a v1.3.0 kernel" refuse "no en7523_hw_offload"
+reset_dev; printf '#!/bin/sh\nexit 1\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
+expect "tc fails (was ignored)" refuse "tc qdisc show failed"
+reset_dev; printf '#!/bin/sh\nexit 0\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
+out=$(env PATH="$D/bin:/usr/bin:/bin" GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/no-such-tc" $SH "$ACCEL" preflight 2>&1) && rc=0 || rc=$?
+if [ "$rc" != 0 ] && echo "$out" | grep -q "tc not available"; then
+	pass=$((pass + 1)); echo "  ok   preflight: tc missing (was skipped, fail-open)"
+else
+	fail=$((fail + 1)); echo "  FAIL preflight: tc missing (rc=$rc) -> $out"
+fi
 
 echo "== disable / boot (kernel-verified) =="
 check() {	# name cmd want_rc pattern

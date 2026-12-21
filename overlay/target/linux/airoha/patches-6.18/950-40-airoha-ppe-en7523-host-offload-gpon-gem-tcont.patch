@@ -89,6 +89,20 @@ Changes:
     The gate also refuses to restart the engine while BUSY is still set
     after the settle gap (the BUSY timeout used to be only counted).
 
+ 12. Flow teardown and unload (exp4):
+    - FLOW_CLS_DESTROY of a flow that is bound in hardware stops the engine
+      through quiesce() before the entry is removed (an in-place invalidate
+      can be undone by a write-back); the flush work wipes and restarts it,
+      coalescing bursts such as a firewall reload.
+    - The EN7523 FOE table is no longer device-managed memory. A devres
+      action, which runs after remove(), frees it only when
+      airoha_ppe_deinit() saw EN clear and BUSY clear twice; otherwise the
+      table is leaked on purpose, because a timeout is not quiescence.
+    - debugfs ppe/en7523_diag (root, 0600): "sram" and "busy" run the gate's
+      self-test and sample BUSY around EN with no traffic. Refused while
+      offload is on, an xPON service is registered, or the PPE is faulted.
+      Meant for the RAM-boot diagnostic image only.
+
 No change to R10 optical safety, rogue-ONU latch, TX gate, PLOAM/OMCI,
 AES, BIP, DBA or the extended-preamble gate. OMCI/PLOAM never enter the
 nftables flowtable, so they are never offloaded.
@@ -550,7 +564,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	} else if (data->pppoe.num) {
  		l2->etype = ETH_P_PPP_SES;
  	}
-@@ -968,6 +1133,127 @@
+@@ -968,6 +1133,129 @@
  	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
  }
  
@@ -611,6 +625,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 + *   reprovisioning can never leave traffic on a stale GEM/T-CONT.
 + */
 +static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe);
++static void airoha_ppe_en7523_flow_destroyed(struct airoha_eth *eth,
++					     struct airoha_flow_table_entry *e);
 +
 +static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
 +					   struct airoha_foe_entry *e,
@@ -678,7 +694,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
  {
  	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
-@@ -1005,6 +1291,31 @@
+@@ -1005,6 +1293,31 @@
  	struct airoha_npu *npu;
  	int err = 0;
  
@@ -710,7 +726,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
  	wmb();
  
-@@ -1691,6 +2002,35 @@
+@@ -1691,6 +2004,35 @@
  	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
  		return -EOPNOTSUPP;
  
@@ -746,7 +762,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
  		struct flow_match_control match;
  
-@@ -1802,7 +2142,10 @@
+@@ -1802,7 +2144,10 @@
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield);
  	if (err) {
@@ -758,7 +774,15 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		return err;
  	}
  
-@@ -1984,6 +2327,477 @@
+@@ -1914,6 +2259,7 @@
+ 	if (!e)
+ 		return -ENOENT;
+ 
++	airoha_ppe_en7523_flow_destroyed(eth, e);
+ 	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
+ 	rhashtable_remove_fast(&eth->flow_table, &e->node,
+ 			       airoha_flow_table_params);
+@@ -1984,6 +2330,707 @@
  	return err;
  }
  
@@ -828,9 +852,10 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	return false;
 +}
 +
-+static void airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
++static bool airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
 +{
 +	struct airoha_eth *eth = ppe->eth;
++	bool idle = true;
 +	int i;
 +	u32 val;
 +
@@ -838,11 +863,15 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		if (read_poll_timeout(airoha_fe_rr, val,
 +				      !(val & PPE_GLO_CFG_BUSY_MASK),
 +				      100, 20 * USEC_PER_MSEC, false, eth,
-+				      REG_PPE_GLO_CFG(i)))
++				      REG_PPE_GLO_CFG(i))) {
 +			atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
++			idle = false;
++		}
 +	}
 +	/* let lookups/writebacks already in the pipeline retire */
 +	usleep_range(1000, 2000);
++
++	return idle;
 +}
 +
 +/* Zero every FOE entry. SRAM entries are read back from the PPE (not the
@@ -1233,10 +1262,235 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	.notifier_call = airoha_ppe_en7523_netdev_event,
 +};
 +
++/* The EN7523 FOE table is DMA memory the PPE reads and writes by itself.
++ * A device-managed buffer would be freed right after remove() whether or
++ * not the engine has stopped. This one is released by a devres action that
++ * runs after remove(), and only if airoha_ppe_deinit() proved the engine
++ * stopped; otherwise it is deliberately leaked (about 1 MiB) because a DMA
++ * write into freed memory is worse. A timeout is not quiescence.
++ */
++static struct {
++	void *cpu;
++	dma_addr_t dma;
++	size_t size;
++	bool leak;
++} en7523_foe_buf;
++
++static void airoha_ppe_en7523_foe_release(void *data)
++{
++	struct device *dev = data;
++
++	if (!en7523_foe_buf.cpu)
++		return;
++	if (en7523_foe_buf.leak) {
++		dev_crit(dev, "EN7523 PPE not proven stopped: FOE table (%zu bytes) leaked on purpose\n",
++			 en7523_foe_buf.size);
++		return;
++	}
++	dma_free_coherent(dev, en7523_foe_buf.size, en7523_foe_buf.cpu,
++			  en7523_foe_buf.dma);
++	en7523_foe_buf.cpu = NULL;
++}
++
++static void *airoha_ppe_en7523_foe_alloc(struct device *dev, size_t size,
++					 dma_addr_t *dma)
++{
++	void *p;
++
++	if (en7523_foe_buf.cpu)		/* a leaked table from an earlier unload */
++		return NULL;
++	p = dma_alloc_coherent(dev, size, dma, GFP_KERNEL);
++	if (!p)
++		return NULL;
++	en7523_foe_buf.cpu = p;
++	en7523_foe_buf.dma = *dma;
++	en7523_foe_buf.size = size;
++	en7523_foe_buf.leak = false;
++	if (devm_add_action_or_reset(dev, airoha_ppe_en7523_foe_release, dev))
++		return NULL;
++
++	return p;
++}
++
++/* Bound hardware flows: stop the engine now. Used by FLOW_CLS_DESTROY: an
++ * in-place invalidate can be undone by a late write-back (PPE-BIND-01), and
++ * a removed firewall rule must not keep forwarding until the entry ages.
++ * The wipe + verify + restart runs from the flush work, coalesced.
++ */
++static void airoha_ppe_en7523_flow_destroyed(struct airoha_eth *eth,
++					     struct airoha_flow_table_entry *e)
++{
++	bool bound;
++
++	if (!airoha_is(eth, en7523) || !READ_ONCE(en7523_hw_offload))
++		return;
++
++	spin_lock_bh(&ppe_lock);
++	bound = e->type == FLOW_TYPE_L2 ? !hlist_empty(&e->l2_flows) :
++					  e->hash != 0xffff;
++	spin_unlock_bh(&ppe_lock);
++
++	if (bound)
++		airoha_ppe_en7523_quiesce(eth->ppe);
++}
++
++static int airoha_ppe_offload_setup(struct airoha_eth *eth);
++
++/* RAM-boot diagnostics, not part of the datapath. Measures two things the
++ * stock module never shows: whether the SRAM port works with the engine
++ * stopped (the gate's own self-test) and how BUSY behaves around EN. With no
++ * traffic there is no write-back to observe, so this cannot prove the
++ * write-back bound; it can only rule profiles out.
++ * Refused while offload is on, while any xPON service is registered, or
++ * while the PPE is faulted. The table is wiped and verified before the
++ * engine is touched and again afterwards, and the engine ends stopped.
++ */
++static char en7523_diag_out[1536];
++static DEFINE_MUTEX(en7523_diag_lock);
++
++static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
++{
++	struct airoha_eth *eth = ppe->eth;
++	u32 set_off = 0, set_on = 0, first_on = 0, clear_us = 0, set_clr = 0;
++	u32 glo_off, glo_on, glo_end, i, live_after = 0;
++	unsigned long flags;
++	u64 st_fail, bt, lw;
++	int err = 0, n = 0;
++
++	if (READ_ONCE(en7523_hw_offload))
++		return -EBUSY;
++	if (airoha_ppe_en7523_xpon_dev(eth))
++		return -EPERM;
++
++	mutex_lock(&flow_offload_mutex);
++	if (!READ_ONCE(ppe->en7523_ready))
++		err = airoha_ppe_offload_setup(eth);
++	if (err)
++		goto out_unlock;
++	if (READ_ONCE(ppe->en7523_fault)) {
++		err = -EIO;
++		goto out_unlock;
++	}
++
++	mutex_lock(&ppe->en7523_flush_mutex);
++	err = airoha_ppe_en7523_flush(ppe);	/* engine stays off: offload is off */
++	st_fail = atomic64_read(&ppe->en7523_stats.sram_selftest_fail);
++	bt = atomic64_read(&ppe->en7523_stats.engine_busy_timeout);
++	lw = atomic64_read(&ppe->en7523_stats.late_writeback);
++	glo_off = airoha_fe_rr(eth, REG_PPE_GLO_CFG(0));
++
++	if (!err && busy_test) {
++		for (i = 0; i < 200; i++) {
++			set_off += !!(airoha_fe_rr(eth, REG_PPE_GLO_CFG(0)) &
++				      PPE_GLO_CFG_BUSY_MASK);
++			udelay(100);
++		}
++		spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++		airoha_ppe_en7523_engine_write(ppe, true);
++		spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++		for (i = 0; i < 200; i++) {
++			if (airoha_fe_rr(eth, REG_PPE_GLO_CFG(0)) &
++			    PPE_GLO_CFG_BUSY_MASK) {
++				if (!set_on)
++					first_on = i * 100;
++				set_on++;
++			}
++			udelay(100);
++		}
++		glo_on = airoha_fe_rr(eth, REG_PPE_GLO_CFG(0));
++		spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++		airoha_ppe_en7523_engine_write(ppe, false);
++		spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++		clear_us = 0;
++		for (i = 0; i < 500; i++) {
++			if (airoha_fe_rr(eth, REG_PPE_GLO_CFG(0)) &
++			    PPE_GLO_CFG_BUSY_MASK)
++				set_clr++;
++			else if (!clear_us)
++				clear_us = i * 100;
++			udelay(100);
++		}
++		glo_end = airoha_fe_rr(eth, REG_PPE_GLO_CFG(0));
++		/* hardware may have learned UNBIND entries while on */
++		err = airoha_ppe_en7523_flush(ppe);
++		live_after = READ_ONCE(ppe->en7523_last_stale);
++		n = scnprintf(en7523_diag_out, sizeof(en7523_diag_out),
++			      "busy_samples_en0 %u/200\nbusy_samples_en1 %u/200 first_us %u\n"
++			      "busy_samples_after_en0 %u/500 first_clear_us %u\n"
++			      "glo_cfg_en0 0x%08x\nglo_cfg_en1 0x%08x\nglo_cfg_end 0x%08x\n"
++			      "live_after_final_wipe %u\n",
++			      set_off, set_on, first_on, set_clr, clear_us,
++			      glo_off, glo_on, glo_end, live_after);
++	} else {
++		n = scnprintf(en7523_diag_out, sizeof(en7523_diag_out),
++			      "glo_cfg_en0 0x%08x\n", glo_off);
++	}
++	scnprintf(en7523_diag_out + n, sizeof(en7523_diag_out) - n,
++		  "flush_result %d\nsram_selftest_fail_total %llu\n"
++		  "engine_busy_timeout_total %llu\nlate_writeback_total %llu\n"
++		  "engine_on_at_end %d\nfault %d\n",
++		  err, (unsigned long long)st_fail, (unsigned long long)bt,
++		  (unsigned long long)lw, airoha_ppe_en7523_engine_on(ppe),
++		  READ_ONCE(ppe->en7523_fault));
++	mutex_unlock(&ppe->en7523_flush_mutex);
++out_unlock:
++	mutex_unlock(&flow_offload_mutex);
++
++	return err;
++}
++
++static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
++					    const char __user *ubuf,
++					    size_t len, loff_t *ppos)
++{
++	struct airoha_ppe *ppe = file->private_data;
++	char cmd[16];
++	int err;
++
++	if (!len || len >= sizeof(cmd))
++		return -EINVAL;
++	if (copy_from_user(cmd, ubuf, len))
++		return -EFAULT;
++	cmd[len] = 0;
++	strim(cmd);
++
++	mutex_lock(&en7523_diag_lock);
++	if (!strcmp(cmd, "sram"))
++		err = airoha_ppe_en7523_diag_run(ppe, false);
++	else if (!strcmp(cmd, "busy"))
++		err = airoha_ppe_en7523_diag_run(ppe, true);
++	else
++		err = -EINVAL;
++	mutex_unlock(&en7523_diag_lock);
++
++	return err ? err : len;
++}
++
++static ssize_t airoha_ppe_en7523_diag_read(struct file *file, char __user *ubuf,
++					   size_t len, loff_t *ppos)
++{
++	ssize_t ret;
++
++	mutex_lock(&en7523_diag_lock);
++	ret = simple_read_from_buffer(ubuf, len, ppos, en7523_diag_out,
++				      strlen(en7523_diag_out));
++	mutex_unlock(&en7523_diag_lock);
++
++	return ret;
++}
++
++static const struct file_operations airoha_ppe_en7523_diag_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = airoha_ppe_en7523_diag_read,
++	.write = airoha_ppe_en7523_diag_write,
++	.llseek = default_llseek,
++};
++
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -2032,10 +2846,31 @@
+@@ -2032,10 +3079,31 @@
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -1269,7 +1523,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	dev_info(eth->dev, "Setting up PPE offload\n");
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
-@@ -2092,7 +2927,18 @@
+@@ -2092,7 +3160,18 @@
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -1289,7 +1543,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
  	}
-@@ -2221,6 +3067,9 @@
+@@ -2221,12 +3300,19 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
@@ -1299,7 +1553,19 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	eth->ppe = ppe;
  
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
-@@ -2283,6 +3132,22 @@
+ 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
+-	ppe->foe = dmam_alloc_coherent(eth->dev, foe_size, &ppe->foe_dma,
+-				       GFP_KERNEL);
++	if (airoha_is(eth, en7523))
++		ppe->foe = airoha_ppe_en7523_foe_alloc(eth->dev, foe_size,
++						       &ppe->foe_dma);
++	else
++		ppe->foe = dmam_alloc_coherent(eth->dev, foe_size,
++					       &ppe->foe_dma, GFP_KERNEL);
+ 	if (!ppe->foe) {
+ 		dev_err(eth->dev, "Failed to allocate DMA coherent memory for FOE entries (%d bytes)\n", foe_size);
+ 		return -ENOMEM;
+@@ -2283,6 +3369,24 @@
  		goto error_l2_flow_table_destroy;
  	}
  
@@ -1317,12 +1583,14 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +			goto error_l2_flow_table_destroy;
 +		}
 +		WRITE_ONCE(en7523_ppe, ppe);
++		debugfs_create_file("en7523_diag", 0600, ppe->debugfs_dir, ppe,
++				    &airoha_ppe_en7523_diag_fops);
 +	}
 +
  	dev_info(eth->dev, "PPE Initialization completed successfully\n");
  	return 0;
  
-@@ -2310,6 +3175,25 @@
+@@ -2310,6 +3414,31 @@
  
  	mutex_unlock(&flow_offload_mutex);
  
@@ -1341,8 +1609,14 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready))
 +		airoha_ppe_en7523_engine_write(eth->ppe, false);
 +	spin_unlock_irq(&eth->ppe->en7523_gate_lock);
-+	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready))
-+		airoha_ppe_en7523_wait_idle(eth->ppe);
++	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready)) {
++		/* BUSY clear, twice, after EN is off. If it never clears the
++		 * engine may still own the table: leak it instead of freeing.
++		 */
++		if (!airoha_ppe_en7523_wait_idle(eth->ppe) ||
++		    airoha_ppe_en7523_busy(eth->ppe))
++			en7523_foe_buf.leak = true;
++	}
 +	cancel_work_sync(&eth->ppe->en7523_flush_work);
 +
  	rhashtable_destroy(&eth->ppe->l2_flows);

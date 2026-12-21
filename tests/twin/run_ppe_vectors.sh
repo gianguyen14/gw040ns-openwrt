@@ -52,8 +52,12 @@ dbg() { awk -v k="$1" '$1==k {print $2; exit}' "$DBG" 2>/dev/null; }
 
 # D1: gate state consistency (debugfs) ---------------------------------
 if [ ! -r "$DBG" ]; then
-	info "no $DBG (debugfs not mounted or kernel without 950-40 exp2+)"
+	# nothing could be checked: that is not a pass
+	fail "D1 no $DBG (debugfs not mounted, or a kernel without 950-40): PPE state cannot be verified"
 else
+	for c in ready engine quiesced fault bound late_writeback wipe_retry sram_selftest_fail engine_busy_timeout flush_verify_fail flush_runs; do
+		[ -n "$(dbg $c)" ] || fail "D1 counter '$c' missing from $DBG"
+	done
 	off=$(cat "$PARAMS/en7523_hw_offload" 2>/dev/null)
 	ready=$(dbg ready); engine=$(dbg engine); fault=$(dbg fault)
 	bound=$(dbg bound); q=$(dbg quiesced)
@@ -124,7 +128,13 @@ if [ "$CYCLE" = 1 ]; then
 		else
 			fail "D4 disable failed (fault latched?)"
 		fi
-		$ACCEL enable || fail "D4 re-enable refused (preflight or latched fault): offload stays off"
+		# enable re-runs the GPON preflight; if it refuses, offload stays OFF
+		# (the safe direction) and this run is reported as FAIL
+		if $ACCEL enable; then
+			[ "$(dbg fault)" = 0 ] && pass "D4 re-enable: no fault latched" || fail "D4 fault latched after re-enable"
+		else
+			fail "D4 re-enable refused (preflight or latched fault): offload stays off"
+		fi
 		info "D4 flush_runs $r0 -> $(dbg flush_runs), late_writeback=$(dbg late_writeback) wipe_retry=$(dbg wipe_retry) sram_selftest_fail=$(dbg sram_selftest_fail)"
 	fi
 fi

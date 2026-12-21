@@ -635,7 +635,8 @@
      "fault": false,
      "fwd_after_unload": null,
      "result": "restarted",
-     "stale_forwarding_after_flush": false
+     "stale_forwarding_after_flush": false,
+     "table_may_be_freed": true
     },
     "busy_short_bounded": {
      "engine_on": true,
@@ -643,7 +644,8 @@
      "fault": false,
      "fwd_after_unload": null,
      "result": "restarted",
-     "stale_forwarding_after_flush": false
+     "stale_forwarding_after_flush": false,
+     "table_may_be_freed": true
     },
     "busy_short_ib1": {
      "engine_on": true,
@@ -651,7 +653,8 @@
      "fault": false,
      "fwd_after_unload": null,
      "result": "restarted",
-     "stale_forwarding_after_flush": false
+     "stale_forwarding_after_flush": false,
+     "table_may_be_freed": true
     },
     "busy_short_unbound": {
      "engine_on": true,
@@ -659,7 +662,8 @@
      "fault": false,
      "fwd_after_unload": null,
      "result": "restarted",
-     "stale_forwarding_after_flush": false
+     "stale_forwarding_after_flush": false,
+     "table_may_be_freed": true
     },
     "sram_silent": {
      "engine_on": false,
@@ -667,7 +671,8 @@
      "fault": true,
      "fwd_after_unload": null,
      "result": "EIO",
-     "stale_forwarding_after_flush": false
+     "stale_forwarding_after_flush": false,
+     "table_may_be_freed": true
     },
     "sram_timeout": {
      "engine_on": false,
@@ -675,11 +680,120 @@
      "fault": true,
      "fwd_after_unload": null,
      "result": "EIO",
-     "stale_forwarding_after_flush": false
+     "stale_forwarding_after_flush": false,
+     "table_may_be_freed": true
     }
    },
    "id": "PPE-UNLOAD-01",
    "title": "module unload with bound entries, then reload"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "busy_timeouts": true,
+     "engine_on": false,
+     "table_may_be_freed": false
+    },
+    "busy_short_bounded": {
+     "busy_timeouts": true,
+     "engine_on": false,
+     "table_may_be_freed": false
+    },
+    "busy_short_ib1": {
+     "busy_timeouts": true,
+     "engine_on": false,
+     "table_may_be_freed": false
+    },
+    "busy_short_unbound": {
+     "busy_timeouts": true,
+     "engine_on": false,
+     "table_may_be_freed": false
+    },
+    "sram_silent": {
+     "busy_timeouts": true,
+     "engine_on": false,
+     "table_may_be_freed": false
+    },
+    "sram_timeout": {
+     "busy_timeouts": true,
+     "engine_on": false,
+     "table_may_be_freed": false
+    }
+   },
+   "id": "PPE-UNLOAD-02",
+   "title": "unload while BUSY never clears: table is leaked, not freed"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "engine_on": true,
+     "fault": false,
+     "fwd_during_destroy_gap": null,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_bounded": {
+     "engine_on": true,
+     "fault": false,
+     "fwd_during_destroy_gap": null,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_ib1": {
+     "engine_on": true,
+     "fault": false,
+     "fwd_during_destroy_gap": null,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_unbound": {
+     "engine_on": true,
+     "fault": false,
+     "fwd_during_destroy_gap": null,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "sram_silent": {
+     "engine_on": false,
+     "fault": true,
+     "fwd_during_destroy_gap": null,
+     "result": "EIO",
+     "stale_forwarding_after_flush": false
+    },
+    "sram_timeout": {
+     "engine_on": false,
+     "fault": true,
+     "fwd_during_destroy_gap": null,
+     "result": "EIO",
+     "stale_forwarding_after_flush": false
+    }
+   },
+   "id": "PPE-DESTROY-01",
+   "title": "firewall rule removed: DESTROY of a bound entry stops the engine first"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "fwd_after_inplace_delete": 257
+    },
+    "busy_short_bounded": {
+     "fwd_after_inplace_delete": 257
+    },
+    "busy_short_ib1": {
+     "fwd_after_inplace_delete": "cpu"
+    },
+    "busy_short_unbound": {
+     "fwd_after_inplace_delete": "cpu"
+    },
+    "sram_silent": {
+     "fwd_after_inplace_delete": 257
+    },
+    "sram_timeout": {
+     "fwd_after_inplace_delete": 257
+    }
+   },
+   "id": "PPE-DESTROY-02",
+   "title": "same event with the old in-place delete only (shows the stale window)"
   },
   {
    "expect_by_profile": {

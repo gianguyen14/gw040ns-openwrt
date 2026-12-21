@@ -132,18 +132,22 @@ preflight() {
 		fi
 	done
 
-	# The PPE path bypasses Linux qdiscs: refuse when WAN shaping is set up.
-	if command -v "$TC" >/dev/null 2>&1; then
-		for d in "$SYSNET"/*; do
-			v=${d##*/}
-			if "$TC" qdisc show dev "$v" 2>/dev/null |
-			   awk '$1 == "qdisc" && $2 ~ /^(cake|htb|hfsc|tbf|drr|qfq|ingress|clsact)$/ {f=1} END {exit !f}'; then
-				case "$v" in lo|br-lan|lan[0-9]*|eth0) continue ;; esac
-				echo "shaping/qdisc on $v would be bypassed by the PPE (SQM/QoS active)"
-				return 1
-			fi
-		done
-	fi
+	# The PPE path bypasses Linux qdiscs: refuse when WAN shaping is set up,
+	# and refuse when it cannot be checked (no tc, or tc fails on an
+	# interface): "could not look" is not "none".
+	command -v "$TC" >/dev/null 2>&1 ||
+		{ echo "tc not available: cannot prove that no shaping/SQM is active"; return 1; }
+	for d in "$SYSNET"/*; do
+		v=${d##*/}
+		[ -e "$d" ] || continue
+		q=$("$TC" qdisc show dev "$v" 2>&1) ||
+			{ echo "tc qdisc show failed for $v: cannot check for shaping"; return 1; }
+		if echo "$q" | awk '$1 == "qdisc" && $2 ~ /^(cake|htb|hfsc|tbf|drr|qfq|ingress|clsact)$/ {f=1} END {exit !f}'; then
+			case "$v" in lo|br-lan|lan[0-9]*|eth0) continue ;; esac
+			echo "shaping/qdisc on $v would be bypassed by the PPE (SQM/QoS active)"
+			return 1
+		fi
+	done
 	return 0
 }
 

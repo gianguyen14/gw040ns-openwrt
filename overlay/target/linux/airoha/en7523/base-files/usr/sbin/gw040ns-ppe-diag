@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# gw040ns-ppe-diag: EN7523 PPE register diagnostics for the RAM-boot
+# diagnostic image (no GPON). Never part of the production datapath.
+#
+#   gw040ns-ppe-diag sram   SRAM port self-test with the engine stopped
+#   gw040ns-ppe-diag busy   the same, plus BUSY samples around PPE_GLO_CFG.EN
+#
+# What it does: initialises the PPE tables if needed, wipes and verifies the
+# whole FOE table, then (busy only) sets EN for about 20 ms with the verified
+# empty table, clears it, and wipes and verifies again. The engine ends
+# stopped. There is no traffic offload and no packet is bound.
+# What it does not do: it cannot show write-back behaviour (no bound flow).
+#
+# Refuses unless ALL of these hold:
+#   - the root filesystem is RAM (rootfs/tmpfs/ramfs): a RAM-boot image
+#   - no xPON/GPON module is loaded
+#   - en7523_hw_offload is off and the PPE has no latched fault
+# Rollback: reboot. RAM-boot images do not persist anything.
+
+DIAG=${GW040NS_PPE_DIAG:-/sys/kernel/debug/ppe/en7523_diag}
+RES=${GW040NS_PPE_DIAG_READ:-$DIAG}	# result file (tests override)
+DBG=${GW040NS_PPE_DBG:-/sys/kernel/debug/ppe/en7523_accel}
+PARAMS=${GW040NS_PPE_PARAMS:-/sys/module/airoha_eth/parameters}
+MOUNTS=${GW040NS_PPE_MOUNTS:-/proc/mounts}
+SYSMOD=${GW040NS_PPE_SYSMOD:-/sys/module}
+
+die() { echo "gw040ns-ppe-diag: refused: $*" >&2; exit 1; }
+
+cmd=$1
+case "$cmd" in sram|busy) ;; *) sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+
+mountpoint -q /sys/kernel/debug 2>/dev/null || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+[ -w "$DIAG" ] || die "$DIAG not writable (kernel without 950-40 exp4, or debugfs missing)"
+
+root=$(awk '$2 == "/" {t = $3} END {print t}' "$MOUNTS")
+case "$root" in rootfs|tmpfs|ramfs) ;; *) die "root filesystem is '${root:-unknown}', not RAM: this is not a RAM-boot image" ;; esac
+
+for m in airoha_xpon airoha_lddla phy_airoha_xpon xpon; do
+	[ -e "$SYSMOD/$m" ] && die "GPON module '$m' is loaded"
+done
+
+off=$(cat "$PARAMS/en7523_hw_offload" 2>/dev/null)
+case "$off" in N|0) ;; *) die "en7523_hw_offload is '${off:-unreadable}', must be off" ;; esac
+[ "$(awk '$1 == "fault" {print $2}' "$DBG" 2>/dev/null)" != 1 ] || die "PPE fault latched; reboot"
+
+echo "gw040ns-ppe-diag: running '$cmd' (engine ends stopped; reboot to roll back)"
+if ! echo "$cmd" > "$DIAG"; then
+	echo "gw040ns-ppe-diag: the kernel refused or the gate failed:" >&2
+	cat "$RES" >&2
+	exit 1
+fi
+cat "$RES"
+f=$(awk '$1 == "engine_on_at_end" {print $2}' "$RES")
+[ "$f" = 0 ] || { echo "gw040ns-ppe-diag: FAIL: engine not stopped at the end" >&2; exit 1; }
+[ "$(awk '$1 == "fault" {print $2}' "$RES")" = 0 ] || { echo "gw040ns-ppe-diag: FAIL: fault latched" >&2; exit 1; }
+exit 0

@@ -184,3 +184,49 @@ forwarding safety, so it is left as is. Check: the read-only `devmem` line in
 - The stock run-time value cannot be read from a static image.
 
 See `docs/v130-exp3-upstream-review.md` §2.
+
+## 6. Invalidate, drain, cache and reset (exp4 pass)
+
+Question: does the stock module, or upstream's related code, show a way to
+drain the PPE, invalidate an entry reliably, or reset it? Findings only; the
+meaning of `BUSY` is **not** derived here.
+
+### Stock `hw_nat.ko` (VERIFIED-STOCK-RE)
+
+| Function | EN7523 (HIR 10/12) behaviour |
+|---|---|
+| `ppeCacheClearAll` (`0x4750`), `ppeCacheClearOne` (`0x47cc`) | return at once. The cache request/poll path ("request for clean cache is timeout", `PpeSetCacheEbl` `0x15e4`, register `0xf34` bit 0) exists only for other chip IDs. EN7523 has no PPE cache to flush. |
+| `hwnat_delete_foe_entry_unlock` (`0x19198`) | `getPpeEntry(idx)`, zero the **whole** entry (`gPpeFoeSize` bytes), `setPpeEntry(idx)`. For idx < 16384 only. No engine stop, no BUSY read, no delay, no cache operation. |
+| `FoeDelSramEntryAll` (`0xccec`) | zeroes `ib1` of every SRAM entry through the SRAM port, at init, with EN already set. |
+| `cleanup_module` (`0x42c8`) | `SetGdmaFwd(0)` (stop feeding the PPE) first, then cache off, then EN cleared. |
+| PPE reset | none. No string or function in the module refers to a PPE or FE reset; `PPE_GLO_CFG` is written only by `init_module`, `cleanup_module` and the NPTv6 helper. |
+
+So stock never needed a drain on EN7523: it deletes in place and relies on the
+hardware not restoring the old entry. That is consistent with either "no
+write-back ever restores a deleted entry" or "it does, and stock is exposed to
+it". The binary cannot tell these apart (INFERRED either way).
+
+### Upstream, other EcoNet SoCs (VERIFIED-SRC, `airoha_all`, V1 engine)
+
+`airoha_ppe_v1_engine_disarm()` restores the GDM ingress to the CPU first,
+then flushes the table, then clears `EN`. `airoha_ppe_v1_engine_arm()` polls
+`PPE_GLO_CFG_BUSY` **before** setting `EN` and returns `-EBUSY` on timeout.
+That is EN751221/EN7528 code, not EN7523: it shows how the vendor-family
+sequence is ordered, not what the EN7523 `BUSY` bit means.
+
+### What this changes
+
+- **Ordering.** Stock and upstream V1 both stop feeding the PPE (GDM
+  redirect) before clearing `EN`. Our gate only clears `EN`. The GDM ports stay
+  pointed at PPE1, which is the verified v1.2.0 state (EN=0, traffic goes via
+  the CPU). A GDM redirect would be a stronger drain and is the obvious
+  candidate for a hardware A/B (`UNVERIFIED`; not implemented, because it
+  changes a verified datapath).
+- **BUSY.** Our gate already refuses to restart while `BUSY` is set after the
+  settle gap; this matches upstream's "wait for BUSY clear before arming".
+  Whether `BUSY` can be set at all with `EN=0` on an idle EN7523 is what
+  `gw040ns-ppe-diag busy` measures in the RAM-boot image. Under traffic it is
+  still unknown.
+- **Cache / reset.** Nothing to add: no cache on EN7523, no reset domain used
+  by stock. A full FE reset as a last-resort drain is not available from the
+  evidence and was not added.

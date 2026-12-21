@@ -56,6 +56,18 @@ w=$(grep -n '^+		WRITE_ONCE(en7523_ppe, ppe);$' "$P" | head -1 | cut -d: -f1)
 grep -q 'airoha_ppe_en7523_engine_write(eth->ppe, false);' "$P"
 grep -q '^+static bool airoha_ppe_en7523_busy(struct airoha_ppe \*ppe)$' "$P"
 grep -q 'if (!live && airoha_ppe_en7523_busy(ppe)) {' "$P"
+# 4f. exp4b: DESTROY of a bound flow stops the engine; the FOE table is freed
+#     only when quiescence was proven (else leaked); diag trigger is guarded
+grep -q '^+	airoha_ppe_en7523_flow_destroyed(eth, e);$' "$P"
+grep -q '^+		quiesce(eth->ppe);$\|airoha_ppe_en7523_quiesce(eth->ppe);' "$P"
+grep -q 'en7523_foe_buf.leak = true;' "$P"
+grep -q 'if (en7523_foe_buf.leak) {' "$P"
+! grep -q '^+	ppe->foe = dmam_alloc_coherent' "$P"
+grep -q 'if (airoha_ppe_en7523_xpon_dev(eth))' "$P"
+grep -q 'if (READ_ONCE(en7523_hw_offload))' "$P"
+grep -q '"en7523_diag", 0600' "$P"
+# the image configs carry tc (the preflight refuses without it)
+grep -q '^CONFIG_PACKAGE_tc-tiny=y$' configs/gw040ns-full.config configs/gw040ns-ramboot.config
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
 ! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 
