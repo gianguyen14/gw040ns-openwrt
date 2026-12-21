@@ -24,8 +24,10 @@ for f in \
 	"$BDIR/usr/sbin/gw040ns-gpon-guard" \
 	"$BDIR/usr/sbin/gw040ns-validate" \
 	"$BDIR/usr/sbin/gw040ns-ppe-diag" \
-	tests/hw/h01-measure.sh \
-	tests/twin/guest_ppe_initfail_check.sh; do
+	"$REPO_DIR/tests/hw/h01-measure.sh" \
+	"$REPO_DIR/tests/twin/guest_ppe_initfail_check.sh" \
+	"$REPO_DIR/tests/test_guest_initfail.sh" \
+	"$REPO_DIR/tests/test_h01_measure.sh"; do
 	if head -n1 "$f" | grep -q 'bash'; then
 		bash -n "$f"
 	else

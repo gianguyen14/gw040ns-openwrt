@@ -305,3 +305,48 @@ hardware evidence.
 | Does `BUSY` cover that write-back | none (stock never reads BUSY) |
 | Does steering GDM ingress away first help | stock does it, but it also keeps the engine running; no timing data |
 | Is there a reset that drains the PPE | only the whole-FE reset in 7.2 |
+
+## 8. Hook group 0x13 resolved: GDM forwarding register (exp5b)
+
+Method: instruction-level reading of the stock modules (objdump of the
+user's own firmware), plus `scripts/re/stock-fwcfg-trace.py` for the constants.
+No stock binary is shipped. Labels: `VERIFIED-STOCK-RE` for instructions,
+`INFERRED` for meaning.
+
+1. **Registrants.** The hook ops structs carry the group at +0x1c
+   (`ecnt_hook_ops`): `qdma_wan` 0x11, `qdma_lan` 0x12, **`fe_core`
+   `ecnt_fe_api_op` 0x13**, `hw_nat` PPE 0x14, `eth` 0x17. So
+   `__ECNT_HOOK(0x13, 0, data)` is handled by `fe_core::ecnt_fe_api_hook`
+   (0xf688), which indexes `fe_operation[data[0]]`.
+2. **Op 10** is `fe_api_set_fw_cfg` (0xca1c). It does, with no barrier, no
+   read-back and no BUSY/EN check:
+   - `base = {0: FE+0x0500, 1: FE+0x1500, else: FE+0x1100}[data[1]]` (GDM1,
+     GDM2, GDM3 forward-config registers; same addresses as upstream
+     `REG_GDM_FWD_CFG`);
+   - `shift = {0: 0, 1: 4, 2: 8, 3: 12}[data[14]]`, mask `0xf << shift`;
+   - `reg = (reg & ~mask) | (data[15] << shift)`.
+   So the 4-bit-per-class layout assumed by the driver (UCFQ 15:12, BCFQ
+   11:8, MCFQ 7:4, OCFQ 3:0) matches stock's field arithmetic.
+3. **Who calls it.** `qdma_lan::qdma_fwd_cfg_timer_expires` (GDM index 0 =
+   GDM1) and `qdma_wan::qdma_fwd_cfg_timer_expires` (index 1 = GDM2) read
+   `PPE_GLO_CFG` (FE+0xe00) bit 0. EN=1 -> port 4 (PPE1), EN=0 -> port 5
+   (CDM2), for classes 0, 1 and 2 only. **Class 3 (bits 15:12) is never
+   touched**, so stock does not move that class away from the PPE when EN
+   drops. (This corrects the earlier note "GDM idx 0..3": the 0..3 loop is
+   over classes, and the timer covers two GDMs, one each.) `SetGdmaFwd` in
+   `hw_nat` uses the same op with ports 4/5.
+4. **Not found:** what arms the timer and its period (the function does not
+   re-arm itself; `del_timer_sync` at module exit and `init_timer_key` at
+   init only). Whether the field order matches upstream class names on EN7523
+   is `INFERRED` (arithmetic equal, names are upstream's).
+
+Consequences for H-01:
+- Stock **does not drain by steering in step with EN**: the timer is
+  asynchronous to EN and leaves class 3 alone. It is not a proven drain
+  sequence; H-01 stays open.
+- The CPU-side target stock uses is CDM2 (port 5) for both GDM1 and GDM2.
+  Our `en7523_drain` default (the CPU port held in `PPE_DFT_CPORT`: CDM1 for
+  GDM1, CDM2 for GDM2) differs for GDM1. `en7523_drain_port=5` reproduces the
+  stock choice. The A/B plan therefore has three arms: EN only, drain all
+  classes to the DFT_CPORT, drain all classes to CDM2.
+- No part of this is verified on silicon.

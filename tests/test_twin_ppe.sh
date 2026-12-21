@@ -17,6 +17,9 @@ command -v busybox >/dev/null 2>&1 && SH="busybox sh"
 python3 tests/twin/ppe_ref_model.py --check tests/twin/ppe_vectors.json >"$T/m" 2>&1 \
 	&& ok "reference model: vectors current, gate safe per profile" \
 	|| { cat "$T/m"; ko "reference model"; }
+python3 scripts/gen-twin-stats.py --check >"$T/g" 2>&1 \
+	&& ok "twin-handoff counts and SHA-256 are current" \
+	|| { cat "$T/g"; ko "twin-handoff stats stale"; }
 python3 -c 'import json,sys; json.load(open("tests/twin/en7523-ppe-twin.json"))' \
 	&& ok "twin JSON parses" || ko "twin JSON"
 python3 - <<'EOF' && ok "profile names agree (twin JSON, reference model)" || ko "profile names differ"
