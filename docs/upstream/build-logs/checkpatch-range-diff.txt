@@ -1,0 +1,26 @@
+== pr1-en7523-trtcm-bucket-shift
+326376e40 total: 0 errors, 0 warnings, 0 checks, 30 lines checked
+-- range-diff vs old
+1:  9ba46bcfe = 1:  326376e40 net: airoha: eth: fix EN7523 egress trTCM byte-mode bucket shift
+0
+== pr2-en7523-xpon-bql-and-oam
+bb94c5289 total: 0 errors, 0 warnings, 0 checks, 19 lines checked
+8e16f1d9e total: 0 errors, 0 warnings, 0 checks, 126 lines checked
+ff0789bf1 total: 0 errors, 0 warnings, 0 checks, 54 lines checked
+-- range-diff vs old
+1:  bbd9adfac = 1:  bb94c5289 net: airoha: eth: wake all TX subqueues for xPON-managed netdevs
+2:  3d21c6632 = 2:  8e16f1d9e net: airoha: eth: exclude internal xPON OAM frames from BQL and queue stop
+3:  1b18877e6 = 3:  ff0789bf1 net: airoha: eth: set 32 KiB BQL min_limit on EN7523 GPON WAN
+0
+== pr4-en7571-tx-safety-and-rogue
+57f0dbb27 total: 0 errors, 0 warnings, 0 checks, 65 lines checked
+af2ca03a8 total: 0 errors, 0 warnings, 0 checks, 551 lines checked
+-- range-diff vs old
+1:  dae6ef2ba = 1:  57f0dbb27 net: bob: airoha: wire optional tx_enable op and track TX safety state
+2:  225159d61 = 2:  af2ca03a8 net: bob: airoha: en7571: keep TX dark at probe, check I2C, and harden rogue recovery
+0
+== pr5-en7523-gpon-s1-sleep
+e3daebd58 total: 0 errors, 0 warnings, 0 checks, 21 lines checked
+-- range-diff vs old
+1:  626420dd3 = 1:  e3daebd58 net: airoha: xpon: RFC: initialize GPON S1 sleep window on EN7523
+0

@@ -1,0 +1,9 @@
+pr1-en7523-trtcm-bucket-shift BQL=y rc=0 warn=3
+pr1-en7523-trtcm-bucket-shift BQL=n rc=0 warn=3
+pr2-en7523-xpon-bql-and-oam BQL=y rc=0 warn=3
+pr2-en7523-xpon-bql-and-oam BQL=n rc=0 warn=3
+pr4-en7571-tx-safety-and-rogue BQL=y rc=0 warn=3
+pr4-en7571-tx-safety-and-rogue BQL=n rc=0 warn=3
+pr5-en7523-gpon-s1-sleep BQL=y rc=0 warn=3
+pr5-en7523-gpon-s1-sleep BQL=n rc=0 warn=3
+DONE
