@@ -14,16 +14,16 @@ result.
 | `docs/en7523-ppe-twin-spec.md` | register map, FOE layout, state machines, profiles, vector list (§6, §8), runner |
 | `tests/twin/en7523-ppe-twin.json` | machine-readable version of the same, with evidence labels |
 | `tests/twin/ppe_ref_model.py` | executable reference: register-level PPE model plus a replica of the driver's gate (MMIO and DMA accesses only) |
-| `tests/twin/ppe_vectors.json` | 18 vectors x 6 hardware profiles, expected values per profile |
+| `tests/twin/ppe_vectors.json` | 25 vectors x 6 hardware profiles, expected values per profile |
 | `tests/twin/run_ppe_vectors.sh` | one runner for the model, the twin guest and the modem |
 | `docs/HW-NAT-DEVICE-TEST-PROCEDURE.md` | which device steps are read-only and which change the engine |
 
 SHA-256 of the data files at hand-over:
 
 ```
-  2a8f1d96eb77457ba541db92663207f38a9fab9607ea6cd20c07e83d36bf57d6  tests/twin/ppe_vectors.json
+  bb65fbd6704b023a8e51b3c27ead2431f61f6e1a6987eb30febe404279cc5f76  tests/twin/ppe_vectors.json
   bd91a4e75bb378af839cccc66e8c606a45a932bd7589727fa5eadf238721fc0f  tests/twin/en7523-ppe-twin.json
-  dab0569b848575c916ebe5b90ebc20e8e3746ec0d8af9a2bacd2073c27a0c558  tests/twin/ppe_ref_model.py
+  a11be8f94c7a7b28d4e64a22b609b4a96c76f05ef8180be612479e30e48e1ba6  tests/twin/ppe_ref_model.py
 ```
 
 ## 2. Vectors
@@ -31,8 +31,8 @@ SHA-256 of the data files at hand-over:
 The first 15 are the hand-over set (SRAM-01/02/03, BIND-01, FLUSH-01, WB-01,
 AGE-01, DMA-01, OMCI-01, PPP-01, VLAN-01, GEM-01, BUSY-01, RACE-01,
 UNLOAD-01). Three more were added afterwards: UNLOAD-02, DESTROY-01,
-DESTROY-02. exp5 adds four: DRAIN-01/02/03 and REPROBE-01 (22 vectors, 132
-cases; the first 18 are unchanged).
+DESTROY-02. exp5 adds four: DRAIN-01/02/03 and REPROBE-01, and exp5b adds INITFAIL-01, MTU-01 and
+MTU-02 (25 vectors, 150 cases; the first 18 are unchanged).
 
 | ID | Checks |
 |---|---|
