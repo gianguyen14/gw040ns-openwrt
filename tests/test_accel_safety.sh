@@ -40,6 +40,22 @@ grep -q 'atomic64_inc(&ppe->en7523_stats.sram_selftest_fail);' "$P"
 grep -q '^+	if (!ppe->en7523_dead)$' "$P"
 grep -q '^+	eth->ppe->en7523_dead = true;$' "$P"
 grep -q '^+		err = airoha_ppe_en7523_flush(ppe);$' "$P"
+# 4d. exp4: PPPoE/VLAN/MAC netdev gate; global PPE pointer published only
+#     after init cannot fail; notifier unregistered before the pointer clears
+grep -q '^+static int airoha_ppe_en7523_netdev_event(struct notifier_block \*nb,$' "$P"
+grep -q 'dev->type == ARPHRD_PPP || is_vlan_dev(dev)' "$P"
+grep -q 'case NETDEV_GOING_DOWN:' "$P"
+grep -q 'register_netdevice_notifier(&en7523_netdev_nb)' "$P"
+grep -q 'unregister_netdevice_notifier(&en7523_netdev_nb);' "$P"
+# the pointer is published after (not before) the notifier registration
+r=$(grep -n 'register_netdevice_notifier(&en7523_netdev_nb)' "$P" | head -1 | cut -d: -f1)
+w=$(grep -n '^+		WRITE_ONCE(en7523_ppe, ppe);$' "$P" | head -1 | cut -d: -f1)
+[ -n "$r" ] && [ -n "$w" ] && [ "$r" -lt "$w" ]
+# 4e. exp4: deinit stops the engine before the coherent table is freed;
+#     a BUSY that is still set after the settle gap blocks the restart
+grep -q 'airoha_ppe_en7523_engine_write(eth->ppe, false);' "$P"
+grep -q '^+static bool airoha_ppe_en7523_busy(struct airoha_ppe \*ppe)$' "$P"
+grep -q 'if (!live && airoha_ppe_en7523_busy(ppe)) {' "$P"
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
 ! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 

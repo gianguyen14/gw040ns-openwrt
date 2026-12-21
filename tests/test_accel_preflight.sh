@@ -126,6 +126,8 @@ reset_dev; rm -r "$D/net/pon0"; expect "GPON netdev missing" refuse "not found"
 reset_dev; touch "$D/etc/gw040ns-gpon-safe-mode"; expect "GPON guard safe mode" refuse "safe mode"
 reset_dev; touch "$D/etc/gw040ns-gpon-pending"; expect "GPON crash sentinel" refuse "safe mode"
 reset_dev; sed -i 's/^fault 0/fault 1/' "$D/dbg"; expect "PPE fault latched" refuse "fault"
+reset_dev; rm "$D/dbg"; expect "PPE debugfs missing (was fail-open)" refuse "debugfs"
+reset_dev; sed -i '/^fault /d' "$D/dbg"; expect "PPE fault key missing (was fail-open)" refuse "fault"
 reset_dev; mknet pon0.35 9 1 vlan
 printf 'pon0.35  VID: 35\nINGRESS priority mappings: 0:0 1:0\n EGRESS priority mappings: \n' > "$D/vlan/pon0.35"
 expect "WAN VLAN, no egress PCP map" ok
@@ -154,8 +156,16 @@ reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i '
 check "disable: engine still on -> FAIL-CLOSED, rc!=0" disable 1 "FAIL-CLOSED"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^bound 0/bound 3/' "$D/dbg"
 check "disable: entries still bound -> FAIL-CLOSED" disable 1 "still bound"
-reset_dev; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/;s/^engine 0/engine 1/' "$D/dbg"
+reset_dev; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/' "$D/dbg"
 check "disable before PPE init (v1.2.0 state)" disable 0 ""
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/;s/^engine 0/engine 1/' "$D/dbg"
+check "disable: engine on while PPE not ready is inconsistent -> FAIL-CLOSED" disable 1 "cannot be verified"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; rm "$D/dbg"
+check "disable: PPE debugfs missing -> FAIL-CLOSED (was reported as success)" disable 1 "debugfs"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i '/^ready /d' "$D/dbg"
+check "disable: 'ready' key missing -> FAIL-CLOSED" disable 1 "cannot be verified"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i '/^bound 0/d' "$D/dbg"
+check "disable: 'bound' key missing is not 0 -> FAIL-CLOSED" disable 1 "unknown"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"
 check "apply boot forces off" "apply boot" 0 ""
 
@@ -176,6 +186,46 @@ if [ "$rc" != 0 ] && [ "$(cat "$D/params/en7523_hw_offload")" = N ] && [ "$(cat 
 	pass=$((pass + 1)); echo "  ok   enable refused before touching kernel/firewall"
 else
 	fail=$((fail + 1)); echo "  FAIL enable with bad preflight (rc=$rc) -> $out"
+fi
+
+echo "== validate: counters and exit codes =="
+vcheck() {	# name dbgsed want_rc pattern
+	local out rc
+	reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"
+	cat > "$D/dbg" <<-'EOF'
+	ready 1
+	engine 1
+	quiesced 0
+	fault 0
+	bound 2
+	bound_gpon_upstream 2
+	gpon_revalidate_drop 0
+	flush_verify_fail 0
+	EOF
+	[ -z "$2" ] || sed -i "$2" "$D/dbg"
+	printf '#!/bin/sh\necho "flowtable ft { flags offload; }"\n' > "$D/bin/nft"; chmod +x "$D/bin/nft"
+	set +e; out=$(run validate); rc=$?; set -e
+	if { [ "$3" = 0 ] && ! echo "$out" | grep -q '^\[FAIL\]'; } ||
+	   { [ "$3" != 0 ] && [ "$rc" != 0 ] && echo "$out" | grep -q -- "$4"; }; then
+		pass=$((pass + 1)); echo "  ok   validate: $1"
+	else
+		fail=$((fail + 1)); echo "  FAIL validate: $1 (rc=$rc) -> $(echo "$out" | grep -E 'FAIL|RESULT')"
+	fi
+}
+vcheck "complete counters, no FAIL line" "" 0 ""
+vcheck "flush_verify_fail missing is a FAIL" '/^flush_verify_fail/d' 1 "flush_verify_fail counter missing"
+vcheck "flush_verify_fail > 0 is a FAIL" 's/^flush_verify_fail 0/flush_verify_fail 2/' 1 "flush_verify_fail=2"
+vcheck "gpon_revalidate_drop missing is a FAIL" '/^gpon_revalidate_drop/d' 1 "gpon_revalidate_drop counter missing"
+vcheck "bound missing is a FAIL" '/^bound /d' 1 "bound"
+
+echo "== no pipeline may decide an if/&& exit status =="
+# ash has no pipefail: 'if cmd | sed ...' reports sed's status
+if grep -nE '^[[:space:]]*(if|while|until) [^;]*[|][[:space:]]*(sed|tee|cat)\b' \
+	scripts/gw040ns-validate-*.sh overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-* \
+	overlay/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-* 2>/dev/null; then
+	fail=$((fail + 1)); echo "  FAIL pipeline masks an exit status (above)"
+else
+	pass=$((pass + 1)); echo "  ok   no 'if cmd | sed' pipelines in validate/accel scripts"
 fi
 
 echo "RESULT: $pass passed, $fail failed"

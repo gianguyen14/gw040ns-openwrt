@@ -114,10 +114,13 @@ echo "--- 6. EN7523 PPE hardware acceleration (v1.3.0, experimental) ---"
 if command -v gw040ns-accel >/dev/null 2>&1; then
 	gw040ns-accel status | sed 's/^/  /'
 	if [ "$accel_en" = "1" ]; then
-		if gw040ns-accel validate | sed 's/^/  /'; then
+		# no pipeline here: ash has no pipefail and sed would mask the exit code
+		accel_out=$(gw040ns-accel validate 2>&1); accel_rc=$?
+		printf '%s\n' "$accel_out" | sed 's/^/  /'
+		if [ "$accel_rc" -eq 0 ]; then
 			ok "gw040ns-accel validate passed"
 		else
-			bad "gw040ns-accel validate reported FAIL (run: gw040ns-accel disable)"
+			bad "gw040ns-accel validate failed (rc=$accel_rc; run: gw040ns-accel disable)"
 		fi
 	else
 		p=$(cat /sys/module/airoha_eth/parameters/en7523_hw_offload 2>/dev/null || echo "?")

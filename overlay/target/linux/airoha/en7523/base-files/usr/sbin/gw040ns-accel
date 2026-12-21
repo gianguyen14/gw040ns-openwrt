@@ -80,10 +80,15 @@ preflight() {
 		return 1
 	fi
 	ensure_debugfs
-	if [ "$(dbg_get fault)" = 1 ]; then
+	# Missing or unreadable debugfs is not "no fault": it means the PPE
+	# state cannot be checked, so refuse.
+	[ -r "$DBG" ] || { echo "PPE debugfs not readable ($DBG); cannot check the PPE state"; return 1; }
+	f=$(dbg_get fault)
+	if [ "$f" = 1 ]; then
 		echo "PPE fault latched (a flush could not be verified); reboot first"
 		return 1
 	fi
+	need "PPE fault flag" "$f" 0 || return 1
 
 	# GPON safe mode / crash sentinel of gw040ns-gpon-guard
 	for f in "$ETCDIR/gw040ns-gpon-safe-mode" "$ETCDIR/gw040ns-gpon-pending" /tmp/.gw040ns-overlay-fallback; do
@@ -151,9 +156,14 @@ kernel_off() {
 		return 1
 	fi
 	ensure_debugfs
-	[ "$(dbg_get ready)" = 1 ] || return 0	# PPE never initialised: v1.2.0 state
+	# Cannot confirm anything without the PPE status: do not report success.
+	[ -r "$DBG" ] || { echo "PPE debugfs not readable; disable cannot be verified"; return 1; }
+	r=$(dbg_get ready)
+	[ "$r" = 0 ] && [ "$(dbg_get engine)" = 0 ] && return 0	# PPE never initialised: v1.2.0 state
+	[ "$r" = 1 ] || { echo "PPE 'ready' is '${r:-missing}'; disable cannot be verified"; return 1; }
 	[ "$(dbg_get engine)" = 0 ] || { echo "PPE engine still running"; return 1; }
-	[ "$(dbg_get bound)" = 0 ] || { echo "$(dbg_get bound) PPE entries still bound"; return 1; }
+	b=$(dbg_get bound)
+	[ "$b" = 0 ] || { echo "${b:-unknown} PPE entries still bound"; return 1; }
 	[ "$(dbg_get fault)" = 0 ] || { echo "PPE fault latched"; return 1; }
 	return 0
 }
@@ -198,7 +208,17 @@ do_enable() {
 
 	wparam en7523_offload "$(compute_mask)" || return 1
 	wparam en7523_gpon_dir 1 || return 1
-	wparam en7523_hw_offload 1 || { log "kernel refused enable (fault latched?)"; return 1; }
+	if ! wparam en7523_hw_offload 1; then
+		log "kernel refused enable (fault latched?)"
+		do_off >/dev/null 2>&1
+		return 1
+	fi
+	# the kernel must still report a clean PPE after the switch
+	if [ "$(dbg_get fault)" != 0 ]; then
+		log "kernel reports a PPE fault after enable; rolling back"
+		do_disable
+		return 1
+	fi
 	set_fw 1 1
 	if ! /etc/init.d/firewall reload >/dev/null 2>&1 ||
 	   ! nft list flowtables 2>/dev/null | grep -q "flags offload"; then
@@ -260,7 +280,7 @@ do_validate() {
 
 	[ -e "$PARAMS/en7523_hw_offload" ] && ok "Kernel exposes en7523_hw_offload (patch 950-40)" || bad "Kernel lacks en7523_hw_offload"
 
-	omci_out=$(omcictl status 2>/dev/null || true)
+	omci_out=$("$OMCICTL" status 2>/dev/null) || { bad "omcictl status failed or missing"; omci_out=; }
 	gpon_state=$(echo "$omci_out" | awk '/^state:/{print $2}')
 	omci_op=$(echo "$omci_out" | awk '/^agent-operational:/{print $2}')
 	bosa_alarm=$(echo "$omci_out" | awk '/^bosa-alarms:/{print $2}')
@@ -281,15 +301,19 @@ do_validate() {
 		fi
 		[ "$(dbg_get ready)" = 1 ] && ok "PPE initialised by host (ready=1)" || note "PPE not initialised yet (no offloaded flow so far)"
 		b=$(dbg_get bound); bu=$(dbg_get bound_gpon_upstream)
-		[ "${b:-0}" -gt 0 ] 2>/dev/null && ok "Bound HW flows: ${b} (GPON upstream: ${bu:-0})" || note "No bound HW flows (generate WAN traffic, then re-run)"
+		case "$b" in ''|*[!0-9]*) bad "PPE 'bound' counter missing or not numeric ('$b')" ;;
+		*) [ "$b" -gt 0 ] && ok "Bound HW flows: ${b} (GPON upstream: ${bu:-?})" || note "No bound HW flows (generate WAN traffic, then re-run)" ;; esac
 		rd=$(dbg_get gpon_revalidate_drop)
-		[ "${rd:-0}" = 0 ] && ok "No GPON flows dropped on revalidation" || note "GPON revalidate drops: $rd (service changed or not resolvable)"
+		case "$rd" in 0) ok "No GPON flows dropped on revalidation" ;;
+		''|*[!0-9]*) bad "gpon_revalidate_drop counter missing ('$rd')" ;;
+		*) note "GPON revalidate drops: $rd (service changed or not resolvable)" ;; esac
 		pr=$(dbg_get gpon_pcp_reject); lm=$(dbg_get gpon_lookup_miss)
-		echo "  software-fallback reasons: pcp_reject=${pr:-0} lookup_miss=${lm:-0} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
+		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
 	fi
 
 	[ "$(dbg_get fault)" = 1 ] && bad "PPE fault latched: a flush could not be verified (engine held off; reboot)"
-	[ "$(dbg_get flush_verify_fail)" -gt 0 ] 2>/dev/null && bad "flush_verify_fail=$(dbg_get flush_verify_fail)"
+	fvf=$(dbg_get flush_verify_fail)
+	case "$fvf" in 0) ;; ''|*[!0-9]*) bad "flush_verify_fail counter missing ('$fvf')" ;; *) bad "flush_verify_fail=$fvf" ;; esac
 	if [ "$hw" != Y ] && [ "$hw" != 1 ] && [ "$(dbg_get ready)" = 1 ]; then
 		[ "$(dbg_get engine)" = 0 ] && [ "$(dbg_get bound)" = 0 ] &&
 			ok "Offload off: PPE engine stopped, 0 entries bound (read back from SRAM/DRAM)" ||

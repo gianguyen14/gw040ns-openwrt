@@ -62,6 +62,7 @@ IB1_TS_MASK = 0x7fff            # AIROHA_FOE_IB1_BIND_TIMESTAMP GENMASK(14,0)
 W_IB2 = 4                       # ipv4.ib2   @16
 W_DATA = 10                     # ipv4.data  @40  CHANNEL[15:11] = T-CONT
 W_L2C = 11                      # ipv4.l2.common @44: vlan1[15:0], etype[31:16] = GEM
+W_PPP = 15                      # ipv4.l2.pppoe_id @60 (VERIFIED-STOCK-RE: +60)
 IB2_PSE_PORT_SHIFT = 5          # GENMASK(8,5)
 IB2_PSE_QOS = 1 << 9
 PSE_GDM2 = 2                    # FE_PSE_PORT_GDM2 (GPON)
@@ -72,9 +73,13 @@ BUSY_TIMEOUT_MS = 20
 CANARY = 0x7523c0de
 
 
-def entry(state, gem=None, tcont=0, ts=0):
+def entry(state, gem=None, tcont=0, ts=0, ppp=None, vlan=None):
     w = [0] * WORDS
     w[0] = (state << IB1_STATE_SHIFT) | (ts & IB1_TS_MASK)
+    if ppp is not None:
+        w[W_PPP] = ppp & 0xffff
+    if vlan is not None:
+        w[W_L2C] |= vlan & 0xffff
     if gem is not None:
         w[W_IB2] = (PSE_GDM2 << IB2_PSE_PORT_SHIFT) | IB2_PSE_QOS
         w[W_DATA] = (tcont & 0x1f) << 11
@@ -303,6 +308,24 @@ class Driver:
     def engine_on(self):
         return bool(self.h.rd(GLO_CFG) & GLO_EN)
 
+    def busy(self):
+        return bool(self.h.rd(GLO_CFG) & GLO_BUSY)
+
+    def quiesce(self):
+        """airoha_ppe_en7523_quiesce(): atomic stop, wipe is deferred."""
+        self.quiesced = True
+        self.engine(False)
+
+    def netdev_event(self, kind="ppp"):
+        """NETDEV_GOING_DOWN/DOWN/UNREGISTER of a ppp or VLAN netdev."""
+        self.quiesce()
+
+    def deinit(self):
+        """airoha_ppe_deinit(): engine off + BUSY clear before the
+        coherent table is freed."""
+        self.engine(False)
+        self.wait_idle()
+
     def wait_idle(self):
         waited = 0
         while self.h.rd(GLO_CFG) & GLO_BUSY:
@@ -378,6 +401,11 @@ class Driver:
             self.wait_idle()
         if not live and not self.selftest():
             self.c["sram_selftest_fail"] += 1
+            live = 1
+        # exp4: BUSY that never clears means a write-back may still be
+        # pending; quiescence cannot be proven, so fail closed
+        if not live and self.busy():
+            self.c["engine_busy_timeout"] += 1
             live = 1
         self.c["flush_runs"] += 1
         self.c["flushed_entries"] += flushed
@@ -481,6 +509,107 @@ def v_dma_layout(prof):
                 dma_byte_offset_from_foe_dma=sw * 64)
 
 
+def _flush_outcome(h, d, res, idxs):
+    after = [h.packet(i) for i in idxs]
+    stale = [g for g in after if g not in (None, "cpu")]
+    return dict(result=res, fault=d.fault, engine_on=d.engine_on(),
+                stale_forwarding_after_flush=bool(stale))
+
+
+def v_omci_cycle(prof):
+    """O5 -> O7 -> O5: leaving O5 stops the engine at once, the wipe is
+    verified, and the flow binds again after O5 returns."""
+    h, d = _bound_world(prof)
+    h.packet(3)
+    d.quiesce()                              # O5 lost (link callback)
+    gap = h.packet(3)                        # packet before the wipe ran
+    res = d.flush()
+    out = _flush_outcome(h, d, res, [3, SRAM_N + 5])
+    rebind = d.commit_bind(3, entry(ST_BIND, gem=0x101, tcont=1))
+    out.update(fwd_during_o7_gap=gap, rebind=rebind,
+               fwd_after_rebind=h.packet(3) if rebind == "committed" else None)
+    return out
+
+
+def _session_change(prof, field):
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=8)
+    h.wr(GLO_CFG, GLO_EN)
+    old = entry(ST_BIND, gem=0x101, tcont=1,
+                ppp=0x1111 if field == "ppp" else None,
+                vlan=35 if field == "vlan" else None)
+    d.sram_write(3, old)
+    h.packet(3)                              # traffic in flight
+    d.netdev_event(field)                    # ppp0 / vlan netdev goes down
+    gap = h.packet(3)
+    res = d.flush()
+    out = _flush_outcome(h, d, res, [3])
+    tbl = d.sram_read(3) if not d.fault else None
+    out["old_session_in_table"] = bool(tbl and any(tbl))
+    new = entry(ST_BIND, gem=0x101, tcont=1,
+                ppp=0x2222 if field == "ppp" else None,
+                vlan=36 if field == "vlan" else None)
+    out["rebind"] = d.commit_bind(3, new)
+    out["fwd_during_gap"] = gap
+    return out
+
+
+def v_gem_remap(prof):
+    """GEM/T-CONT remap under a live binding: never rewritten in place."""
+    h, d = _bound_world(prof)
+    h.packet(3)
+    d.quiesce()                              # validate_bind(): -EAGAIN + quiesce
+    res = d.flush()
+    out = _flush_outcome(h, d, res, [3])
+    out["rebind_new_gem"] = d.commit_bind(3, entry(ST_BIND, gem=0x105, tcont=1))
+    out["fwd_after_rebind"] = h.packet(3) if out["rebind_new_gem"] == "committed" else None
+    return out
+
+
+def v_busy_stuck(prof):
+    """BUSY never clears (adversary, any profile): quiescence cannot be
+    proven, the gate must latch the fault instead of restarting."""
+    p = copy.copy(PROFILES[prof])
+    p.busy_covers_wb, p.late_wb, p.wb_delay_ms = True, "unbounded", None
+    h = Ppe(p)
+    d = Driver(h, sram_n=8)
+    h.wr(GLO_CFG, GLO_EN)
+    d.sram_write(3, entry(ST_BIND, gem=0x101, tcont=1))
+    h.packet(3)
+    res = d.flush()
+    return dict(result=res, fault=d.fault, engine_on=d.engine_on(),
+                busy_timeouts=d.c["engine_busy_timeout"] > 0)
+
+
+def v_race(prof):
+    """bind vs flush: a commit before the wipe is wiped, one after the stop
+    flag is refused. Commit and wipe are serialised by ppe_lock."""
+    h, d = _bound_world(prof)
+    before = d.commit_bind(4, entry(ST_BIND, gem=0x102, tcont=1))
+    d.quiesce()
+    after = d.commit_bind(5, entry(ST_BIND, gem=0x103, tcont=1))
+    res = d.flush()
+    out = _flush_outcome(h, d, res, [3, 4, 5, SRAM_N + 5])
+    out.update(commit_before_stop=before, commit_after_stop=after)
+    return out
+
+
+def v_unload_reload(prof):
+    """rmmod with entries bound: deinit stops the engine; the reload
+    starts through the same wipe + verify gate."""
+    h, d = _bound_world(prof)
+    h.packet(3)
+    d.deinit()
+    engine_after_unload = d.engine_on()
+    gap = h.packet(3)                        # table kept, engine stopped
+    d2 = Driver(h, sram_n=8, dram_idx=(SRAM_N + 5,))   # module reload
+    res = d2.flush()
+    out = _flush_outcome(h, d2, res, [3, SRAM_N + 5])
+    out.update(engine_on_after_unload=engine_after_unload,
+               fwd_after_unload=gap)
+    return out
+
+
 VECTORS = [
     ("PPE-SRAM-01", "SRAM port round trip, engine running "
      "(stock FoeDelSramEntryAll path: VERIFIED-STOCK-RE usage)",
@@ -495,6 +624,19 @@ VECTORS = [
      "re-verify, self-test, restart", lambda p: v_flush(p)),
     ("PPE-WB-01", "late write-back with no deadline released after the "
      "flush (adversary)", lambda p: v_flush(p, unbounded_release=True)),
+    ("PPE-OMCI-01", "O5 -> O7 -> O5: stop, verified wipe, rebind",
+     v_omci_cycle),
+    ("PPE-PPP-01", "PPPoE reconnect: ppp netdev down stops the engine, old "
+     "session wiped, new session id binds fresh",
+     lambda p: _session_change(p, "ppp")),
+    ("PPE-VLAN-01", "VLAN netdev change: same gate as PPPoE",
+     lambda p: _session_change(p, "vlan")),
+    ("PPE-GEM-01", "GEM/T-CONT remap under a live binding", v_gem_remap),
+    ("PPE-BUSY-01", "BUSY never clears: latch the fault, no restart",
+     v_busy_stuck),
+    ("PPE-RACE-01", "bind vs flush ordering", v_race),
+    ("PPE-UNLOAD-01", "module unload with bound entries, then reload",
+     v_unload_reload),
     ("PPE-AGE-01", "hardware aging of a bound entry (UNVERIFIED)", v_aging),
     ("PPE-DMA-01", "DRAM table addressing (VERIFIED-SRC)", v_dma_layout),
 ]
@@ -519,7 +661,29 @@ def check_safety(vecs):
     """Safety claims the gate must meet per profile (model level)."""
     fails = []
     for v in vecs["vectors"]:
-        if v["id"] not in ("PPE-FLUSH-01", "PPE-WB-01"):
+        if v["id"] == "PPE-BUSY-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["engine_on"] or not r["fault"]:
+                    fails.append("%s/%s: stuck BUSY did not latch the fault"
+                                 % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-UNLOAD-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["engine_on_after_unload"] or r["fwd_after_unload"] not in (None, "cpu"):
+                    fails.append("%s/%s: engine still forwarding after unload"
+                                 % (v["id"], prof))
+        if v["id"] in ("PPE-PPP-01", "PPE-VLAN-01"):
+            for prof, r in v["expect_by_profile"].items():
+                if r["fwd_during_gap"] not in (None, "cpu"):
+                    fails.append("%s/%s: old session forwarded after the "
+                                 "netdev event" % (v["id"], prof))
+        if v["id"] == "PPE-RACE-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["commit_after_stop"] != "refused":
+                    fails.append("%s/%s: bind accepted while stopped"
+                                 % (v["id"], prof))
+        if "stale_forwarding_after_flush" not in \
+                next(iter(v["expect_by_profile"].values())):
             continue
         for prof, r in v["expect_by_profile"].items():
             residual = prof == "busy_short_unbound" and v["id"] == "PPE-WB-01"

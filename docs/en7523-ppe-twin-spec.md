@@ -176,3 +176,39 @@ out:
 
 The runner never turns hardware offload on, and never touches GPON optics,
 NAND or boot flags.
+
+## 8. Vectors added for exp4 (lifecycle)
+
+All are **MODEL-TESTED**: the reference model and a replica of the gate agree,
+which says nothing about the silicon. They live in `tests/twin/ppe_vectors.json`
+and run with `tests/twin/run_ppe_vectors.sh --target model`.
+
+| Vector | What it checks | Gate behaviour it pins down |
+|---|---|---|
+| `PPE-OMCI-01` | O5 → O7 → O5 | engine stops at the link callback; no packet forwards during the gap; wipe verified; rebind after O5 |
+| `PPE-PPP-01` | PPPoE reconnect, new session ID | ppp netdev down stops the engine; old session ID is gone from the table; new ID binds fresh |
+| `PPE-VLAN-01` | VLAN netdev change | same gate as PPPoE |
+| `PPE-GEM-01` | GEM/T-CONT remap under a live binding | never rewritten in place: stop, wipe, rebind |
+| `PPE-BUSY-01` | BUSY never clears (any profile) | the gate latches the fault instead of restarting |
+| `PPE-RACE-01` | bind vs flush | commit before the stop is wiped; commit after the stop flag is refused |
+| `PPE-UNLOAD-01` | rmmod with bound entries, reload | deinit stops the engine; reload starts through the wipe + verify gate |
+
+### What the twin has to add (not modelled here)
+
+The reference model has no packets, only entries. A QEMU twin with a real
+datapath should provide the following on top of these vectors. None of it is
+implemented, so none of it can be claimed yet:
+
+- **Packet-level rewrite.** Send a frame through a bound entry and compare
+  the output bytes: DMAC/SMAC, VLAN tag and PCP, PPPoE session ID and length,
+  IPv4 TTL, address/port rewrite, and the TCP/UDP checksum update.
+- **Hardware counters.** Per-entry packet/byte counters and the QDMA TX
+  counters for the queue the entry selected (CHANNEL/QID).
+- **Real concurrency.** `PPE-RACE-01` is a fixed ordering; the twin should run
+  bind, flush and traffic from separate vCPUs with the write-back delay as a
+  random variable per profile.
+- **BUSY semantics.** What clears BUSY and whether it is set with EN=0 is
+  `UNVERIFIED`. The vectors use it as a profile parameter.
+
+A twin PASS stays **MODEL-TESTED**. Only a run on the modem counts as
+`VERIFIED-HW`.

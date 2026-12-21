@@ -73,13 +73,29 @@ Changes:
     - airoha_ppe_deinit() marks the gate dead under en7523_gate_lock
       before cancel_work_sync(), so no flush work is queued after it.
 
+ 11. PPPoE / VLAN / MAC change gate (exp4). A FOE entry carries the PPPoE
+    session ID, the VLAN tags and the egress MAC. A netdev notifier
+    (NETDEV_GOING_DOWN/DOWN/UNREGISTER/CHANGEADDR of any ppp or VLAN
+    netdev, only while offload is on) stops the engine through the same
+    quiesce() path, so no entry built for the old session or tag can
+    forward; the table is wiped and verified before the engine restarts,
+    and a reconnect binds fresh entries. The notifier is registered only
+    when init can no longer fail, and the global en7523_ppe pointer is
+    published at the same point (before, a failed probe left it pointing
+    at freed devm memory). deinit unregisters the notifier first.
+    deinit also clears PPE_GLO_CFG_EN and waits for BUSY before the coherent
+    FOE table is freed (the engine used to keep running on freed memory
+    after an unload).
+    The gate also refuses to restart the engine while BUSY is still set
+    after the settle gap (the BUSY timeout used to be only counted).
+
 No change to R10 optical safety, rogue-ONU latch, TX gate, PLOAM/OMCI,
 AES, BIP, DBA or the extended-preamble gate. OMCI/PLOAM never enter the
 nftables flowtable, so they are never offloaded.
 
 diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
---- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:35:36.560708552 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-21 16:42:05.411410680 +0700
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
 @@ -725,6 +725,7 @@
  	struct airoha_xpon_link_state new_state;
  	struct airoha_gdm_dev *dev;
@@ -215,8 +231,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  		return airoha_dev_setup_tc_block(dev, type_data);
  	}
 diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
---- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 12:35:36.563113629 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-21 17:07:58.962583529 +0700
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -673,6 +673,13 @@
  	bool oam;
  };
@@ -294,9 +310,17 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  			  u16 hash, bool rx_wlan);
  int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
 diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
---- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 12:35:36.565279271 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-21 17:08:35.446592986 +0700
-@@ -31,6 +31,113 @@
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -4,6 +4,7 @@
+  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
+  */
+ 
++#include <linux/if_arp.h>
+ #include <linux/ip.h>
+ #include <linux/if_vlan.h>
+ #include <linux/ipv6.h>
+@@ -31,6 +32,113 @@
  MODULE_PARM_DESC(en7523_offload,
  		 "EN7523 PPE offload mask: 1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP, 16 L2 bridge");
  
@@ -410,7 +434,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
   * configuration.
   */
-@@ -242,9 +349,16 @@
+@@ -242,9 +350,16 @@
  		switch (eth->soc->version) {
  		case en7523:
  			/**
@@ -428,7 +452,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			 */
  
  			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
-@@ -275,7 +389,8 @@
+@@ -275,7 +390,8 @@
  				      PPE_TB_ENTRY_SIZE_MASK,
  				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
  				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
@@ -438,7 +462,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
  				      PPE_TB_CFG_AGE_UDP_MASK |
  				      PPE_TB_CFG_AGE_TCP_MASK |
-@@ -361,8 +476,14 @@
+@@ -361,8 +477,14 @@
  		airoha_fe_clear(eth, REG_PPE_PPE_FLOW_CFG(i),
  				PPE_FLOW_CFG_IP6_6RD_MASK);
  
@@ -455,7 +479,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	}
  
  	for (i = 0; i < eth->soc->max_gdm_ports; i++) {
-@@ -508,6 +629,7 @@
+@@ -508,6 +630,7 @@
  	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
  	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
  	struct airoha_foe_mac_info_common *l2;
@@ -463,7 +487,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	u8 smac_id = 0xf;
  
  	memset(hwe, 0, sizeof(*hwe));
-@@ -546,6 +668,44 @@
+@@ -546,6 +669,44 @@
  			}
  
  			port = dev->port;
@@ -508,7 +532,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
  				pse_port = port->id == 4 ? FE_PSE_PORT_GDM4
  							 : port->id;
-@@ -581,6 +741,7 @@
+@@ -581,6 +742,7 @@
  			smac_id = port->id;
  		}
  	}
@@ -516,7 +540,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  
  	if (is_multicast_ether_addr(data->eth.h_dest))
  		val |= AIROHA_FOE_IB2_MULTICAST;
-@@ -636,6 +797,9 @@
+@@ -636,6 +798,9 @@
  	} else if (dsa_port >= 0) {
  		l2->etype = BIT(dsa_port);
  		l2->etype |= !data->vlan.num ? BIT(15) : 0;
@@ -526,7 +550,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	} else if (data->pppoe.num) {
  		l2->etype = ETH_P_PPP_SES;
  	}
-@@ -968,6 +1132,127 @@
+@@ -968,6 +1133,127 @@
  	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
  }
  
@@ -654,7 +678,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
  {
  	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
-@@ -1005,6 +1290,31 @@
+@@ -1005,6 +1291,31 @@
  	struct airoha_npu *npu;
  	int err = 0;
  
@@ -686,7 +710,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
  	wmb();
  
-@@ -1691,6 +2001,35 @@
+@@ -1691,6 +2002,35 @@
  	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
  		return -EOPNOTSUPP;
  
@@ -722,7 +746,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
  		struct flow_match_control match;
  
-@@ -1802,7 +2141,10 @@
+@@ -1802,7 +2142,10 @@
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield);
  	if (err) {
@@ -734,7 +758,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		return err;
  	}
  
-@@ -1984,6 +2326,419 @@
+@@ -1984,6 +2327,477 @@
  	return err;
  }
  
@@ -790,6 +814,18 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 +
 +	atomic64_inc(&ppe->en7523_stats.quiesce_events);
++}
++
++static bool airoha_ppe_en7523_busy(struct airoha_ppe *ppe)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	for (i = 0; i < eth->soc->num_ppe; i++)
++		if (airoha_fe_rr(eth, REG_PPE_GLO_CFG(i)) & PPE_GLO_CFG_BUSY_MASK)
++			return true;
++
++	return false;
 +}
 +
 +static void airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
@@ -1016,6 +1052,13 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		atomic64_inc(&ppe->en7523_stats.sram_selftest_fail);
 +		live = 1;
 +	}
++	/* exp4: BUSY still set after the settle gap means a write-back may be
++	 * pending. Quiescence cannot be proven, so do not restart the engine.
++	 */
++	if (!live && airoha_ppe_en7523_busy(ppe)) {
++		atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
++		live = 1;
++	}
 +	WRITE_ONCE(ppe->en7523_last_stale, live);
 +
 +	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
@@ -1151,10 +1194,49 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		airoha_ppe_en7523_quiesce(ppe);
 +}
 +
++/* A FOE entry carries the PPPoE session ID, the VLAN tags and the egress
++ * MAC of the netdevs it was built for. A flow cannot be removed reliably
++ * from the hardware in place under traffic (a write-back may restore it),
++ * so when a PPPoE (ppp) or VLAN netdev goes away, or changes address, stop
++ * the engine now and wipe + verify the whole table before it restarts.
++ * With the engine stopped no entry built for the old session / tag can
++ * forward. A reconnect creates a new netdev, so the new session binds
++ * fresh entries after the wipe.
++ * Notifier context: RTNL held, process context; quiesce() is atomic-safe.
++ */
++static int airoha_ppe_en7523_netdev_event(struct notifier_block *nb,
++					  unsigned long event, void *ptr)
++{
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++	struct airoha_ppe *ppe = READ_ONCE(en7523_ppe);
++
++	switch (event) {
++	case NETDEV_GOING_DOWN:
++	case NETDEV_DOWN:
++	case NETDEV_UNREGISTER:
++	case NETDEV_CHANGEADDR:
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++
++	if (!ppe || !READ_ONCE(en7523_hw_offload))
++		return NOTIFY_DONE;
++
++	if (dev->type == ARPHRD_PPP || is_vlan_dev(dev))
++		airoha_ppe_en7523_quiesce(ppe);
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block en7523_netdev_nb = {
++	.notifier_call = airoha_ppe_en7523_netdev_event,
++};
++
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -2032,10 +2787,31 @@
+@@ -2032,10 +2846,31 @@
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -1187,7 +1269,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	dev_info(eth->dev, "Setting up PPE offload\n");
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
-@@ -2092,7 +2868,18 @@
+@@ -2092,7 +2927,18 @@
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -1207,7 +1289,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
  	}
-@@ -2221,7 +3008,12 @@
+@@ -2221,6 +3067,9 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
@@ -1215,28 +1297,60 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	spin_lock_init(&ppe->en7523_gate_lock);
 +	mutex_init(&ppe->en7523_flush_mutex);
  	eth->ppe = ppe;
-+	if (airoha_is(eth, en7523))
-+		WRITE_ONCE(en7523_ppe, ppe);
  
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
- 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
-@@ -2310,6 +3102,13 @@
+@@ -2283,6 +3132,22 @@
+ 		goto error_l2_flow_table_destroy;
+ 	}
+ 
++	if (airoha_is(eth, en7523)) {
++		/* Publish the PPE to the module parameter handlers only once
++		 * init cannot fail any more (the memory is devm-managed and
++		 * would dangle after a failed probe), and only with the
++		 * netdev gate in place: without it a PPPoE/VLAN change could
++		 * not stop the engine, so refuse to offer the PPE at all.
++		 */
++		err = register_netdevice_notifier(&en7523_netdev_nb);
++		if (err) {
++			dev_err(eth->dev, "Failed to register netdev notifier (err: %d)\n", err);
++			debugfs_remove(ppe->debugfs_dir);
++			goto error_l2_flow_table_destroy;
++		}
++		WRITE_ONCE(en7523_ppe, ppe);
++	}
++
+ 	dev_info(eth->dev, "PPE Initialization completed successfully\n");
+ 	return 0;
+ 
+@@ -2310,6 +3175,25 @@
  
  	mutex_unlock(&flow_offload_mutex);
  
-+	if (READ_ONCE(en7523_ppe) == eth->ppe)
++	if (READ_ONCE(en7523_ppe) == eth->ppe) {
++		/* notifier first (RTNL serialises it against running
++		 * callbacks), then the pointer
++		 */
++		unregister_netdevice_notifier(&en7523_netdev_nb);
 +		WRITE_ONCE(en7523_ppe, NULL);
++	}
 +	spin_lock_irq(&eth->ppe->en7523_gate_lock);
 +	eth->ppe->en7523_dead = true;
++	/* The FOE table is coherent devm memory that is freed after remove.
++	 * The engine must not keep looking up / writing back into it.
++	 */
++	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready))
++		airoha_ppe_en7523_engine_write(eth->ppe, false);
 +	spin_unlock_irq(&eth->ppe->en7523_gate_lock);
++	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready))
++		airoha_ppe_en7523_wait_idle(eth->ppe);
 +	cancel_work_sync(&eth->ppe->en7523_flush_work);
 +
  	rhashtable_destroy(&eth->ppe->l2_flows);
  	rhashtable_destroy(&eth->flow_table);
  	debugfs_remove(eth->ppe->debugfs_dir);
 diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
---- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 12:35:36.567419224 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-21 17:07:58.962642600 +0700
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 @@ -341,6 +341,55 @@
  }
  DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
