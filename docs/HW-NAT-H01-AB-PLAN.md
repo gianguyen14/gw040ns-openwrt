@@ -102,3 +102,17 @@ Abort conditions: `fault 1`, `engine_busy_timeout` > 0, `sram_selftest_fail`
 | reprobe after a leak | `foe_alloc` sees the old pointer and refuses (`-ENOMEM`, `dev_crit`): the old region is never handed out again, no second table is allocated, `TB_BASE` is not rewritten | `VERIFIED-SRC`, `MODEL-TESTED` (`PPE-REPROBE-01`) |
 | rmmod + insmod | not possible: `CONFIG_NET_AIROHA=y` in this kernel, the driver is built in; only a sysfs unbind/bind exists, and the static `leak` state persists across it, so the refusal above applies. A kernel built with `=m` would lose the flag on rmmod, but then the module's pages stay allocated (leaked, never reused) and a new probe takes a new table: set `=y` or reboot after a leak | `VERIFIED-SRC` (config), `INFERRED` for the `=m` case |
 | probe failure after the table is allocated | devres frees the table; the engine was never enabled; `TB_BASE` still points at it until the next probe | `INFERRED` (relies on EN=0 stopping DMA) |
+
+## Arms after the stock hook trace (exp5b)
+
+`en7523-hw-nat-re.md` §8 shows stock moves only three of the four GDM classes
+to CDM2 (port 5), from an asynchronous timer, never UCFQ. Arms to measure:
+
+| Arm | Setting |
+|---|---|
+| A0 | EN only (`en7523_drain=0`) |
+| A1 | drain all classes to the CPU port in `PPE_DFT_CPORT` (`en7523_drain=1`) |
+| A2 | drain all classes to CDM2 (`en7523_drain=1 en7523_drain_port=5`) |
+
+Which class carries the flow that matters is not known; the measurement
+(`tests/hw/h01-measure.sh`) must record `gdm1_fwd`/`gdm2_fwd` from debugfs per cycle.
