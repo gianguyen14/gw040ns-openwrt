@@ -23,7 +23,9 @@ for f in \
 	"$BDIR/sbin/gw040ns-wanport" \
 	"$BDIR/usr/sbin/gw040ns-gpon-guard" \
 	"$BDIR/usr/sbin/gw040ns-validate" \
-	"$BDIR/usr/sbin/gw040ns-ppe-diag"; do
+	"$BDIR/usr/sbin/gw040ns-ppe-diag" \
+	tests/hw/h01-measure.sh \
+	tests/twin/guest_ppe_initfail_check.sh; do
 	if head -n1 "$f" | grep -q 'bash'; then
 		bash -n "$f"
 	else

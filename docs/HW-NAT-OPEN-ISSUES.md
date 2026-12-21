@@ -250,7 +250,7 @@ packet capture on the modem.
 
 | Condition | State |
 |---|---|
-| ARM build of the patched driver | `airoha_ppe.o` builds with `W=1`, no warnings. RAM-boot diagnostic image built from this tree (not published): 9,900,191 B, SHA-256 `7e6cab18b0086e7f4a9af2d64fa555a03d8d5e4681e0fe2923cc66fd82fcc25b`; HDR2/FIT/RAM-bound checks pass (+3.42 MiB margin), no GPON/Wi-Fi modules, DTB MTD read-only. The full sysupgrade image was **not** rebuilt. Neither image has been booted on the modem. |
+| ARM build of the patched driver | `airoha_ppe.o` builds with `W=1`, no warnings. RAM-boot diagnostic image built from this tree (exp5, not published): 9,899,875 B, SHA-256 `24521a53fd51170fbb4e0cb5a445a0b0594585ebd5c1c438b1b9f19cb9b5caf0` (the earlier exp4 image `7e6cab18...` is superseded: it lacks the PPE-init isolation, the MTU fix and the drain knob); HDR2/FIT/RAM-bound checks pass (+3.42 MiB margin), no GPON/Wi-Fi modules, DTB MTD read-only. The full sysupgrade image was **not** rebuilt. Neither image has been booted on the modem. |
 | checkpatch | Not applicable to an OpenWrt overlay patch; the upstream kernel PRs are checked separately |
 | Automated regression tests | `tests/test_accel_preflight.sh` (45), `test_accel_safety.sh`, `test_twin_ppe.sh`, model vectors (15 x 6 profiles) |
 | Stock-RE vs implementation table | H-09 |
