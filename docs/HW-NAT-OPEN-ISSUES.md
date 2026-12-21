@@ -34,6 +34,10 @@ modem), `DEFERRED`.
 | H-12 | P2 | `preflight` did not refuse when `tc` was missing or failed; the image had no `tc` | VERIFIED-SRC | FIXED (exp4b), tested |
 | H-13 | P2 | Twin has no packet-level datapath, concurrency or counters | n/a | OPEN (twin); hand-over in `docs/twin-handoff.md` |
 | H-14 | P1 | Nothing on silicon yet: SRAM port with EN=0 and idle BUSY behaviour are unmeasured | UNVERIFIED | BLOCKED: RAM-boot diagnostic image (`gw040ns-ppe-diag`) prepared, not run |
+| H-15 | P1 | Stop sequence A (EN only) vs B (steer GDM ingress away first, `en7523_drain`) is unmeasured; the target port for B is stock-inferred | `UNVERIFIED`; knob and model order `MODEL-TESTED` | BLOCKED on `tests/hw/h01-measure.sh` (`docs/HW-NAT-H01-AB-PLAN.md`) |
+| H-16 | P1 | Reprobe/unbind after a leaked FOE table: built-in driver keeps the refusal; module build would not | `VERIFIED-SRC` | MITIGATED, residual noted in the plan §5 |
+| H-17 | P1 | PPE egress MTU written as 18 for a port that is down when the PPE is initialised; field-to-port mapping on EN7523 unverified | `VERIFIED-SRC` (defect), `UNVERIFIED` (register meaning) | FIXED in the driver lifecycle (exp5), meaning OPEN: `docs/HW-NAT-MTU-AUDIT.md` |
+| H-18 | P0 | PPE SRAM flush timeout at probe took Ethernet down (HIL, profile `sram_timeout`) | `MODEL-TESTED` (real driver on QEMU) | FIXED (exp5): probe continues only when EN=0 and BUSY clear are proven, HW NAT locked, else probe fails and the table is leaked; needs a HIL re-run |
 
 ## 2. P0
 

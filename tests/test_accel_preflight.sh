@@ -140,6 +140,9 @@ expect "SQM/cake on WAN" refuse "shaping"
 reset_dev; rm "$D/params/en7523_hw_offload"; expect "not a v1.3.0 kernel" refuse "no en7523_hw_offload"
 reset_dev; printf '#!/bin/sh\nexit 1\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
 expect "tc fails (was ignored)" refuse "tc qdisc show failed"
+reset_dev; printf '#!/bin/sh\n[ -e "%s/net/$4" ] || { echo "Cannot find device \\"$4\\"" >&2; exit 1; }\ncase "$4" in pon0) echo "qdisc noqueue 0: dev pon0 root refcnt 2";; *) echo "qdisc fq_codel 0: dev $4 root refcnt 2 limit 10240p flows 1024";; esac\nexit 0\n' "$D" > "$D/bin/tc"; chmod +x "$D/bin/tc"
+: > "$D/net/bonding_masters"
+expect "stock qdisc output (noqueue/fq_codel); a non-device entry in /sys/class/net is not queried" ok
 reset_dev; printf '#!/bin/sh\nexit 0\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
 out=$(env PATH="$D/bin:/usr/bin:/bin" GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/no-such-tc" $SH "$ACCEL" preflight 2>&1) && rc=0 || rc=$?
 if [ "$rc" != 0 ] && echo "$out" | grep -q "tc not available"; then

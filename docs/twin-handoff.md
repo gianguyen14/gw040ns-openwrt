@@ -31,7 +31,8 @@ SHA-256 of the data files at hand-over:
 The first 15 are the hand-over set (SRAM-01/02/03, BIND-01, FLUSH-01, WB-01,
 AGE-01, DMA-01, OMCI-01, PPP-01, VLAN-01, GEM-01, BUSY-01, RACE-01,
 UNLOAD-01). Three more were added afterwards: UNLOAD-02, DESTROY-01,
-DESTROY-02.
+DESTROY-02. exp5 adds four: DRAIN-01/02/03 and REPROBE-01 (22 vectors, 132
+cases; the first 18 are unchanged).
 
 | ID | Checks |
 |---|---|
@@ -49,6 +50,10 @@ DESTROY-02.
 | PPE-RACE-01 | bind vs flush ordering |
 | PPE-UNLOAD-01 | rmmod with bound entries, reload |
 | PPE-UNLOAD-02 | rmmod while BUSY never clears: the table must not be freed |
+| PPE-DRAIN-01 | `en7523_drain=0`: EN cleared only, no GDM write |
+| PPE-DRAIN-02 | `en7523_drain=1`: GDM1/GDM2 ingress to the CPU port (CDM1 / CDM2) before EN clear, restored after EN set; no packet reaches the PPE while stopped |
+| PPE-DRAIN-03 | `drain=1` and the engine is left off: ingress back to PPE1; a port reconfigured meanwhile is kept |
+| PPE-REPROBE-01 | a leaked FOE table is never reused or re-allocated |
 | PPE-DESTROY-01 | rule removed: DESTROY of a bound entry stops the engine first |
 | PPE-DESTROY-02 | the same with the old in-place delete only (documents the stale window; no claim) |
 
@@ -100,3 +105,50 @@ Label every twin result `MODEL-TESTED`. Use `VERIFIED-HW` only for something
 read from the modem (for instance the output of `gw040ns-ppe-diag` in the
 RAM-boot image, which can show whether the SRAM port works with the engine
 stopped and how BUSY behaves on an idle engine, and nothing about write-back).
+
+## 6. exp5 additions
+
+- New registers in the model: `GDM1_FWD_CFG` at FE+0x0500 and `GDM2_FWD_CFG`
+  at FE+0x1500 (low 16 bits = four 4-bit classes; PPE1 = 4, CDM1 = 0, CDM2 =
+  5). The twin's `GDM1_FWD_CFG`/`GDM2_FWD_CFG` already match.
+- Packets: with the ingress not PPE1 the model returns `cpu` without a lookup.
+  That a CPU-port ingress really bypasses and drains the PPE is an assumption
+  the vectors do not test; the real-driver run should leave it configurable.
+- Real driver on QEMU: run the unmodified 950-40 gate in the guest with the
+  adverse profiles (`ppe-sram-stopped=silent|timeout`, `ppe-force-busy-stuck`,
+  `ppe-busy-covers-wb=off`) and require: `en7523_accel` fault/engine/bound
+  consistent with the vector expectation, `gdm_redirected 0` whenever the gate
+  is not quiesced, no `engine on` with `fault 1`. Useful guest-side commands:
+  `sh tests/twin/run_ppe_vectors.sh --target device`, and with
+  `en7523_drain=1` the same plus `cat /sys/kernel/debug/ppe/en7523_accel`.
+  Late write-back needs a model of the delay as a random variable (section 4).
+- A "driver unload with a leaked table, then probe again" case needs the
+  driver built in (`=y`): the guest cannot rmmod it; use sysfs unbind/bind.
+- Two corrections to the twin's `GPON-PR1-MMIO-AUDIT.md`: the merged PR #1
+  does contain the 133-ioctl table and `/dev/pon` section (added after the
+  version audited), and the `0xbfb50f18` register it lists under the PPE is a
+  VLAN TPID compare in `qdma_lan/wan.ko`, not a PPE control register.
+
+## 7. exp5b: probe-time PPE failure and the egress MTU
+
+- `PPE-INITFAIL-01`: probe-time SRAM wipe fails. Expected: with the engine
+  proven stopped (EN reads 0, BUSY clear twice) the probe SUCCEEDS with the
+  PPE locked (fault 1, `init_err` -110, `ready` 0, HW NAT refused, GDM ingress
+  untouched on PPE1/EN=0); with BUSY stuck the probe FAILS and the table is
+  leaked. The model does not re-steer GDM ingress to the CPU port in this
+  case: a direct CPU-port ingress is unverified on EN7523.
+- `PPE-MTU-01/02`: egress MTU lifecycle (old: 18 at init with eth1 down;
+  fixed: configured MTU). Lifecycle only, not the register's meaning.
+- Guest-side regression: `tests/twin/guest_ppe_initfail_check.sh --expect
+  works|sram_silent|sram_timeout|busy_stuck|isolation_unproven`, run once per
+  QEMU profile. `isolation_unproven` needs `ppe-sram-stopped=timeout` AND
+  `ppe-force-busy-stuck` together with the engine enabled at probe (or a
+  profile that leaves BUSY set), and expects the probe to FAIL.
+- Expected dmesg on the new image for `sram_timeout`: `EN7523 PPE unavailable
+  (SRAM flush err -110): engine proven stopped, HW NAT locked, Ethernet
+  continues on the CPU path; reboot to retry`, and no `probe with driver
+  airoha_eth failed`. The `Configuring PPE` line now reads `SRAM 512 entries
+  (TB_CFG code 7), DRAM 16384 entries (code 4), stats off`.
+- New debugfs lines on `en7523_accel`: `init_err`, `ppe_mtu_regs` (five
+  words), `gdm_redirected ...`. Please capture `ppe_mtu_regs` for each
+  profile; the reset value is a model parameter on your side.

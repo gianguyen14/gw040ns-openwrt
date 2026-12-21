@@ -103,13 +103,44 @@ Changes:
       offload is on, an xPON service is registered, or the PPE is faulted.
       Meant for the RAM-boot diagnostic image only.
 
+ 13. Stop-sequence A/B knob (exp5). Module parameter en7523_drain, default
+     0 = the exp4 behaviour (clear EN only). 1 = before EN is cleared, the
+     GDM1/GDM2 ingress classes (GDM_FWD_CFG low 16 bits) are pointed at
+     en7523_drain_port (default 15 = the CPU port PPE_DFT_CPORT already
+     holds for that GDM; stock's qdma_fwd_cfg_timer uses 5 = CDM2 while EN=0;
+     0 and 5 force CDM1/CDM2), a write barrier and read-back follow, and en7523_drain_us (default
+     20) elapses; after EN is set again (or when the engine is left off) the
+     saved values are put back, only on a port whose value is still the one
+     written. This is the order stock SetGdmaFwd(0) and the upstream V1
+     engine use. It is not known to help on EN7523: it exists so the two
+     sequences can be measured against each other. debugfs en7523_accel
+     shows gdm_redirected and the two FWD_CFG words.
+
+ 14. PPE init failure no longer takes Ethernet down (exp5). If the probe-time
+     SRAM wipe fails on EN7523 (e.g. the SRAM port never ACKs with EN=0),
+     the driver clears EN, reads it back, requires BUSY clear twice, and
+     only then latches the fault, logs it, and lets the probe continue: the
+     GDM ports stay on PPE1 with EN=0, the datapath v1.2.0 uses. TB_BASE is
+     never written in that state (hw_init is lazy), flow offload is refused
+     (-EOPNOTSUPP), and en7523_hw_offload=1 returns -EIO. If EN or BUSY
+     cannot be proven clear the probe fails as before and the FOE table is
+     leaked instead of freed. debugfs shows init_err.
+     airoha_ppe_set_mtu(): on EN7523 a port with no running netdev (hw_init
+     runs lazily, before the port may be up) no longer gets VLAN_ETH_HLEN
+     (18) as its egress limit; it gets the configured MTU of its devices plus
+     the VLAN-ETH overhead, or is left alone if there is no device. Open,
+     change_mtu and stop keep re-running it. debugfs dumps the five MTU
+     registers (stock names PPE_MTU_DRP / PPE_MTU_VLYR_0..3: which field
+     serves which port is not established for EN7523). The hw_init log now
+     prints entry counts instead of TB_CFG codes and "stats on/off" instead
+     of -EOPNOTSUPP.
+
 No change to R10 optical safety, rogue-ONU latch, TX gate, PLOAM/OMCI,
 AES, BIP, DBA or the extended-preamble gate. OMCI/PLOAM never enter the
 nftables flowtable, so they are never offloaded.
 
-diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
---- a/drivers/net/ethernet/airoha/airoha_eth.c
-+++ b/drivers/net/ethernet/airoha/airoha_eth.c
+--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-21 21:37:18.127098301 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-21 21:50:28.109163840 +0700
 @@ -725,6 +725,7 @@
  	struct airoha_xpon_link_state new_state;
  	struct airoha_gdm_dev *dev;
@@ -244,9 +275,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  			return -EOPNOTSUPP;
  		return airoha_dev_setup_tc_block(dev, type_data);
  	}
-diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
---- a/drivers/net/ethernet/airoha/airoha_eth.h
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-21 21:37:18.127221719 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-21 21:50:28.109314732 +0700
 @@ -673,6 +673,13 @@
  	bool oam;
  };
@@ -261,7 +291,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  struct airoha_xpon_pcpu_stats {
  	struct u64_stats_sync syncp;
  	u64_stats_t tx_enter;
-@@ -800,6 +807,50 @@
+@@ -800,6 +807,56 @@
  	 */
  	bool offload_setup_done;
  
@@ -285,6 +315,12 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
 +	bool en7523_fault;
 +	/* set by airoha_ppe_deinit() under gate_lock: no new flush work */
 +	bool en7523_dead;
++	/* en7523_drain=1: GDM1/GDM2 ingress currently pointed at en7523_drain_port */
++	/* SRAM flush failed at probe, engine isolated: PPE unusable, Ethernet ok */
++	int en7523_init_err;
++	bool en7523_gdm_redirected;
++	u32 en7523_gdm_saved[2];
++	u32 en7523_gdm_target[2];
 +	u32 en7523_last_stale;
 +	struct {
 +		atomic64_t setup_ok;
@@ -312,7 +348,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  	struct dentry *debugfs_dir;
  };
  
-@@ -994,6 +1045,10 @@
+@@ -994,6 +1051,10 @@
  void airoha_ppe_set_mtu(struct airoha_gdm_dev *dev);
  void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
  bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
@@ -323,9 +359,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
  			  u16 hash, bool rx_wlan);
  int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
-diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
---- a/drivers/net/ethernet/airoha/airoha_ppe.c
-+++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-21 21:37:18.127251225 +0700
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-21 21:50:28.109353311 +0700
 @@ -4,6 +4,7 @@
   * Author: Lorenzo Bianconi <lorenzo@kernel.org>
   */
@@ -334,7 +369,33 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  #include <linux/ip.h>
  #include <linux/if_vlan.h>
  #include <linux/ipv6.h>
-@@ -31,6 +32,113 @@
+@@ -28,9 +29,139 @@
+  */
+ static unsigned int en7523_offload = BIT(0);
+ module_param(en7523_offload, uint, 0644);
++
++/* A/B knob for the stop sequence, default 0 (EN only: the v1.2.0 datapath).
++ * 1: before PPE_GLO_CFG.EN is cleared, point the GDM1/GDM2 ingress classes at
++ * en7523_drain_port so nothing new enters the PPE (stock SetGdmaFwd(0) and
++ * the upstream V1 engine do this first); after EN is set again, put them
++ * back. Stock's qdma_fwd_cfg_timer sets 4 (PPE1) while EN=1 and 5 (CDM2)
++ * while EN=0. The default target here is the CPU port this driver already
++ * programmed for that GDM (PPE_DFT_CPORT: CDM1 or CDM2 per QDMA); 0 and 5
++ * force a port.
++ * Whether any of this helps on EN7523 is UNVERIFIED and is what the hardware
++ * A/B measures. A wrong target only black-holes traffic while the engine is
++ * stopped.
++ */
++static unsigned int en7523_drain;
++module_param(en7523_drain, uint, 0644);
++MODULE_PARM_DESC(en7523_drain, "EXPERIMENTAL: 1 = redirect GDM ingress to CDM1 before stopping the PPE (default 0)");
++#define EN7523_DRAIN_PORT_AUTO	15
++static unsigned int en7523_drain_port = EN7523_DRAIN_PORT_AUTO;
++module_param(en7523_drain_port, uint, 0644);
++MODULE_PARM_DESC(en7523_drain_port, "EXPERIMENTAL: PSE port the GDM ingress is pointed at while stopped: 15 = the CPU port the PPE uses for that GDM (default), 0 = CDM1, 5 = CDM2");
++static unsigned int en7523_drain_us = 20;
++module_param(en7523_drain_us, uint, 0644);
++MODULE_PARM_DESC(en7523_drain_us, "EXPERIMENTAL: delay after the GDM redirect, in us (0-1000, default 20)");
  MODULE_PARM_DESC(en7523_offload,
  		 "EN7523 PPE offload mask: 1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP, 16 L2 bridge");
  
@@ -448,7 +509,59 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
   * configuration.
   */
-@@ -242,9 +350,16 @@
+@@ -92,6 +223,12 @@
+ 	}
+ }
+ 
++/* inverse of the above, for log messages only (7 is the 512-entry code) */
++static u32 airoha_ppe_entries_from_code(u32 code)
++{
++	return code == 7 ? 512 : 1U << (code + 10);
++}
++
+ static int airoha_ppe_hw_to_sw_idx(struct airoha_ppe *ppe, u32 hw_idx,
+ 				   u32 *sw_idx)
+ {
+@@ -193,6 +330,24 @@
+ 			len = max_t(u32, len, netdev->mtu);
+ 	}
+ 
++	if (!len && airoha_is(eth, en7523)) {
++		/* No running netdev on this port yet (hw_init runs lazily, at
++		 * the first offload request, possibly before the port is
++		 * up). Programming just VLAN_ETH_HLEN (18) would set the
++		 * egress limit below any real frame. Use the configured MTU of
++		 * the devices; open, change_mtu and stop re-run this as the
++		 * port state changes. With no device at all, leave the
++		 * register alone rather than invent a value.
++		 */
++		for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
++			struct airoha_gdm_dev *d = port->devs[i];
++
++			if (d)
++				len = max_t(u32, len, netdev_from_priv(d)->mtu);
++		}
++		if (!len)
++			return;
++	}
+ 	len += VLAN_ETH_HLEN;
+ 	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
+ 	index = port->id == AIROHA_GDM4_IDX ? 7 : port->id;
+@@ -222,8 +377,11 @@
+ 		airoha_ppe_get_num_entries_shift(sram_ppe_num_data_entries);
+ 
+ 	for (i = 0; i < eth->soc->num_ppe; i++) {
+-		dev_info(eth->dev, "Configuring PPE %d: SRAM entries %u, DRAM entries %u, stats entries %d\n",
+-			 i, sram_ppe_num_data_entries, dram_num_entries, sram_num_stats_entries);
++		dev_info(eth->dev, "Configuring PPE %d: SRAM %u entries (TB_CFG code %u), DRAM %u entries (code %u), stats %s\n",
++			 i, airoha_ppe_entries_from_code(sram_ppe_num_data_entries),
++			 sram_ppe_num_data_entries,
++			 airoha_ppe_entries_from_code(dram_num_entries), dram_num_entries,
++			 sram_num_stats_entries > 0 ? "on" : "off");
+ 
+ 		airoha_fe_wr(eth, REG_PPE_TB_BASE(i),
+ 			     ppe->foe_dma + sram_tb_size);
+@@ -242,9 +400,16 @@
  		switch (eth->soc->version) {
  		case en7523:
  			/**
@@ -466,7 +579,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			 */
  
  			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
-@@ -275,7 +390,8 @@
+@@ -275,7 +440,8 @@
  				      PPE_TB_ENTRY_SIZE_MASK,
  				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
  				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
@@ -476,7 +589,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
  				      PPE_TB_CFG_AGE_UDP_MASK |
  				      PPE_TB_CFG_AGE_TCP_MASK |
-@@ -361,8 +477,14 @@
+@@ -361,8 +527,14 @@
  		airoha_fe_clear(eth, REG_PPE_PPE_FLOW_CFG(i),
  				PPE_FLOW_CFG_IP6_6RD_MASK);
  
@@ -493,7 +606,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	}
  
  	for (i = 0; i < eth->soc->max_gdm_ports; i++) {
-@@ -508,6 +630,7 @@
+@@ -508,6 +680,7 @@
  	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
  	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
  	struct airoha_foe_mac_info_common *l2;
@@ -501,7 +614,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	u8 smac_id = 0xf;
  
  	memset(hwe, 0, sizeof(*hwe));
-@@ -546,6 +669,44 @@
+@@ -546,6 +719,44 @@
  			}
  
  			port = dev->port;
@@ -546,7 +659,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
  				pse_port = port->id == 4 ? FE_PSE_PORT_GDM4
  							 : port->id;
-@@ -581,6 +742,7 @@
+@@ -581,6 +792,7 @@
  			smac_id = port->id;
  		}
  	}
@@ -554,7 +667,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  
  	if (is_multicast_ether_addr(data->eth.h_dest))
  		val |= AIROHA_FOE_IB2_MULTICAST;
-@@ -636,6 +798,9 @@
+@@ -636,6 +848,9 @@
  	} else if (dsa_port >= 0) {
  		l2->etype = BIT(dsa_port);
  		l2->etype |= !data->vlan.num ? BIT(15) : 0;
@@ -564,7 +677,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	} else if (data->pppoe.num) {
  		l2->etype = ETH_P_PPP_SES;
  	}
-@@ -968,6 +1133,129 @@
+@@ -968,6 +1183,129 @@
  	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
  }
  
@@ -694,7 +807,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
  {
  	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
-@@ -1005,6 +1293,31 @@
+@@ -1005,6 +1343,31 @@
  	struct airoha_npu *npu;
  	int err = 0;
  
@@ -726,7 +839,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
  	wmb();
  
-@@ -1691,6 +2004,35 @@
+@@ -1691,6 +2054,35 @@
  	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
  		return -EOPNOTSUPP;
  
@@ -762,7 +875,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
  		struct flow_match_control match;
  
-@@ -1802,7 +2144,10 @@
+@@ -1802,7 +2194,10 @@
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield);
  	if (err) {
@@ -774,7 +887,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		return err;
  	}
  
-@@ -1914,6 +2259,7 @@
+@@ -1914,6 +2309,7 @@
  	if (!e)
  		return -ENOENT;
  
@@ -782,10 +895,68 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
  	rhashtable_remove_fast(&eth->flow_table, &e->node,
  			       airoha_flow_table_params);
-@@ -1984,6 +2330,707 @@
+@@ -1984,6 +2380,783 @@
  	return err;
  }
  
++#define EN7523_GDM_FQ_MASK	(GDM_UCFQ_MASK | GDM_BCFQ_MASK | \
++				 GDM_MCFQ_MASK | GDM_OCFQ_MASK)
++#define EN7523_GDM_FQ_ALL(_p)	(FIELD_PREP(GDM_UCFQ_MASK, _p) | \
++				 FIELD_PREP(GDM_BCFQ_MASK, _p) | \
++				 FIELD_PREP(GDM_MCFQ_MASK, _p) | \
++				 FIELD_PREP(GDM_OCFQ_MASK, _p))
++
++/* gate_lock held. Ingress of GDM1/GDM2: PPE1 (as set at open) <-> the CPU port. The
++ * restore only touches a port whose value is still the one we wrote, so a
++ * port (re)configured meanwhile is left alone.
++ */
++static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	lockdep_assert_held(&ppe->en7523_gate_lock);
++
++	if (redirect == ppe->en7523_gdm_redirected)
++		return;
++	if (redirect) {
++		unsigned int want = READ_ONCE(en7523_drain_port);
++
++		for (i = 0; i < 2; i++) {
++			u32 fport = FE_PSE_PORT_GDM1 + i;
++			u32 mask = DFT_CPORT_MASK(fport);
++
++			if (want == FE_PSE_PORT_CDM1 || want == FE_PSE_PORT_CDM2)
++				ppe->en7523_gdm_target[i] = want;
++			else
++				ppe->en7523_gdm_target[i] =
++					(airoha_fe_rr(eth, REG_PPE_DFT_CPORT(0, fport)) & mask) >>
++					__ffs(mask);
++		}
++	}
++
++	for (i = 0; i < 2; i++) {
++		u32 reg = REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i);
++		u32 cur = airoha_fe_rr(eth, reg);
++
++		if (redirect) {
++			ppe->en7523_gdm_saved[i] = cur & EN7523_GDM_FQ_MASK;
++			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
++				      EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i]));
++		} else if ((cur & EN7523_GDM_FQ_MASK) ==
++			   EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i])) {
++			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
++				      ppe->en7523_gdm_saved[i]);
++		}
++	}
++	/* make the posted writes visible before the next PPE register access */
++	wmb();
++	(void)airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX));
++	ppe->en7523_gdm_redirected = redirect;
++	if (redirect && en7523_drain_us)
++		udelay(min(en7523_drain_us, 1000U));
++}
++
 +/* gate_lock held. num_ppe is 1 on EN7523; loop for symmetry with hw_init. */
 +static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
 +{
@@ -794,6 +965,9 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +
 +	lockdep_assert_held(&ppe->en7523_gate_lock);
 +
++	if (!on && READ_ONCE(en7523_drain) == 1)
++		airoha_ppe_en7523_gdm_redirect(ppe, true);
++
 +	for (i = 0; i < eth->soc->num_ppe; i++) {
 +		if (on)
 +			airoha_fe_set(eth, REG_PPE_GLO_CFG(i), PPE_GLO_CFG_EN_MASK);
@@ -801,6 +975,10 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +			airoha_fe_clear(eth, REG_PPE_GLO_CFG(i),
 +					PPE_GLO_CFG_EN_MASK);
 +	}
++
++	/* upstream V1 arm(): EN first, ingress last */
++	if (on)
++		airoha_ppe_en7523_gdm_redirect(ppe, false);
 +}
 +
 +bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
@@ -1101,6 +1279,9 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		airoha_ppe_en7523_engine_write(ppe, true);
 +		resumed = true;
 +	}
++	/* engine left off: back to the v1.2.0 state (PPE1 ingress, EN=0) */
++	if (!resumed)
++		airoha_ppe_en7523_gdm_redirect(ppe, false);
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 +
 +	atomic64_inc(&ppe->en7523_stats.flush_runs);
@@ -1297,8 +1478,15 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +{
 +	void *p;
 +
-+	if (en7523_foe_buf.cpu)		/* a leaked table from an earlier unload */
++	if (en7523_foe_buf.cpu) {
++		/* The previous table was leaked because the engine was not
++		 * proven stopped: its address may still be in TB_BASE. Never
++		 * hand it out again and do not allocate a second one; a
++		 * reboot is the only way to a known state.
++		 */
++		dev_crit(dev, "EN7523 PPE: previous FOE table was leaked (engine not proven stopped); refusing to probe again, reboot needed\n");
 +		return NULL;
++	}
 +	p = dma_alloc_coherent(dev, size, dma, GFP_KERNEL);
 +	if (!p)
 +		return NULL;
@@ -1428,10 +1616,11 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	scnprintf(en7523_diag_out + n, sizeof(en7523_diag_out) - n,
 +		  "flush_result %d\nsram_selftest_fail_total %llu\n"
 +		  "engine_busy_timeout_total %llu\nlate_writeback_total %llu\n"
-+		  "engine_on_at_end %d\nfault %d\n",
++		  "engine_on_at_end %d\nfault %d\ndrain_mode %u gdm_redirected %d\n",
 +		  err, (unsigned long long)st_fail, (unsigned long long)bt,
 +		  (unsigned long long)lw, airoha_ppe_en7523_engine_on(ppe),
-+		  READ_ONCE(ppe->en7523_fault));
++		  READ_ONCE(ppe->en7523_fault), READ_ONCE(en7523_drain),
++		  READ_ONCE(ppe->en7523_gdm_redirected));
 +	mutex_unlock(&ppe->en7523_flush_mutex);
 +out_unlock:
 +	mutex_unlock(&flow_offload_mutex);
@@ -1490,7 +1679,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -2032,10 +3079,31 @@
+@@ -2032,10 +3205,31 @@
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -1498,7 +1687,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	struct airoha_ppe *ppe = eth->ppe;
  	int err, ppe_num_stats_entries;
 +	struct airoha_npu *npu;
- 
++
 +	if (airoha_is(eth, en7523)) {
 +		/* 950-40: no NPU on this path. Never request_module() from
 +		 * here: it runs under flow_offload_mutex from the flowtable
@@ -1518,12 +1707,12 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		mutex_unlock(&ppe->en7523_flush_mutex);
 +		return err;
 +	}
-+
+ 
 +	npu = airoha_ppe_npu_get(eth);
  	dev_info(eth->dev, "Setting up PPE offload\n");
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
-@@ -2092,7 +3160,18 @@
+@@ -2092,7 +3286,20 @@
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -1535,6 +1724,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +			if (!READ_ONCE(en7523_hw_offload)) {
 +				atomic64_inc(&ppe->en7523_stats.replace_gated);
 +				err = -EOPNOTSUPP;
++			} else if (READ_ONCE(ppe->en7523_fault)) {
++				err = -EOPNOTSUPP;	/* PPE unavailable: CPU path */
 +			} else if (!READ_ONCE(ppe->en7523_ready)) {
 +				err = airoha_ppe_offload_setup(eth);
 +			}
@@ -1543,7 +1734,44 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
  	}
-@@ -2221,12 +3300,19 @@
+@@ -2203,6 +3410,36 @@
+ }
+ EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
+ 
++/* The probe-time SRAM wipe failed (the SRAM port did not ACK with EN=0).
++ * Ethernet must not depend on that: the PPE is only ever an optional
++ * accelerator and nothing is bound yet. Keep going on the CPU path only if
++ * the engine is proven stopped and isolated from our table:
++ *   - EN cleared and read back as 0, BUSY clear twice (reads, not the SRAM
++ *     port, so they work when the port does not),
++ *   - TB_BASE was never written by this driver (hw_init is lazy on EN7523),
++ *     so the engine holds no pointer to the table,
++ *   - GDM ingress is left on PPE1 with EN=0: the datapath v1.2.0 runs on
++ *     silicon. It is not re-steered, because a direct CPU-port ingress is not
++ *     verified on this SoC.
++ * Anything short of that returns an error and the probe fails as before.
++ * "EN=0 stops all engine DMA" is still an assumption (UNVERIFIED).
++ */
++static bool airoha_ppe_en7523_isolate(struct airoha_ppe *ppe)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	for (i = 0; i < eth->soc->num_ppe; i++)
++		airoha_fe_clear(eth, REG_PPE_GLO_CFG(i), PPE_GLO_CFG_EN_MASK);
++	wmb();
++	if (airoha_ppe_en7523_engine_on(ppe))
++		return false;
++	if (!airoha_ppe_en7523_wait_idle(ppe) || airoha_ppe_en7523_busy(ppe))
++		return false;
++
++	return !airoha_ppe_en7523_engine_on(ppe);
++}
++
+ int airoha_ppe_init(struct airoha_eth *eth)
+ {
+ 	int foe_size, err, ppe_num_stats_entries;
+@@ -2221,12 +3458,19 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
@@ -1565,7 +1793,30 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	if (!ppe->foe) {
  		dev_err(eth->dev, "Failed to allocate DMA coherent memory for FOE entries (%d bytes)\n", foe_size);
  		return -ENOMEM;
-@@ -2283,6 +3369,24 @@
+@@ -2260,6 +3504,22 @@
+ 	}
+ 
+ 	err = airoha_ppe_flush_sram_entries(ppe);
++	if (err && airoha_is(eth, en7523)) {
++		if (!airoha_ppe_en7523_isolate(ppe)) {
++			/* engine not proven stopped: do not free or reuse the
++			 * table, and do not pretend the PPE is harmless
++			 */
++			en7523_foe_buf.leak = true;
++			dev_crit(eth->dev, "EN7523 PPE: SRAM flush failed (err %d) and the engine could not be proven stopped; probe fails, FOE table leaked\n",
++				 err);
++			return err;
++		}
++		ppe->en7523_init_err = err;
++		WRITE_ONCE(ppe->en7523_fault, true);
++		dev_err(eth->dev, "EN7523 PPE unavailable (SRAM flush err %d): engine proven stopped, HW NAT locked, Ethernet continues on the CPU path; reboot to retry\n",
++			err);
++		err = 0;
++	}
+ 	if (err) {
+ 		dev_err(eth->dev, "Failed to flush SRAM entries during init (err: %d)\n", err);
+ 		return err;
+@@ -2283,6 +3543,24 @@
  		goto error_l2_flow_table_destroy;
  	}
  
@@ -1590,7 +1841,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	dev_info(eth->dev, "PPE Initialization completed successfully\n");
  	return 0;
  
-@@ -2310,6 +3414,31 @@
+@@ -2310,6 +3588,34 @@
  
  	mutex_unlock(&flow_offload_mutex);
  
@@ -1616,16 +1867,26 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		if (!airoha_ppe_en7523_wait_idle(eth->ppe) ||
 +		    airoha_ppe_en7523_busy(eth->ppe))
 +			en7523_foe_buf.leak = true;
++		spin_lock_irq(&eth->ppe->en7523_gate_lock);
++		airoha_ppe_en7523_gdm_redirect(eth->ppe, false);
++		spin_unlock_irq(&eth->ppe->en7523_gate_lock);
 +	}
 +	cancel_work_sync(&eth->ppe->en7523_flush_work);
 +
  	rhashtable_destroy(&eth->ppe->l2_flows);
  	rhashtable_destroy(&eth->flow_table);
  	debugfs_remove(eth->ppe->debugfs_dir);
-diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
---- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-+++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -341,6 +341,55 @@
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-21 21:37:18.127293429 +0700
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-21 21:50:28.109428095 +0700
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "airoha_eth.h"
++#include "airoha_regs.h"
+ 
+ static void airoha_debugfs_ppe_print_tuple(struct seq_file *m,
+ 					   void *src_addr, void *dest_addr,
+@@ -341,6 +342,70 @@
  }
  DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
  
@@ -1646,6 +1907,21 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
 +
 +	seq_printf(m, "ready %d\n", ready);
 +	seq_printf(m, "engine %d\n", airoha_ppe_en7523_engine_on(ppe));
++	seq_printf(m, "init_err %d\n", READ_ONCE(ppe->en7523_init_err));
++	/* egress MTU registers (PPE+0x304..0x314): stock hw_nat.ko names them
++	 * PPE_MTU_DRP and PPE_MTU_VLYR_0..3; which field serves which port is
++	 * not established for EN7523, so they are only dumped
++	 */
++	seq_printf(m, "ppe_mtu_regs 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x\n",
++		   airoha_fe_rr(ppe->eth, REG_PPE_MTU(0, 0)),
++		   airoha_fe_rr(ppe->eth, REG_PPE_MTU(0, 2)),
++		   airoha_fe_rr(ppe->eth, REG_PPE_MTU(0, 4)),
++		   airoha_fe_rr(ppe->eth, REG_PPE_MTU(0, 6)),
++		   airoha_fe_rr(ppe->eth, REG_PPE_MTU(0, 8)));
++	seq_printf(m, "gdm_redirected %d gdm1_fwd 0x%08x gdm2_fwd 0x%08x\n",
++		   READ_ONCE(ppe->en7523_gdm_redirected),
++		   airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX)),
++		   airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX)));
 +	seq_printf(m, "quiesced %d\n", READ_ONCE(ppe->en7523_quiesced));
 +	seq_printf(m, "fault %d\n", READ_ONCE(ppe->en7523_fault));
 +	seq_printf(m, "last_stale %u\n", READ_ONCE(ppe->en7523_last_stale));
@@ -1681,7 +1957,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  {
  	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-@@ -350,6 +399,9 @@
+@@ -350,6 +415,9 @@
  			    &airoha_ppe_debugfs_foe_json_fops);
  	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_foe_bind_fops);

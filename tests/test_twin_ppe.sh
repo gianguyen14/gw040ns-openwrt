@@ -42,6 +42,7 @@ sram_selftest_fail $7
 engine_busy_timeout 0
 flush_verify_fail 0
 flush_runs 2
+gdm_redirected ${GR:-0} gdm1_fwd 0x00004444 gdm2_fwd 0x00004444
 EOF
 	printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$8" >"$d/dmesg"
 	printf '#!/bin/sh\ncase "$1" in 0x1fb50e1c) echo %s;; *) echo 0x00000000;; esac\n' "$9" >"$d/devmem"
@@ -67,6 +68,9 @@ run; grep -q "FAIL D1 offload off but engine=1 bound=3" "$T/out" && ok "device: 
 
 mkdev 0 1 0 1 0 0 1 "$GOOD_LOG" 0xe0000430
 run; grep -q "EVIDENCE sram_stopped != works" "$T/out" && ok "device: self-test failure maps to sram_silent/timeout" || ko "selftest evidence"
+
+GR=1 mkdev 1 1 1 0 0 0 0 "$GOOD_LOG" 0xe0000430
+run; grep -q "FAIL D1 GDM ingress still redirected" "$T/out" && ok "device: GDM left redirected while not quiesced" || { cat "$T/out"; ko "gdm redirected check"; }
 
 mkdev 0 1 0 1 0 0 0 "$GOOD_LOG
 Timeout committing SRAM entry hash 4" 0xe0000430

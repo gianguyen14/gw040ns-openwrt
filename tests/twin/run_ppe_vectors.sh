@@ -70,6 +70,11 @@ else
 	if [ "$off" = 1 ] && [ "$ready" = 1 ] && [ "$fault" = 0 ] && [ "$q" = 0 ]; then
 		[ "$engine" = 1 ] && pass "D1 offload on: engine running" || info "D1 engine=$engine (quiesce pending?)"
 	fi
+	gr=$(dbg gdm_redirected)
+	[ -n "$gr" ] || fail "D1 gdm_redirected missing from $DBG (kernel without exp5)"
+	if [ "$q" = 0 ] && [ "$gr" = 1 ]; then
+		fail "D1 GDM ingress still redirected to CDM1 while the gate is not quiesced"
+	fi
 	for c in late_writeback wipe_retry sram_selftest_fail engine_busy_timeout flush_verify_fail flush_runs; do
 		info "counter $c=$(dbg $c)"
 	done

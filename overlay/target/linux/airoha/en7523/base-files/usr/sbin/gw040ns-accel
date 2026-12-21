@@ -139,7 +139,7 @@ preflight() {
 		{ echo "tc not available: cannot prove that no shaping/SQM is active"; return 1; }
 	for d in "$SYSNET"/*; do
 		v=${d##*/}
-		[ -e "$d" ] || continue
+		[ -d "$d" ] || continue	# bonding_masters etc. are files, not devices
 		q=$("$TC" qdisc show dev "$v" 2>&1) ||
 			{ echo "tc qdisc show failed for $v: cannot check for shaping"; return 1; }
 		if echo "$q" | awk '$1 == "qdisc" && $2 ~ /^(cake|htb|hfsc|tbf|drr|qfq|ingress|clsact)$/ {f=1} END {exit !f}'; then

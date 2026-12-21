@@ -726,6 +726,546 @@
   {
    "expect_by_profile": {
     "believed": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 0,
+     "no_gdm_writes": true,
+     "pkt_during_stop": null,
+     "redirect_before_en_clear": false,
+     "redirected_at_end": false
+    },
+    "busy_short_bounded": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 0,
+     "no_gdm_writes": true,
+     "pkt_during_stop": null,
+     "redirect_before_en_clear": false,
+     "redirected_at_end": false
+    },
+    "busy_short_ib1": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 0,
+     "no_gdm_writes": true,
+     "pkt_during_stop": null,
+     "redirect_before_en_clear": false,
+     "redirected_at_end": false
+    },
+    "busy_short_unbound": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 0,
+     "no_gdm_writes": true,
+     "pkt_during_stop": null,
+     "redirect_before_en_clear": false,
+     "redirected_at_end": false
+    },
+    "sram_silent": {
+     "flush": "EIO",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 0,
+     "no_gdm_writes": true,
+     "pkt_during_stop": null,
+     "redirect_before_en_clear": false,
+     "redirected_at_end": false
+    },
+    "sram_timeout": {
+     "flush": "EIO",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 0,
+     "no_gdm_writes": true,
+     "pkt_during_stop": null,
+     "redirect_before_en_clear": false,
+     "redirected_at_end": false
+    }
+   },
+   "id": "PPE-DRAIN-01",
+   "title": "en7523_drain=0: EN cleared only, no GDM writes (the exp4 behaviour)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": true,
+     "mode": 1,
+     "no_gdm_writes": false,
+     "pkt_during_stop": "cpu",
+     "redirect_before_en_clear": true,
+     "redirected_at_end": false
+    },
+    "busy_short_bounded": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": true,
+     "mode": 1,
+     "no_gdm_writes": false,
+     "pkt_during_stop": "cpu",
+     "redirect_before_en_clear": true,
+     "redirected_at_end": false
+    },
+    "busy_short_ib1": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": true,
+     "mode": 1,
+     "no_gdm_writes": false,
+     "pkt_during_stop": "cpu",
+     "redirect_before_en_clear": true,
+     "redirected_at_end": false
+    },
+    "busy_short_unbound": {
+     "flush": "restarted",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": true,
+     "mode": 1,
+     "no_gdm_writes": false,
+     "pkt_during_stop": "cpu",
+     "redirect_before_en_clear": true,
+     "redirected_at_end": false
+    },
+    "sram_silent": {
+     "flush": "EIO",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 1,
+     "no_gdm_writes": false,
+     "pkt_during_stop": "cpu",
+     "redirect_before_en_clear": true,
+     "redirected_at_end": false
+    },
+    "sram_timeout": {
+     "flush": "EIO",
+     "gdm_end": [
+      17476,
+      17476
+     ],
+     "ingress_restored_after_en_set": false,
+     "mode": 1,
+     "no_gdm_writes": false,
+     "pkt_during_stop": "cpu",
+     "redirect_before_en_clear": true,
+     "redirected_at_end": false
+    }
+   },
+   "id": "PPE-DRAIN-02",
+   "title": "en7523_drain=1: GDM ingress to CDM1 before EN clear, restored after EN set (driver order only)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "flush": "left_off",
+     "gdm1_end": 17476,
+     "gdm1_restored": true,
+     "gdm2_end": 4369,
+     "gdm2_reconfigured_kept": true,
+     "redirected_at_end": false
+    },
+    "busy_short_bounded": {
+     "flush": "left_off",
+     "gdm1_end": 17476,
+     "gdm1_restored": true,
+     "gdm2_end": 4369,
+     "gdm2_reconfigured_kept": true,
+     "redirected_at_end": false
+    },
+    "busy_short_ib1": {
+     "flush": "left_off",
+     "gdm1_end": 17476,
+     "gdm1_restored": true,
+     "gdm2_end": 4369,
+     "gdm2_reconfigured_kept": true,
+     "redirected_at_end": false
+    },
+    "busy_short_unbound": {
+     "flush": "left_off",
+     "gdm1_end": 17476,
+     "gdm1_restored": true,
+     "gdm2_end": 4369,
+     "gdm2_reconfigured_kept": true,
+     "redirected_at_end": false
+    },
+    "sram_silent": {
+     "flush": "EIO",
+     "gdm1_end": 17476,
+     "gdm1_restored": true,
+     "gdm2_end": 4369,
+     "gdm2_reconfigured_kept": true,
+     "redirected_at_end": false
+    },
+    "sram_timeout": {
+     "flush": "EIO",
+     "gdm1_end": 17476,
+     "gdm1_restored": true,
+     "gdm2_end": 4369,
+     "gdm2_reconfigured_kept": true,
+     "redirected_at_end": false
+    }
+   },
+   "id": "PPE-DRAIN-03",
+   "title": "drain=1, engine left off: ingress back to PPE1; a port reconfigured meanwhile is kept"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "clean": {
+      "reprobe_allowed": true,
+      "table_freed": true
+     },
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_leaked": true
+     }
+    },
+    "busy_short_bounded": {
+     "clean": {
+      "reprobe_allowed": true,
+      "table_freed": true
+     },
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_leaked": true
+     }
+    },
+    "busy_short_ib1": {
+     "clean": {
+      "reprobe_allowed": true,
+      "table_freed": true
+     },
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_leaked": true
+     }
+    },
+    "busy_short_unbound": {
+     "clean": {
+      "reprobe_allowed": true,
+      "table_freed": true
+     },
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_leaked": true
+     }
+    },
+    "sram_silent": {
+     "clean": {
+      "reprobe_allowed": true,
+      "table_freed": true
+     },
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_leaked": true
+     }
+    },
+    "sram_timeout": {
+     "clean": {
+      "reprobe_allowed": true,
+      "table_freed": true
+     },
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_leaked": true
+     }
+    }
+   },
+   "id": "PPE-REPROBE-01",
+   "title": "reprobe: leaked FOE table is never reused"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "busy_stuck": {
+      "fault": false,
+      "probe_ok": false,
+      "table_leaked": true
+     },
+     "plain": {
+      "commit_after": "n/a",
+      "engine_on": false,
+      "fault": false,
+      "offload_replace": "gated_by_param",
+      "probe_ok": true,
+      "table_leaked": false
+     }
+    },
+    "busy_short_bounded": {
+     "busy_stuck": {
+      "fault": false,
+      "probe_ok": false,
+      "table_leaked": true
+     },
+     "plain": {
+      "commit_after": "n/a",
+      "engine_on": false,
+      "fault": false,
+      "offload_replace": "gated_by_param",
+      "probe_ok": true,
+      "table_leaked": false
+     }
+    },
+    "busy_short_ib1": {
+     "busy_stuck": {
+      "fault": false,
+      "probe_ok": false,
+      "table_leaked": true
+     },
+     "plain": {
+      "commit_after": "n/a",
+      "engine_on": false,
+      "fault": false,
+      "offload_replace": "gated_by_param",
+      "probe_ok": true,
+      "table_leaked": false
+     }
+    },
+    "busy_short_unbound": {
+     "busy_stuck": {
+      "fault": false,
+      "probe_ok": false,
+      "table_leaked": true
+     },
+     "plain": {
+      "commit_after": "n/a",
+      "engine_on": false,
+      "fault": false,
+      "offload_replace": "gated_by_param",
+      "probe_ok": true,
+      "table_leaked": false
+     }
+    },
+    "sram_silent": {
+     "busy_stuck": {
+      "fault": false,
+      "probe_ok": false,
+      "table_leaked": true
+     },
+     "plain": {
+      "commit_after": "n/a",
+      "engine_on": false,
+      "fault": false,
+      "offload_replace": "gated_by_param",
+      "probe_ok": true,
+      "table_leaked": false
+     }
+    },
+    "sram_timeout": {
+     "busy_stuck": {
+      "fault": false,
+      "probe_ok": false,
+      "table_leaked": true
+     },
+     "plain": {
+      "commit_after": "refused",
+      "engine_on": false,
+      "fault": true,
+      "offload_replace": "refused",
+      "probe_ok": true,
+      "table_leaked": false
+     }
+    }
+   },
+   "id": "PPE-INITFAIL-01",
+   "title": "probe-time SRAM wipe fails: Ethernet survives only when the engine is proven stopped, else the probe fails and the table is leaked"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": false,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 18,
+     "limit_below_any_frame_at_init": true,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "busy_short_bounded": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": false,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 18,
+     "limit_below_any_frame_at_init": true,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "busy_short_ib1": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": false,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 18,
+     "limit_below_any_frame_at_init": true,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "busy_short_unbound": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": false,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 18,
+     "limit_below_any_frame_at_init": true,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "sram_silent": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": false,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 18,
+     "limit_below_any_frame_at_init": true,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "sram_timeout": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": false,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 18,
+     "limit_below_any_frame_at_init": true,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    }
+   },
+   "id": "PPE-MTU-01",
+   "title": "egress MTU lifecycle, exp4 code: eth1 DOWN at PPE init programs 18 (documents the defect)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": true,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 1518,
+     "limit_below_any_frame_at_init": false,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "busy_short_bounded": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": true,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 1518,
+     "limit_below_any_frame_at_init": false,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "busy_short_ib1": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": true,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 1518,
+     "limit_below_any_frame_at_init": false,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "busy_short_unbound": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": true,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 1518,
+     "limit_below_any_frame_at_init": false,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "sram_silent": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": true,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 1518,
+     "limit_below_any_frame_at_init": false,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    },
+    "sram_timeout": {
+     "after_change_1492": 1510,
+     "after_reopen": 1518,
+     "after_up": 1518,
+     "down_change_wrote": false,
+     "fixed": true,
+     "limit_after_down_change_stale": 1510,
+     "limit_at_init_eth1_down": 1518,
+     "limit_below_any_frame_at_init": false,
+     "no_write_on_ppp_gpon": true,
+     "pppoe_frame_fits": true
+    }
+   },
+   "id": "PPE-MTU-02",
+   "title": "egress MTU lifecycle, fixed: init with eth1 DOWN, UP, change MTU, down+change, reopen, PPPoE/GPON events"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
      "engine_on": true,
      "fault": false,
      "fwd_during_destroy_gap": null,

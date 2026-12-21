@@ -230,3 +230,78 @@ sequence is ordered, not what the EN7523 `BUSY` bit means.
 - **Cache / reset.** Nothing to add: no cache on EN7523, no reset domain used
   by stock. A full FE reset as a last-resort drain is not available from the
   evidence and was not added.
+
+## 7. Ingress steering and the FE reset path (exp5 pass)
+
+All of this is static reading of the stock 4.4.115 modules (`hw_nat.ko`,
+`fe_core.ko`, `qdma_lan.ko`, `qdma_wan.ko`). Instruction-level facts are
+`VERIFIED-STOCK-RE`; what a register or hook *means* is `INFERRED` unless
+stated. Nothing here is `VERIFIED-HW`.
+
+### 7.1 GDM ingress follows PPE `EN` in stock
+
+`qdma_lan.ko::qdma_fwd_cfg_timer_expires` (and the same function in
+`qdma_wan.ko`) is a periodic timer. It reads `PPE_GLO_CFG` (`0xbfb50e00`) and
+tests bit 0 (`EN`):
+
+| `EN` | action |
+|---|---|
+| 1 | for GDM index 0..3, `__ECNT_HOOK(0x13, ..)` with forward port **4** |
+| 0 | the same four calls with forward port **5** |
+
+`SetGdmaFwd()` in `hw_nat.ko` (`0x11a8`) issues the same group-0x13 hook
+sequence (ports 4/5, per GDM index) and, on HIR != 10, writes `0x55500` or
+`0x500` to a frame-engine register. Port numbers 4 and 5 match the upstream
+`FE_PSE_PORT_PPE1` (4) and `FE_PSE_PORT_CDM2` (5). So stock re-asserts "PPE1
+while EN=1, CDM2 while EN=0" on a timer and in `SetGdmaFwd`.
+
+Not recovered: the register behind hook group 0x13 (the handler is reached
+through an `ecnt_register_hook` table in another module), so the exact GDM
+register and bitmask for EN7523 are taken from the upstream
+`GDM_FWD_CFG` layout (`0x0500` GDM1, `0x1500` GDM2, four 4-bit classes), not
+from stock. The mapping group 0x13 -> `GDM_FWD_CFG` is `INFERRED`.
+
+Consequence for the A/B knob: the "off" target is not CDM1 by assumption.
+Stock uses 5; this driver programs CDM1 or CDM2 per QDMA in `PPE_DFT_CPORT`.
+`en7523_drain_port` defaults to "whatever `PPE_DFT_CPORT` holds for that GDM"
+and can be forced to 0 or 5.
+
+### 7.2 `fe_core.ko`: drain then SCU reset (not used by hw_nat)
+
+`fe_do_scu_reset` (`0x106f8`) and `fe_do_core_reset` (`0x109c4`):
+
+1. hooks 0x11, 0x12, 0x19 (read a state byte), 0x17 (value 13, 6), 0x14
+   (12, 13, 14): stop traffic classes (meaning `INFERRED` from the call
+   pattern)
+2. `arm_delay_ops` delay of `0x066665b0` (units not recovered)
+3. up to 5 times: OR of FE registers `0x110`, `0x118`, `0x11c`; leave early
+   when zero, else print "WARNING!do scu reset when there is pkt in PSE!"
+4. SCU `0xbfb00834`: set bit 21 (`0x200000`), clear it again, delay
+5. undo steps 1 in reverse
+
+So stock has a *drain-then-reset* sequence for the whole frame engine
+(PSE), including a "packets in PSE" poll, and it is not applied to the PPE
+alone. `hw_nat.ko` never calls it. It is driven from `fe_api_do_fe_reset`,
+`fe_pse_reset_*` (a PSE-stall watchdog with `fe_pse_reset_threshold` and
+`fe_pse_reset_action`).
+
+Not adopted: an FE reset resets QDMA/GDM too and would drop GPON traffic and
+possibly the xPON datapath; it is a last-resort recovery and its effect on the
+GPON MAC is unknown. Recorded as a candidate for a *fault* path only, behind
+hardware evidence.
+
+### 7.3 Other stock PPE register users
+
+- `qdma_lan/wan.ko` also read `0xbfb50f18`: it is a VLAN TPID compare
+  (`isTPID`), not a PPE control register.
+- `fe_core.ko` uses `0xbfb50e00` (read) in `fe_isr`/`init_module`.
+- No stock module writes a PPE cache, flush or reset register on EN7523.
+
+### 7.4 What stays unknown (for H-01)
+
+| Question | Evidence |
+|---|---|
+| Does `EN=0` stop write-back of an entry already in the pipeline | none (stock never stops EN at runtime) |
+| Does `BUSY` cover that write-back | none (stock never reads BUSY) |
+| Does steering GDM ingress away first help | stock does it, but it also keeps the engine running; no timing data |
+| Is there a reset that drains the PPE | only the whole-FE reset in 7.2 |

@@ -68,6 +68,25 @@ grep -q 'if (READ_ONCE(en7523_hw_offload))' "$P"
 grep -q '"en7523_diag", 0600' "$P"
 # the image configs carry tc (the preflight refuses without it)
 grep -q '^CONFIG_PACKAGE_tc-tiny=y$' configs/gw040ns-full.config configs/gw040ns-ramboot.config
+# 4g. exp5: the stop-sequence A/B knob is opt-in (default 0, never persistent),
+#     the ingress is restored when the engine is left off, only a port still
+#     holding our value is restored, and a leaked table is not re-allocated
+grep -q '^+static unsigned int en7523_drain;$' "$P"
+grep -q '^+static unsigned int en7523_drain_port = EN7523_DRAIN_PORT_AUTO;$' "$P"
+grep -q 'if (!on && READ_ONCE(en7523_drain) == 1)' "$P"
+grep -q 'engine left off: back to the v1.2.0 state' "$P"
+grep -q 'EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target\[i\])) {' "$P"
+grep -q 'refusing to probe again, reboot needed' "$P"
+! grep -rn 'en7523_drain' overlay/target/linux/airoha/en7523/base-files/etc/config/ 2>/dev/null | grep -q .
+# 4h. exp5: a PPE init failure must not take Ethernet down, but only when
+#     the engine is proven stopped; the MTU lifecycle never programs 18
+grep -q 'static bool airoha_ppe_en7523_isolate(struct airoha_ppe \*ppe)' "$P"
+grep -q 'ppe->en7523_init_err = err;' "$P"
+grep -q 'could not be proven stopped; probe fails, FOE table leaked' "$P"
+grep -q 'err = -EOPNOTSUPP;	/\* PPE unavailable: CPU path \*/' "$P"
+grep -q 'leave the$\|leave the register alone rather than invent a value' "$P"
+! grep -q '^+		if (!len)$' "$P" || ! grep -q 'len = ETH_DATA_LEN' "$P"
+! grep -q 'len = ETH_DATA_LEN' "$P"
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
 ! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 

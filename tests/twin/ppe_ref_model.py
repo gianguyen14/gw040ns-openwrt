@@ -45,6 +45,19 @@ RAM_CTRL = PPE1 + 0x31c         # 0x0f1c
 RAM_ENTRY0 = PPE1 + 0x320       # 0x0f20 .. 0x0f5c
 
 GLO_EN = 1 << 0
+# GDM ingress classes (REG_GDM_FWD_CFG low 16 bits) and PSE port numbers
+GDM1_FWD = 0x0500
+GDM2_FWD = 0x1500
+FQ_MASK = 0xffff
+PSE_CDM1, PSE_GLO, PSE_PPE1, PSE_CDM2 = 0, 1, 4, 5
+# en7523_drain_port=auto: the CPU port PPE_DFT_CPORT holds for that GDM
+DRAIN_TARGET = {GDM1_FWD: PSE_CDM1, GDM2_FWD: PSE_CDM2}
+
+
+def fq_all(port):
+    return port * 0x1111
+
+
 GLO_BUSY = 1 << 31
 RAM_REQ = 1 << 0
 RAM_WR = 1 << 1
@@ -155,6 +168,7 @@ class Ppe:
         self.p = profile
         self.now = 0.0
         self.glo = 0
+        self.gdm = {GDM1_FWD: fq_all(PSE_PPE1), GDM2_FWD: fq_all(PSE_PPE1)}
         self.ram_ctrl = 0
         self.ram_entry = [0] * WORDS
         self.sram = [[0] * WORDS for _ in range(SRAM_N)]
@@ -171,6 +185,8 @@ class Ppe:
                 v |= GLO_BUSY
         elif off == RAM_CTRL:
             v = self.ram_ctrl
+        elif off in self.gdm:
+            v = self.gdm[off]
         elif RAM_ENTRY0 <= off < RAM_ENTRY0 + 4 * WORDS:
             v = self.ram_entry[(off - RAM_ENTRY0) // 4]
         else:
@@ -182,6 +198,8 @@ class Ppe:
         self.trace.append(("wr", off, val))
         if off == GLO_CFG:
             self.glo = val & ~GLO_BUSY
+        elif off in self.gdm:
+            self.gdm[off] = val
         elif RAM_ENTRY0 <= off < RAM_ENTRY0 + 4 * WORDS:
             self.ram_entry[(off - RAM_ENTRY0) // 4] = val
         elif off == RAM_CTRL:
@@ -219,6 +237,8 @@ class Ppe:
     def packet(self, idx):
         """One packet hashing to idx. Returns the GEM it was forwarded on,
         'cpu' (no PPE forwarding) or None (PPE stopped: CPU path)."""
+        if self.gdm[GDM2_FWD] & FQ_MASK != fq_all(PSE_PPE1):
+            return "cpu"            # ingress bypasses the PPE (CDM1)
         if not (self.glo & GLO_EN) and self.p.en_clear_stops_lookup:
             return None
         e = self._table(idx)
@@ -280,6 +300,9 @@ class Driver:
                       flush_verify_fail=0, engine_busy_timeout=0)
         self.fault = False
         self.quiesced = False
+        self.drain = 0                      # en7523_drain
+        self.redirected = False
+        self.saved = {}
 
     # SRAM port helpers (airoha_ppe_foe_get_entry_locked / commit_sram_entry)
     def _poll_ack(self):
@@ -301,9 +324,28 @@ class Driver:
         self.h.wr(RAM_CTRL, (idx << RAM_ENTRY_SHIFT) | RAM_WR | RAM_REQ)
         return self._poll_ack()
 
+    def gdm_redirect(self, redirect):
+        """airoha_ppe_en7523_gdm_redirect(): GDM1/GDM2 ingress PPE1 <-> CDM1.
+        Restore touches only a port that still holds the value we wrote."""
+        if redirect == self.redirected:
+            return
+        for reg in (GDM1_FWD, GDM2_FWD):
+            cur = self.h.rd(reg)
+            if redirect:
+                self.saved[reg] = cur & FQ_MASK
+                self.h.wr(reg, (cur & ~FQ_MASK) | fq_all(DRAIN_TARGET[reg]))
+            elif cur & FQ_MASK == fq_all(DRAIN_TARGET[reg]):
+                self.h.wr(reg, (cur & ~FQ_MASK) | self.saved[reg])
+        self.h.tick(20)                     # barrier + readback + drain_us
+        self.redirected = redirect
+
     def engine(self, on):
+        if not on and self.drain == 1:
+            self.gdm_redirect(True)
         v = self.h.rd(GLO_CFG)
         self.h.wr(GLO_CFG, (v | GLO_EN) if on else (v & ~GLO_EN))
+        if on:
+            self.gdm_redirect(False)        # EN first, ingress last
 
     def engine_on(self):
         return bool(self.h.rd(GLO_CFG) & GLO_EN)
@@ -327,6 +369,37 @@ class Driver:
         self.engine(False)
         ok = self.wait_idle()
         return ok and not self.busy()
+
+    def probe_wipe(self):
+        """airoha_ppe_flush_sram_entries() at probe: False on a port timeout."""
+        for i in range(self.sram_n):
+            if not self.sram_write(i, [0] * WORDS):
+                return False
+        return True
+
+    def isolate(self):
+        """airoha_ppe_en7523_isolate(): EN cleared and read back 0, BUSY
+        clear twice. Reads only, no SRAM port."""
+        self.engine_raw(False)
+        if self.engine_on():
+            return False
+        if not self.wait_idle() or self.busy():
+            return False
+        return not self.engine_on()
+
+    def engine_raw(self, on):
+        v = self.h.rd(GLO_CFG)
+        self.h.wr(GLO_CFG, (v | GLO_EN) if on else (v & ~GLO_EN))
+
+    def probe(self):
+        """airoha_ppe_init() tail: wipe, and on failure isolate or fail.
+        Returns (probe_ok, fault, table_leaked)."""
+        if self.probe_wipe():
+            return True, False, False
+        if self.isolate():
+            self.fault = True
+            return True, True, False
+        return False, False, True
 
     def wait_idle(self):
         waited, ok = 0, True
@@ -417,11 +490,13 @@ class Driver:
             self.fault = True
             self.engine(False)
             self.c["flush_verify_fail"] += 1
+            self.gdm_redirect(False)        # left off: back to PPE1 ingress
             return "EIO"
         if offload_wanted and not self.fault:
             self.quiesced = False
             self.engine(True)
             return "restarted"
+        self.gdm_redirect(False)
         return "left_off"
 
     def commit_bind(self, idx, words):
@@ -629,6 +704,192 @@ def v_unload_busy_stuck(prof):
                 busy_timeouts=d.c["engine_busy_timeout"] > 0)
 
 
+def v_drain(prof, mode):
+    """en7523_drain A/B: order of the register writes around a stop/restart,
+    and whether packets arriving while stopped can still reach the PPE.
+    The model only encodes the DRIVER order; that a CDM1 ingress bypasses
+    the PPE and drains in-flight work is an UNVERIFIED hardware assumption."""
+    h, d = _bound_world(prof)
+    d.drain = mode
+    h.trace.clear()
+    d.quiesce()
+    during = h.packet(3)                     # arrives after the stop request
+    seq_stop = [(k, o, v) for k, o, v in h.trace
+                if k == "wr" and o in (GLO_CFG, GDM1_FWD, GDM2_FWD)]
+    res = d.flush()
+    wr = [(o, v) for k, o, v in h.trace if k == "wr"
+          and o in (GLO_CFG, GDM1_FWD, GDM2_FWD)]
+    def first(pred):
+        return next((i for i, w in enumerate(wr) if pred(w)), None)
+    redir = first(lambda w: w[0] == GDM1_FWD and w[1] & FQ_MASK == fq_all(DRAIN_TARGET[GDM1_FWD]))
+    en_off = first(lambda w: w[0] == GLO_CFG and not w[1] & GLO_EN)
+    en_on = first(lambda w: w[0] == GLO_CFG and w[1] & GLO_EN)
+    back = first(lambda w: w[0] == GDM1_FWD and w[1] & FQ_MASK == fq_all(PSE_PPE1))
+    return dict(mode=mode, flush=res,
+                redirect_before_en_clear=(redir is not None and en_off is not None and redir < en_off),
+                ingress_restored_after_en_set=(back is not None and en_on is not None and back > en_on),
+                no_gdm_writes=(redir is None and back is None),
+                pkt_during_stop=during,
+                gdm_end=[h.gdm[GDM1_FWD], h.gdm[GDM2_FWD]],
+                redirected_at_end=d.redirected)
+
+
+def v_drain_off(prof):
+    return v_drain(prof, 0)
+
+
+def v_drain_on(prof):
+    return v_drain(prof, 1)
+
+
+def v_drain_left_off(prof):
+    """drain=1 and the engine is left off after the flush (offload turned
+    off meanwhile): ingress must come back to PPE1, the verified state. A
+    port reconfigured while redirected must be left alone."""
+    h, d = _bound_world(prof)
+    d.drain = 1
+    d.quiesce()
+    h.gdm[GDM2_FWD] = (h.gdm[GDM2_FWD] & ~FQ_MASK) | fq_all(PSE_GLO)
+    res = d.flush(offload_wanted=False)
+    return dict(flush=res, gdm1_end=h.gdm[GDM1_FWD] & FQ_MASK,
+                gdm2_end=h.gdm[GDM2_FWD] & FQ_MASK,
+                gdm1_restored=(h.gdm[GDM1_FWD] & FQ_MASK) == fq_all(PSE_PPE1),
+                gdm2_reconfigured_kept=(h.gdm[GDM2_FWD] & FQ_MASK) == fq_all(PSE_GLO),
+                redirected_at_end=d.redirected)
+
+
+def v_reprobe(prof):
+    """Reprobe after unload. A table leaked because the engine was not
+    proven stopped is never reused or re-allocated; a freed one may be."""
+    p = copy.copy(PROFILES[prof])
+    p.busy_covers_wb, p.late_wb, p.wb_delay_ms = True, "unbounded", None
+    h = Ppe(p)
+    d = Driver(h, sram_n=8)
+    h.wr(GLO_CFG, GLO_EN)
+    d.sram_write(3, entry(ST_BIND, gem=0x101, tcont=1))
+    h.packet(3)
+    leaked = not d.deinit()
+    stuck = dict(table_leaked=leaked, reprobe_allowed=not leaked)
+    h2 = Ppe(PROFILES[prof])
+    d2 = Driver(h2, sram_n=8)
+    h2.wr(GLO_CFG, GLO_EN)
+    clean_freed = d2.deinit()
+    return dict(stuck=stuck,
+                clean=dict(table_freed=clean_freed, reprobe_allowed=clean_freed))
+
+
+def v_initfail(prof):
+    """Probe-time SRAM wipe fails. Ethernet (the probe) must survive only
+    when the engine is proven stopped; otherwise the probe fails and the
+    table is leaked. Also: the later HW NAT path stays locked."""
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=8)
+    ok, fault, leaked = d.probe()
+    plain = dict(probe_ok=ok, fault=fault, table_leaked=leaked,
+                 engine_on=d.engine_on(),
+                 offload_replace="refused" if (fault or not ok) else "gated_by_param",
+                 commit_after=d.commit_bind(2, entry(ST_BIND, gem=0x101, tcont=1))
+                 if fault else "n/a")
+    # a flow was in flight when EN was cleared (BUSY will not clear) and the
+    # SRAM port is dead: nothing can be proven
+    p = copy.copy(PROFILES[prof])
+    p.sram_stopped = "timeout"
+    p.busy_covers_wb, p.late_wb, p.wb_delay_ms = True, "unbounded", None
+    h2 = Ppe(p)
+    d2 = Driver(h2, sram_n=8)
+    h2.wr(GLO_CFG, GLO_EN)
+    h2.sram[3] = entry(ST_BIND, gem=0x101, tcont=1)
+    h2.packet(3)
+    h2.wr(GLO_CFG, 0)                        # EN cleared; the write-back is still pending
+    ok2, fault2, leaked2 = d2.probe()
+    stuck = dict(probe_ok=ok2, fault=fault2, table_leaked=leaked2)
+    return dict(plain=plain, busy_stuck=stuck)
+
+
+VLAN_ETH_HLEN = 18
+
+
+class MtuModel:
+    """airoha_ppe_set_mtu() lifecycle. One field per GDM port (upstream
+    FP_EGRESS_MTU(index)); which field the EN7523 hardware really uses per
+    port is UNVERIFIED (stock names them PPE_MTU_DRP / PPE_MTU_VLYR_n), so
+    only the DRIVER's lifecycle is modelled, not the datapath."""
+
+    def __init__(self, fixed):
+        self.fixed = fixed                  # False = the exp4 code
+        self.ports = {1: dict(mtu=1500, up=False), 2: dict(mtu=1500, up=False)}
+        self.reg = {1: None, 2: None}
+        self.writes = []
+
+    def set_mtu(self, port):
+        ln = self.ports[port]["mtu"] if self.ports[port]["up"] else 0
+        if ln == 0 and self.fixed:
+            ln = self.ports[port]["mtu"]   # configured MTU of the device
+        ln += VLAN_ETH_HLEN
+        self.reg[port] = ln
+        self.writes.append((port, ln))
+
+    def hw_init(self):                      # lazy, at the first offload request
+        for p in self.ports:
+            self.set_mtu(p)
+
+    def open(self, port):
+        self.ports[port]["up"] = True
+        self.set_mtu(port)
+
+    def change_mtu(self, port, mtu):
+        self.ports[port]["mtu"] = mtu
+        if self.ports[port]["up"]:         # airoha_dev_change_mtu: port->users
+            self.set_mtu(port)
+
+    def stop(self, port):
+        self.ports[port]["up"] = False      # users -> 0: register untouched
+
+
+def v_mtu(prof, fixed):
+    """eth1 (GDM2) is DOWN when the PPE is initialised, then comes UP, its
+    MTU changes, PPPoE reconnects, GPON goes O5->O7->O5. The egress limit of
+    GDM2 must never sit below the frame the port can carry while the engine
+    is on."""
+    m = MtuModel(fixed)
+    m.open(1)                               # LAN up, WAN down
+    m.hw_init()
+    at_init = m.reg[2]
+    m.open(2)
+    after_up = m.reg[2]
+    n_before = len(m.writes)
+    m.change_mtu(2, 1492)
+    after_change = m.reg[2]
+    m.stop(2)
+    m.change_mtu(2, 1500)                   # while down: no write
+    down_change_wrote = len(m.writes) > n_before + 1
+    stale_after_down_change = m.reg[2]
+    m.open(2)
+    after_reopen = m.reg[2]
+    n_pp = len(m.writes)
+    # PPPoE reconnect / VLAN change / GPON O5-O7-O5 have no set_mtu call
+    # site (traced in docs/HW-NAT-MTU-AUDIT.md); nothing to replay here
+    no_write_on_ppp_gpon = len(m.writes) == n_pp
+    ppp_frame = 1492 + 8 + 14               # PPPoE payload + PPPoE hdr + Ethernet
+    return dict(fixed=fixed,
+                limit_at_init_eth1_down=at_init,
+                limit_below_any_frame_at_init=at_init <= VLAN_ETH_HLEN,
+                after_up=after_up, after_change_1492=after_change,
+                down_change_wrote=down_change_wrote,
+                limit_after_down_change_stale=stale_after_down_change,
+                after_reopen=after_reopen,
+                no_write_on_ppp_gpon=no_write_on_ppp_gpon,
+                pppoe_frame_fits=after_reopen >= ppp_frame)
+
+
+def v_mtu_old(prof):
+    return v_mtu(prof, False)
+
+
+def v_mtu_new(prof):
+    return v_mtu(prof, True)
+
+
 def v_destroy(prof):
     """Firewall rule removed: FLOW_CLS_DESTROY of a bound entry. In-place
     invalidate alone may be undone by a write-back; the gate stops the
@@ -683,6 +944,20 @@ VECTORS = [
      v_unload_reload),
     ("PPE-UNLOAD-02", "unload while BUSY never clears: table is leaked, "
      "not freed", v_unload_busy_stuck),
+    ("PPE-DRAIN-01", "en7523_drain=0: EN cleared only, no GDM writes "
+     "(the exp4 behaviour)", v_drain_off),
+    ("PPE-DRAIN-02", "en7523_drain=1: GDM ingress to CDM1 before EN clear, "
+     "restored after EN set (driver order only)", v_drain_on),
+    ("PPE-DRAIN-03", "drain=1, engine left off: ingress back to PPE1; a "
+     "port reconfigured meanwhile is kept", v_drain_left_off),
+    ("PPE-REPROBE-01", "reprobe: leaked FOE table is never reused", v_reprobe),
+    ("PPE-INITFAIL-01", "probe-time SRAM wipe fails: Ethernet survives only "
+     "when the engine is proven stopped, else the probe fails and the table "
+     "is leaked", v_initfail),
+    ("PPE-MTU-01", "egress MTU lifecycle, exp4 code: eth1 DOWN at PPE init "
+     "programs 18 (documents the defect)", v_mtu_old),
+    ("PPE-MTU-02", "egress MTU lifecycle, fixed: init with eth1 DOWN, UP, "
+     "change MTU, down+change, reopen, PPPoE/GPON events", v_mtu_new),
     ("PPE-DESTROY-01", "firewall rule removed: DESTROY of a bound entry "
      "stops the engine first", v_destroy),
     ("PPE-DESTROY-02", "same event with the old in-place delete only "
@@ -716,6 +991,54 @@ def check_safety(vecs):
                 if r["engine_on"] or not r["fault"]:
                     fails.append("%s/%s: stuck BUSY did not latch the fault"
                                  % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-DRAIN-01":
+            for prof, r in v["expect_by_profile"].items():
+                if not r["no_gdm_writes"] or r["redirected_at_end"]:
+                    fails.append("%s/%s: GDM touched with drain=0" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-DRAIN-02":
+            for prof, r in v["expect_by_profile"].items():
+                ok = (r["redirect_before_en_clear"] and not r["redirected_at_end"]
+                      and (r["flush"] != "restarted" or r["ingress_restored_after_en_set"]))
+                if not ok:
+                    fails.append("%s/%s: wrong drain order" % (v["id"], prof))
+                if r["pkt_during_stop"] not in (None, "cpu"):
+                    fails.append("%s/%s: packet forwarded during the stop" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-DRAIN-03":
+            for prof, r in v["expect_by_profile"].items():
+                if not (r["gdm1_restored"] and r["gdm2_reconfigured_kept"]
+                        and not r["redirected_at_end"]):
+                    fails.append("%s/%s: ingress not restored/kept" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-INITFAIL-01":
+            for prof, r in v["expect_by_profile"].items():
+                pl, st = r["plain"], r["busy_stuck"]
+                if pl["probe_ok"] and not pl["fault"] and PROFILES[prof].sram_stopped == "timeout":
+                    fails.append("%s/%s: timeout not noticed" % (v["id"], prof))
+                if pl["fault"] and (pl["engine_on"] or pl["commit_after"] != "refused"):
+                    fails.append("%s/%s: engine on or bind accepted after init fault" % (v["id"], prof))
+                if st["probe_ok"] or not st["table_leaked"]:
+                    fails.append("%s/%s: probe continued without proof of isolation" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-MTU-01":
+            continue            # documents the old behaviour, no claim
+        if v["id"] == "PPE-MTU-02":
+            for prof, r in v["expect_by_profile"].items():
+                if r["limit_below_any_frame_at_init"] or r["limit_at_init_eth1_down"] <= VLAN_ETH_HLEN:
+                    fails.append("%s/%s: egress limit %s at init" % (v["id"], prof, r["limit_at_init_eth1_down"]))
+                if r["after_up"] != 1500 + VLAN_ETH_HLEN or r["after_change_1492"] != 1492 + VLAN_ETH_HLEN:
+                    fails.append("%s/%s: UP/CHANGEMTU not tracked" % (v["id"], prof))
+                if r["down_change_wrote"] or r["after_reopen"] != 1500 + VLAN_ETH_HLEN:
+                    fails.append("%s/%s: stale/early MTU after down+change+reopen" % (v["id"], prof))
+                if not r["pppoe_frame_fits"] or not r["no_write_on_ppp_gpon"]:
+                    fails.append("%s/%s: PPPoE frame does not fit" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-REPROBE-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["stuck"]["reprobe_allowed"] or not r["stuck"]["table_leaked"]:
+                    fails.append("%s/%s: leaked table reusable" % (v["id"], prof))
             continue
         if v["id"] == "PPE-UNLOAD-02":
             for prof, r in v["expect_by_profile"].items():
