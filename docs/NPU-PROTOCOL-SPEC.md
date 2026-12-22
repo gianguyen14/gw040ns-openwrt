@@ -144,7 +144,10 @@ loads buffer/length/control of that core, and processes the control word:
 
 Together with section 2.1 the value 6 is "done, status 1". Still `UNDECODED`:
 the callers of the handler registration function (`0x4054`) and what each
-command writes back into its payload buffer. A twin must accept SEQ as the
+command writes back into its payload buffer. (No JAL, C.JAL,
+AUIPC+JALR, LUI+ADDI or pointer in the 60,552-byte image refers to `0x4054` or
+`0x3f5c`. The image has instructions with vendor encodings, for example major
+opcode `0x67` with funct3 6, that a standard RV32 disassembler cannot follow.) A twin must accept SEQ as the
 trigger, keep these transitions, and let commands it does not implement time
 out (status 0), not succeed.
 

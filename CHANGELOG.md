@@ -2,6 +2,20 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-rc1] - not released, not run on hardware
+
+### Fixed
+- **GPON, short signal loss (`950-45`):** the duplicate filter could drop every Popup copy, and the ONU went through a full activation instead of returning to O5.
+- **Overlay read errors:** fstools falls back to a RAM overlay when JFFS2 cannot be mounted (for example `-74`), never erases NAND, and the fallback is reported.
+- **Build:** the overlay now contains the mt76 LED and EEPROM changes the released images were built with, and `configs/feeds.conf` pins the feeds.
+
+### Experimental (off by default, off after every boot)
+- **PPE hardware NAT, LAN to GPON (`950-40` to `950-44`):** fail-closed engine gate, a ring of FOE tables against late write-back, flows bind to learned slots and come back after a wipe, MTU limits that hold for both readings of the registers.
+- **Wi-Fi transmit through the WED (`950-43`):** `airoha_eth.en7523_wed` and `mt7915e wed_enable`, both 0.
+
+### Added
+- `gw040ns-silicon`: one read-mostly evidence run with stop conditions; MAC addresses and serial numbers are masked.
+
 ## [v1.2.0-gw040ns]
 
 ### Added
