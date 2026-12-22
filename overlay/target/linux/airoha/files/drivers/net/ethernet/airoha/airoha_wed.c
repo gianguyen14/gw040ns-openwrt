@@ -66,14 +66,15 @@ MODULE_PARM_DESC(en7523_wed,
 		 "EXPERIMENTAL EN7523 WED for mt76 TX: 0 off (default), 1 TX rings, 2 TX rings and PPE to Wi-Fi flows; read when mt7915e probes");
 
 static struct mtk_wed_hw *hw_list[2];
-static DEFINE_MUTEX(hw_lock);
+/* hw_list, hw->wed_dev and what hangs off them */
+DEFINE_MUTEX(airoha_wed_lock);
 
 static struct {
 	u32 msi_mask;
 	bool saved;
 } pcie_irq[ARRAY_SIZE(hw_list)];
 
-/* PPE to WDMA binds allowed. Read under ppe_lock, so no hw_lock. */
+/* PPE to WDMA binds allowed. Read under ppe_lock, so no airoha_wed_lock. */
 static bool wed_flow_ok[ARRAY_SIZE(hw_list)];
 /* a WED that did not stop: its memory is leaked, never attach it again */
 static bool wed_dead[ARRAY_SIZE(hw_list)];
@@ -667,14 +668,14 @@ airoha_wed_dma_idle(struct mtk_wed_device *dev)
 				  MTK_WED_WDMA_GLO_CFG_RX_DRV_BUSY);
 }
 
-/* hw_lock held */
+/* airoha_wed_lock held */
 static void
 __mtk_wed_detach(struct mtk_wed_device *dev)
 {
 	struct mtk_wed_hw *hw = dev->hw;
 	bool idle;
 
-	lockdep_assert_held(&hw_lock);
+	lockdep_assert_held(&airoha_wed_lock);
 
 	airoha_wed_info(dev, "detach: wlan=%s running=%d init_done=%d\n",
 			dev_name(&dev->wlan.pci_dev->dev), dev->running,
@@ -706,17 +707,17 @@ __mtk_wed_detach(struct mtk_wed_device *dev)
 }
 
 /* Take back the permission to bind flows to this WED and make the PPE forget
- * the ones it has. Not under hw_lock: the PPE side takes flow_offload_mutex,
- * and airoha_wed_flow_prepare() takes hw_lock under that mutex.
+ * the ones it has. Not under airoha_wed_lock: the PPE side takes flow_offload_mutex,
+ * and airoha_wed_flow_prepare() takes airoha_wed_lock under that mutex.
  */
 static void
 airoha_wed_stop_flows(struct mtk_wed_device *dev)
 {
 	struct mtk_wed_hw *hw = dev->hw;
 
-	mutex_lock(&hw_lock);
+	mutex_lock(&airoha_wed_lock);
 	WRITE_ONCE(wed_flow_ok[hw->index], false);
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 	airoha_ppe_en7523_wdma_drop(hw->airoha, hw->index, -1);
 }
 
@@ -732,9 +733,9 @@ mtk_wed_detach(struct mtk_wed_device *dev)
 {
 	airoha_wed_stop_flows(dev);
 
-	mutex_lock(&hw_lock);
+	mutex_lock(&airoha_wed_lock);
 	__mtk_wed_detach(dev);
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 }
 
 /* -------------------------------------------------------------------------
@@ -1211,7 +1212,7 @@ mtk_wed_attach(struct mtk_wed_device *dev)
 		return ret;
 	}
 
-	mutex_lock(&hw_lock);
+	mutex_lock(&airoha_wed_lock);
 
 	hw = mtk_wed_assign(dev);
 	if (!hw) {
@@ -1263,7 +1264,7 @@ out:
 			 hw->index, dev_name(device));
 	}
 unlock:
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 
 	return ret;
 }
@@ -1444,7 +1445,7 @@ int airoha_wed_flow_prepare(int index)
 	    READ_ONCE(en7523_wed) < 2)
 		return -EOPNOTSUPP;
 
-	mutex_lock(&hw_lock);
+	mutex_lock(&airoha_wed_lock);
 	hw = hw_list[index];
 	dev = hw ? hw->wed_dev : NULL;
 	if (!dev || !dev->running || !dev->wlan.offload_enable)
@@ -1463,7 +1464,7 @@ int airoha_wed_flow_prepare(int index)
 	WRITE_ONCE(wed_flow_ok[index], true);
 	ret = 0;
 out:
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 
 	return ret;
 }
@@ -1642,7 +1643,7 @@ int airoha_wed_add_hw(struct airoha_eth *eth, struct device_node *np, int index)
 	hw->soc = &airoha_wed_v1_data;
 	snprintf(hw->dirname, sizeof(hw->dirname), "wed%d", index);
 
-	mutex_lock(&hw_lock);
+	mutex_lock(&airoha_wed_lock);
 	if (hw_list[index]) {
 		err = -EEXIST;
 		goto err_unlock;
@@ -1651,7 +1652,7 @@ int airoha_wed_add_hw(struct airoha_eth *eth, struct device_node *np, int index)
 	hw_list[index] = hw;
 	airoha_wed_hw_add_debugfs(hw);
 	rcu_assign_pointer(mtk_soc_wed_ops, &airoha_wed_ops);
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 
 	dev_info(hw->dev, "WED%d present (irq %d), en7523_wed=%u\n",
 		 hw->index, hw->irq, en7523_wed);
@@ -1659,7 +1660,7 @@ int airoha_wed_add_hw(struct airoha_eth *eth, struct device_node *np, int index)
 	return 0;
 
 err_unlock:
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 	kfree(hw);
 err_pcie_iounmap:
 	iounmap(pcie);
@@ -1680,7 +1681,12 @@ void airoha_wed_exit(void)
 	RCU_INIT_POINTER(mtk_soc_wed_ops, NULL);
 	synchronize_rcu();
 
-	mutex_lock(&hw_lock);
+	/* not under the lock: this waits for readers that take it */
+	for (i = 0; i < ARRAY_SIZE(hw_list); i++)
+		if (hw_list[i])
+			debugfs_remove(hw_list[i]->debugfs_dir);
+
+	mutex_lock(&airoha_wed_lock);
 	for (i = 0; i < ARRAY_SIZE(hw_list); i++) {
 		struct mtk_wed_hw *hw = hw_list[i];
 
@@ -1698,12 +1704,11 @@ void airoha_wed_exit(void)
 		}
 		airoha_wed_restore_pcie_msi(hw);
 		hw_list[i] = NULL;
-		debugfs_remove(hw->debugfs_dir);
 		iounmap(hw->pcie);
 		iounmap(hw->wdma);
 		put_device(hw->dev);
 		of_node_put(hw->node);
 		kfree(hw);
 	}
-	mutex_unlock(&hw_lock);
+	mutex_unlock(&airoha_wed_lock);
 }

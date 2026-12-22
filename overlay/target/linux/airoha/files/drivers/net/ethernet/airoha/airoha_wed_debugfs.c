@@ -103,8 +103,10 @@ static int
 wed_txinfo_show(struct seq_file *s, void *data)
 {
 	struct mtk_wed_hw *hw = s->private;
-	struct mtk_wed_device *dev = hw->wed_dev;
+	struct mtk_wed_device *dev;
 
+	guard(mutex)(&airoha_wed_lock);
+	dev = hw->wed_dev;
 	if (!dev)
 		return 0;
 

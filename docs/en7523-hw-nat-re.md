@@ -526,6 +526,14 @@ Those match our PPE offsets (`FE+0xe00..` falls in the first window) and the
 port number 4 used by the stock steering; they give no register fields. The
 series' later review replies and patch 1/2 were not read (`UNVERIFIED`).
 
+Follow-up (rc1): patch 1/2 (binding) and the replies were read as far as the
+archive showed them; the driver body of patch 2/2 was only partly readable, and
+lore and patchwork refused access. The binding has one register window, two
+QDMA interrupts and five resets, and no WED, WDMA or NPU. The comments seen
+(Lunn: `phy-mode` in the example; Kicinski: split the series, build with `W=1`)
+name no DMA, reset or PPE defect. No later version was found. The useful open
+source for this SoC family is the `airoha_all` tree (§16).
+
 ## 13. How stock actually runs `hw_nat` (activation path)
 
 `VERIFIED-STOCK-RE` from the stock rootfs (`userfs/profile.cfg`,

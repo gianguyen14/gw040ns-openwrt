@@ -6,12 +6,15 @@
 #ifndef __AIROHA_WED_PRIV_H
 #define __AIROHA_WED_PRIV_H
 
+#include <linux/mutex.h>
 #include <linux/of.h>
 
 struct airoha_eth;
 struct mtk_wed_hw;
 
 #if IS_ENABLED(CONFIG_NET_AIROHA_SOC_WED)
+extern struct mutex airoha_wed_lock;
+
 int airoha_wed_add_hw(struct airoha_eth *eth, struct device_node *np, int index);
 void airoha_wed_exit(void);
 int airoha_wed_flow_prepare(int index);
