@@ -72,10 +72,6 @@ class Box(hf.Guest):
             self.pump(3)
         self.pump(8)
 
-    def val(self, cmd):
-        m = re.search(r"VAL=\[(.*?)\]", self.sh("echo VA''L=[$(%s)]" % cmd))
-        return m[1] if m else None
-
 
 def main():
     ap = argparse.ArgumentParser()

@@ -42,7 +42,7 @@ RULES = """nft flush ruleset; printf 'table inet t {
 
 
 # what the kernel must never say, whatever the test was about
-COMPLAINT = (r"WARNING: |BUG: |BUG |Oops|ODEBUG: |DMA-API: [^:]*: |Internal error|Unable to handle|INFO: (possible|trying|"
+COMPLAINT = (r"WARNING: |UBSAN: |BUG: |BUG |Oops|ODEBUG: |DMA-API: [^:]*: |Internal error|Unable to handle|INFO: (possible|trying|"
              r"inconsistent|rcu|task|suspicious)|scheduling while atomic|sleeping function|irq [0-9]+: nobody cared|suspicious RCU")
 KLOG = []
 
@@ -184,6 +184,10 @@ class Guest:
         os.write(self.m, (cmd + "\necho __E''ND%d_$?__\n" % self.k).encode())
         self.wait(r"__END%d_\d+__" % self.k, t)
         return self.buf
+
+    def val(self, cmd):
+        m = re.search(r"VAL=\[(.*?)\]", self.sh("echo VA''L=[$(%s)]" % cmd))
+        return m[1] if m else None
 
     def arp(self):
         for mac, ip, gw in ((CMAC, CIP, "192.168.50.1"), (SMAC, SIP, "10.9.0.1")):

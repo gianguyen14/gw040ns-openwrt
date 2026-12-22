@@ -66,6 +66,9 @@ jobs:
       - name: First-boot defaults keep the settings of a sysupgrade
         run: bash tests/test_first_boot_defaults.sh
 
+      - name: NAND bad block table on 32-bit
+        run: bash tests/test_nand_bbt.sh
+
       - name: Overlay fallback guard (RAM overlay is reported, flash untouched)
         run: bash tests/test_overlay_guard.sh
 

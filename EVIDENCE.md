@@ -22,6 +22,7 @@ v1.3.0 has this label.
 | GPON driver changes the QDMA user count and the egress meters without the locks `ndo_open` and tc use; flow lookup without RCU | debug kernel, lockdep: `hil_gpon_flow.py`, `hil_flow.py` | the kernel before the fix reports them (the meter window was found next to one of the reports, by reading) | 950-49, 950-48 |
 | `VFS: Busy inodes after unmount of jffs2` at the end of a sysupgrade | console of a sysupgrade in the twin | v1.2.0 and rc2 commit `6ce260d` show it | kernel 962 |
 | NPU receive: a buffer kept after an error or a part goes back without a DMA sync | found by the twin side for the case without memory; `tests/test_npu_driver.sh` checks the ownership of every buffer | driver before the fix fails 4 tests | NPU driver |
+| A block marked bad at run time reads back as reserved, which counts as good, until the next boot (64 of 1024 blocks, 32-bit only) | UBSAN at boot; `tests/test_nand_bbt.sh` | the kernel's own mask gives 192 wrong entries of 5120 | kernel 963, after rc2 |
 
 ## Experimental drivers
 
@@ -49,6 +50,11 @@ this port. Two reports about unmodified code are left:
   lockdep is silent after it.
 - `sch_htb` warns about its statistics when `tc class show` meets an offloaded HTB on a
   32-bit kernel. Nothing here offloads HTB by default.
+
+KASAN and UBSAN (bounds, shift, bool, enum) on the full image, after rc2: the same tests
+and `hil_omci_fuzz.py` with 20,000 broken or hostile OMCI messages, of which 19,671 reached
+the driver. The ONU goes on answering, the kernel reports nothing. The first run found
+the bad block table (963).
 
 ## Regression runs
 

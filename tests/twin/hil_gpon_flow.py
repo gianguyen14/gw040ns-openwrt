@@ -28,9 +28,11 @@ class Wan(threading.Thread):
         super().__init__(daemon=True)
         self.srv = socket.socket(socket.AF_UNIX); self.srv.bind(path); self.srv.listen(1)
         self.olt, self.seen, self.reply = olt, [], True
+        self.twin, self.omci = None, []         # to send as the OLT; what the ONU sent on the OMCC
 
     def run(self):
         a, _ = self.srv.accept()
+        self.twin = a
         b = socket.socket(socket.AF_UNIX); b.connect(self.olt)
         buf = b""
         while True:
@@ -60,6 +62,8 @@ class Wan(threading.Thread):
                             g = f[6:12] + f[:6] + f[12:22] + struct.pack("!H", len(p) + 2) + b"\0\x21" + p
                             a.sendall(struct.pack("<III", len(g), 257 << 14, 2 << 20 | 0x7fff) + g)
                     else:
+                        if len(f) >= 10 and f[3] in (0x0a, 0x0b):
+                            self.omci.append(f)
                         b.sendall(whole)
 
 
@@ -80,14 +84,8 @@ class Full(hf.Guest):
         raise SystemExit("FAIL: no shell on the console")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    for o in ("qemu", "olt", "kernel", "dtb", "nand"):
-        ap.add_argument("--" + o, required=True)
-    a = ap.parse_args()
-    a.one_port = True
-    errs = []
-    ok = lambda c, w: hf.expect(errs, c, w)
+def bring_up(a):
+    """boot, identity, light: returns when the ONU is in O5 with its services"""
     td = tempfile.mkdtemp()
     p = {n: os.path.join(td, n) for n in ("olt", "wan", "ctrl", "proxy", "cow", "bob")}
     bob = bytearray(512); bob[0x15c] = bob[0x170] = 3          # synthetic optics ID
@@ -110,31 +108,46 @@ def main():
                 return True
             g.pump(1)
         return False
+
+    for _ in range(40):
+        if "N=0" not in g.sh("echo N=$(logread | grep -c 'init complete')") and \
+           "state:" in g.sh("omcictl status 2>&1"):
+            break
+        g.pump(3)
+    g.pump(10)
+    for c in ("dmesg -n 1; mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null; true",
+              "/etc/init.d/firewall stop; ip link set lan1 nomaster; ip addr flush dev lan1; ip link set lan1 up",
+              "ip addr add 192.168.50.1/24 dev lan1; echo 1 > /proc/sys/net/ipv4/ip_forward",
+              "uci set omci.main.serial=TWIN00000001; uci set omci.main.vendor_id=TWIN; "
+              "uci set omci.main.olt_profile=generic; uci commit omci",
+              "echo 1 > /sys/module/phy_airoha_xpon/parameters/en7523_allow_ext_preamble; omcictl apply; ip link set eth1 up",
+              "echo 3 > %s/en7523_offload; echo 1 > %s/en7523_hw_offload; echo ON=$?" % (hf.P, hf.P)):
+        g.sh(c)
+    # the agent restarts the MAC with the new identity: light only after that
+    for _ in range(30):
+        if "N=0" not in g.sh("echo N=$(dmesg | grep -c 'applied runtime GPON identity')"):
+            break
+        g.pump(2)
+    g.pump(6)
+    ctrl(p["ctrl"], "restore")
+    if not o5():
+        why = g.sh("omcictl status; ip link show eth1; dmesg | tail -30")
+        g.close(); olt.kill()
+        raise SystemExit("FAIL: no O5 with services\n" + why +
+                         open(os.path.join(td, "olt.log")).read()[-3000:])
+    return g, wan, olt, p, o5
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    for o in ("qemu", "olt", "kernel", "dtb", "nand"):
+        ap.add_argument("--" + o, required=True)
+    a = ap.parse_args()
+    a.one_port = True
+    errs = []
+    ok = lambda c, w: hf.expect(errs, c, w)
+    g, wan, olt, p, o5 = bring_up(a)
     try:
-        for _ in range(40):
-            if "N=0" not in g.sh("echo N=$(logread | grep -c 'init complete')") and \
-               "state:" in g.sh("omcictl status 2>&1"):
-                break
-            g.pump(3)
-        g.pump(10)
-        for c in ("dmesg -n 1; mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null; true",
-                  "/etc/init.d/firewall stop; ip link set lan1 nomaster; ip addr flush dev lan1; ip link set lan1 up",
-                  "ip addr add 192.168.50.1/24 dev lan1; echo 1 > /proc/sys/net/ipv4/ip_forward",
-                  "uci set omci.main.serial=TWIN00000001; uci set omci.main.vendor_id=TWIN; "
-                  "uci set omci.main.olt_profile=generic; uci commit omci",
-                  "echo 1 > /sys/module/phy_airoha_xpon/parameters/en7523_allow_ext_preamble; omcictl apply; ip link set eth1 up",
-                  "echo 3 > %s/en7523_offload; echo 1 > %s/en7523_hw_offload; echo ON=$?" % (hf.P, hf.P)):
-            g.sh(c)
-        # the agent restarts the MAC with the new identity: light only after that
-        for _ in range(30):
-            if "N=0" not in g.sh("echo N=$(dmesg | grep -c 'applied runtime GPON identity')"):
-                break
-            g.pump(2)
-        g.pump(6)
-        ctrl(p["ctrl"], "restore")
-        if not o5():
-            raise SystemExit("FAIL: no O5 with services\n" + g.sh("omcictl status; ip link show eth1; dmesg | tail -30") +
-                             open(os.path.join(td, "olt.log")).read()[-3000:])
         ppp = ("ip link add link eth1 name eth1.226 type vlan id 226 2>/dev/null; ip link set eth1.226 up; "
                "(pppd plugin pppoe.so eth1.226 user twin password twin noauth nodetach nodefaultroute noipdefault "
                "lcp-echo-interval 0 >/tmp/ppp.log 2>&1 &); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "

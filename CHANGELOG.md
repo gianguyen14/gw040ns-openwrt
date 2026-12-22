@@ -4,6 +4,7 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 
 ## [after v1.3.0-rc2]
 
+- **Bad blocks found at run time (`963`):** one block in sixteen that was marked bad while the system ran was still taken for good until the next boot, because the old status was not cleared where an entry crosses a 32-bit word. The mark on the flash itself was always written. The code is from mainline; rc2 and v1.2.0 have it.
 - Build: `wpad-mbedtls` is no longer built next to `wpad-openssl`. Both made a `hostapd-utils` package and it was chance which one got into the image.
 
 ## [v1.3.0-rc2] - not released, not run on hardware
