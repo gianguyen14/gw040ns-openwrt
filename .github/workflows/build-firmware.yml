@@ -71,8 +71,11 @@ jobs:
 
       - name: Clone pinned OpenWrt & apply overlay
         run: |
-          git clone https://github.com/openwrt/openwrt.git openwrt
-          git -C openwrt checkout "$OPENWRT_REV"
+          # the cache step may have made openwrt/dl already
+          mkdir -p openwrt
+          git clone -n https://github.com/openwrt/openwrt.git openwrt.git
+          mv openwrt.git/.git openwrt/
+          git -C openwrt checkout -f "$OPENWRT_REV"
           ./scripts/apply-overlay.sh "$PWD/openwrt"
 
       - name: Verify kernel prepare & zero-fuzz patch application

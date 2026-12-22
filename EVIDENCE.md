@@ -38,12 +38,17 @@ v1.3.0 has this label.
 
 ## Debug kernel
 
-PROVE_LOCKING, DEBUG_ATOMIC_SLEEP, DMA_API_DEBUG, DEBUG_OBJECTS, SLUB_DEBUG_ON,
-DEBUG_LIST on the full image. `hil_flow.py`, `hil_gpon_flow.py` and `hil_wed.py` end
-without a report from the drivers. One report is left, from unmodified JFFS2: the
-mutex of a directory and of a file share a lockdep class, so `readdir` and a page
-fault look like a cycle. A directory is never mapped, so it cannot happen; lockdep is
-silent after it.
+PROVE_LOCKING, DEBUG_ATOMIC_SLEEP, DMA_API_DEBUG, DEBUG_OBJECTS, SLUB_DEBUG_ON and
+DEBUG_LIST on the full image. `hil_flow.py`, `hil_gpon_flow.py`, `hil_wed.py`,
+`hil_overlay.py`, `hil_sysupgrade.py` and `hil_lifecycle.py` (drivers unloaded and
+loaded while the WAN interface goes up and down) end without a report about a driver of
+this port. Two reports about unmodified code are left:
+
+- JFFS2: the mutex of a directory and of a file share a lockdep class, so `readdir` and
+  a page fault look like a cycle. A directory is never mapped, so it cannot happen, but
+  lockdep is silent after it.
+- `sch_htb` warns about its statistics when `tc class show` meets an offloaded HTB on a
+  32-bit kernel. Nothing here offloads HTB by default.
 
 ## Regression runs
 

@@ -9,7 +9,7 @@ current on the firmware side. Details of the interfaces: `docs/twin-handoff.md`.
 |---|---|
 | Branch | `feat/v1.3.0-hw-accel` |
 | Images | rc2, see `docs/RELEASE-v1.3.0-rc2.md` (commit, SHA-256, configuration, changes) |
-| Tests to run against them | `tests/twin/hil_flow.py`, `hil_gpon_flow.py`, `hil_overlay.py`, `hil_sysupgrade.py`, `hil_wed.py`, `hil_late_wb.py --expect new`, and the twin's own |
+| Tests to run against them | `tests/twin/hil_flow.py`, `hil_gpon_flow.py`, `hil_overlay.py`, `hil_sysupgrade.py`, `hil_wed.py`, `hil_lifecycle.py`, `hil_late_wb.py --expect new`, and the twin's own |
 
 ## What the firmware side asks for
 
