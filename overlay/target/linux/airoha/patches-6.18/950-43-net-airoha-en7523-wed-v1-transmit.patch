@@ -1,0 +1,430 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: en7523: hook up the WED v1 transmit side
+
+Glue for airoha_wed.c (in files/): make the mtk_wed private header, ops
+pointer and mt76 interface usable without the MediaTek Ethernet driver, add
+the Kconfig symbol, register the WED blocks from DT and let the PPE send routed
+flows to the WDMA rings.
+
+Split of the common WED part and FOE fields from the airoha_all tree by
+Matheus Sampaio Queiroga. Off unless airoha_eth.en7523_wed is set; not verified
+on hardware.
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -6457,9 +6457,10 @@
+ 			of_parse_phandle(pdev->dev.of_node, "airoha,wed", i);
+ 		if (!wed_np)
+ 			break;
+-		err = airoha_wed_add_hw(wed_np, i);
+-		if (err)
+-			goto error_wed_exit;
++		/* optional: Ethernet and Wi-Fi both work without the WED */
++		err = airoha_wed_add_hw(eth, wed_np, i);
++		if (err && err != -ENODEV)
++			dev_warn(eth->dev, "WED%d not registered: %d\n", i, err);
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+@@ -6484,7 +6485,6 @@
+ error_napi_stop:
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+-error_wed_exit:
+ 	airoha_wed_exit();
+ 	airoha_hw_cleanup(eth);
+ error_ports_free:
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -858,6 +858,10 @@
+ 		/* two-table switch: count, words found in a retired table */
+ 		atomic64_t table_switches;
+ 		atomic64_t retired_writeback;
++		/* PPE to WED flows */
++		atomic64_t wdma_bind_prepared;
++		atomic64_t wdma_reject;
++		atomic64_t wdma_dropped;
+ 	} en7523_stats;
+ 
+ 	struct dentry *debugfs_dir;
+@@ -1058,6 +1062,7 @@
+ void airoha_ppe_en7523_xpon_services_changed(struct airoha_eth *eth);
+ bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe);
+ u32 airoha_ppe_en7523_retired_dirty(struct airoha_ppe *ppe);
++void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid);
+ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+ 			  u16 hash, bool rx_wlan);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -18,6 +18,7 @@
+ 
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
++#include "airoha_wed.h"
+ 
+ /*
+  * EN7523 hardware PPE offload mask (runtime-writable):
+@@ -656,6 +657,7 @@
+ 		return -EINVAL;
+ 
+ 	info->idx = path->mtk_wdma.wdma_idx;
++	info->queue = path->mtk_wdma.queue;
+ 	info->bss = path->mtk_wdma.bss;
+ 	info->wcid = path->mtk_wdma.wcid;
+ 
+@@ -686,6 +688,38 @@
+ 	br->src_mac_lo = get_unaligned_be32(eh->h_source + 2);
+ }
+ 
++/* EN7523: the four WDMA RX rings (two per WED) sit behind GDM3. The ring is
++ * NBQ, with LAN QDMA channel 6 + ring, and the WED finds bss and wcid in the
++ * SP_TAG (etype) field. The vendor hw_nat fills the same fields for its WED
++ * traffic (GDM3, PSE_QOS, NBQ, etype); the channel numbers and the etype
++ * layout are those of the airoha_all driver. The vendor's wcid is 8 bits; the
++ * MT7916 driver passes 0x3ff ("look the station up by address"), which fits
++ * the field but is not confirmed for this SoC.
++ * Returns the etype value or a negative error.
++ */
++static int airoha_ppe_en7523_set_wdma(struct airoha_eth *eth,
++				      const struct airoha_wdma_info *info,
++				      u32 *ib2, u32 *qdata)
++{
++	u8 ring = info->idx * 2 + info->queue;
++	int err;
++
++	if (info->idx > 1 || info->queue > 1 || info->bss > 0x3f ||
++	    (info->wcid > 0xff && info->wcid != 0x3ff))
++		return -EOPNOTSUPP;
++
++	err = airoha_wed_flow_prepare(info->idx);
++	if (err)
++		return err;
++
++	*ib2 = FIELD_PREP(AIROHA_FOE_IB2_NBQ, ring) |
++	       FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, FE_PSE_PORT_GDM3) |
++	       AIROHA_FOE_IB2_PSE_QOS;
++	*qdata |= FIELD_PREP(AIROHA_FOE_CHANNEL, 6 + ring);
++
++	return (info->wcid << 6) | info->bss;
++}
++
+ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
+ 					struct airoha_foe_entry *hwe,
+ 					struct net_device *netdev, int type,
+@@ -715,6 +749,22 @@
+ 
+ 		if (!airoha_ppe_get_wdma_info(netdev, data->eth.h_dest,
+ 					      &info)) {
++			if (airoha_is(eth, en7523)) {
++				/* routed, untagged IP flows only */
++				if (type == PPE_PKT_TYPE_BRIDGE ||
++				    data->vlan.num || data->pppoe.num)
++					wlan_etype = -EOPNOTSUPP;
++				else
++					wlan_etype = airoha_ppe_en7523_set_wdma(eth,
++								&info, &val,
++								&qdata);
++				if (wlan_etype < 0) {
++					atomic64_inc(&eth->ppe->en7523_stats.wdma_reject);
++					return -EOPNOTSUPP;
++				}
++				atomic64_inc(&eth->ppe->en7523_stats.wdma_bind_prepared);
++				goto gdm_done;
++			}
+ 			val |= FIELD_PREP(AIROHA_FOE_IB2_NBQ, info.idx) |
+ 			       FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT,
+ 					  FE_PSE_PORT_CDM4);
+@@ -1231,6 +1281,24 @@
+ 	       (*ib2 & AIROHA_FOE_IB2_PSE_QOS);
+ }
+ 
++static bool airoha_ppe_en7523_is_wdma_egress(struct airoha_foe_entry *e,
++					     u32 *ring, u32 *wcid)
++{
++	struct airoha_foe_mac_info_common *l2;
++	u32 *ib2, *data;
++
++	airoha_ppe_en7523_entry_fields(e, &ib2, &data, &l2);
++	if (FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, *ib2) != FE_PSE_PORT_GDM3 ||
++	    !(*ib2 & AIROHA_FOE_IB2_PSE_QOS) ||
++	    FIELD_GET(AIROHA_FOE_CHANNEL, *data) < 6)
++		return false;
++
++	*ring = FIELD_GET(AIROHA_FOE_IB2_NBQ, *ib2);
++	*wcid = l2->etype >> 6;
++
++	return true;
++}
++
+ static struct airoha_gdm_dev *airoha_ppe_en7523_xpon_dev(struct airoha_eth *eth)
+ {
+ 	struct airoha_gdm_port *port = eth->ports[AIROHA_GDM2_IDX];
+@@ -1265,7 +1333,7 @@
+ 	struct airoha_xpon_tx_info xi = {};
+ 	struct airoha_foe_mac_info_common *l2;
+ 	struct airoha_gdm_dev *xdev;
+-	u32 *ib2, *data, ndata;
++	u32 *ib2, *data, ndata, ring, wcid;
+ 	bool vlan_valid;
+ 	int err;
+ 
+@@ -1282,6 +1350,13 @@
+ 		return -EAGAIN;
+ 	}
+ 
++	if (airoha_ppe_en7523_is_wdma_egress(e, &ring, &wcid)) {
++		if (airoha_wed_flow_allowed(ring / 2))
++			return 0;
++		atomic64_inc(&ppe->en7523_stats.wdma_reject);
++		return -EPERM;
++	}
++
+ 	if (!airoha_ppe_en7523_is_gpon_egress(e))
+ 		return 0;
+ 
+@@ -3120,6 +3195,53 @@
+ 		airoha_ppe_en7523_quiesce(ppe);
+ }
+ 
++/* A WED is going away (wcid < 0) or one of its stations is (wcid >= 0): no
++ * flow may reach it any more. The software entries are unlinked first, so a
++ * packet cannot bind them again, then the engine is stopped and the table
++ * wiped and verified by the flush work before it restarts. When this returns
++ * the PPE forwards nothing from the old table. The nf_flowtable entries stay
++ * and use the CPU path until they time out or are torn down.
++ * Process context; must not be called with hw_lock of the WED driver held.
++ */
++void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid)
++{
++	struct airoha_ppe *ppe = eth ? eth->ppe : NULL;
++	struct airoha_flow_table_entry *e;
++	struct rhashtable_iter iter;
++	u32 ring, id, dropped = 0;
++
++	if (!ppe || !airoha_is(eth, en7523) || !READ_ONCE(ppe->en7523_ready))
++		return;
++
++	mutex_lock(&flow_offload_mutex);
++	rhashtable_walk_enter(&eth->flow_table, &iter);
++	rhashtable_walk_start(&iter);
++	while ((e = rhashtable_walk_next(&iter))) {
++		if (IS_ERR(e)) {
++			if (PTR_ERR(e) == -EAGAIN)
++				continue;
++			break;
++		}
++		spin_lock_bh(&ppe_lock);
++		if (e->type == FLOW_TYPE_L4 &&
++		    airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) &&
++		    ring / 2 == wdma_idx &&
++		    (wcid < 0 || id == wcid || id == 0x3ff)) {
++			hlist_del_init(&e->list);
++			e->hash = 0xffff;
++			dropped++;
++		}
++		spin_unlock_bh(&ppe_lock);
++	}
++	rhashtable_walk_stop(&iter);
++	rhashtable_walk_exit(&iter);
++	if (dropped)
++		airoha_ppe_en7523_quiesce(ppe);
++	mutex_unlock(&flow_offload_mutex);
++
++	atomic64_add(dropped, &ppe->en7523_stats.wdma_dropped);
++}
++
+ /* A FOE entry carries the PPPoE session ID, the VLAN tags and the egress
+  * MAC of the netdevs it was built for. A flow cannot be removed reliably
+  * from the hardware in place under traffic (a write-back may restore it),
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -402,6 +402,9 @@
+ 	P(sram_selftest_fail);
+ 	P(table_switches);
+ 	P(retired_writeback);
++	P(wdma_bind_prepared);
++	P(wdma_reject);
++	P(wdma_dropped);
+ #undef P
+ 	seq_printf(m, "retired_dirty_words %u\n",
+ 		   ready ? airoha_ppe_en7523_retired_dirty(ppe) : 0);
+--- a/drivers/net/ethernet/airoha/Kconfig
++++ b/drivers/net/ethernet/airoha/Kconfig
+@@ -32,6 +32,18 @@
+ 	help
+ 	  Enable Airoha flowtable statistic counters.
+ 
++config NET_AIROHA_SOC_WED
++	bool "EN7523 WED support (experimental)"
++	depends on NET_AIROHA && PCI && ARCH_AIROHA
++	select MFD_SYSCON
++	select NET_MEDIATEK_WED_COMMON
++	help
++	  Lets mt76 hand its data TX rings to the Wireless Ethernet Dispatch
++	  block of the EN7523. Nothing attaches unless the module parameter
++	  airoha_eth.en7523_wed is set. Not verified on hardware.
++
++	  If unsure, say N.
++
+ config AIROHA_XPON_V1
+ 	tristate "Airoha/EcoNet xPON MAC driver"
+ 	depends on ARCH_AIROHA || ECONET || COMPILE_TEST
+--- a/drivers/net/ethernet/airoha/Makefile
++++ b/drivers/net/ethernet/airoha/Makefile
+@@ -6,6 +6,10 @@
+ obj-$(CONFIG_NET_AIROHA) += airoha-eth.o
+ airoha-eth-y := airoha_eth.o airoha_ppe.o
+ airoha-eth-$(CONFIG_DEBUG_FS) += airoha_ppe_debugfs.o
++airoha-eth-$(CONFIG_NET_AIROHA_SOC_WED) += airoha_wed.o
++ifdef CONFIG_DEBUG_FS
++airoha-eth-$(CONFIG_NET_AIROHA_SOC_WED) += airoha_wed_debugfs.o
++endif
+ obj-$(CONFIG_NET_AIROHA_NPU) += airoha_npu.o
+ 
+ # Airoha/EcoNet shared GPON + EPON MAC complex.
+--- a/drivers/net/ethernet/Kconfig
++++ b/drivers/net/ethernet/Kconfig
+@@ -15,6 +15,9 @@
+ config MDIO
+ 	tristate
+ 
++config NET_MEDIATEK_WED_COMMON
++	bool
++
+ source "drivers/net/ethernet/3com/Kconfig"
+ source "drivers/net/ethernet/actions/Kconfig"
+ source "drivers/net/ethernet/adaptec/Kconfig"
+--- a/drivers/net/ethernet/Makefile
++++ b/drivers/net/ethernet/Makefile
+@@ -59,6 +59,7 @@
+ obj-$(CONFIG_NET_VENDOR_LITEX) += litex/
+ obj-$(CONFIG_NET_VENDOR_MARVELL) += marvell/
+ obj-$(CONFIG_NET_VENDOR_MEDIATEK) += mediatek/
++obj-$(CONFIG_NET_MEDIATEK_WED_COMMON) += mediatek/mtk_wed_ops.o
+ obj-$(CONFIG_NET_VENDOR_MELLANOX) += mellanox/
+ obj-$(CONFIG_NET_VENDOR_META) += meta/
+ obj-$(CONFIG_NET_VENDOR_MICREL) += micrel/
+--- a/drivers/net/ethernet/mediatek/Kconfig
++++ b/drivers/net/ethernet/mediatek/Kconfig
+@@ -10,6 +10,7 @@
+ config NET_MEDIATEK_SOC_WED
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+ 	def_bool NET_MEDIATEK_SOC != n
++	select NET_MEDIATEK_WED_COMMON
+ 
+ config NET_MEDIATEK_SOC
+ 	tristate "MediaTek SoC Gigabit Ethernet support"
+--- a/drivers/net/ethernet/mediatek/Makefile
++++ b/drivers/net/ethernet/mediatek/Makefile
+@@ -9,5 +9,4 @@
+ ifdef CONFIG_DEBUG_FS
+ mtk_eth-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed_debugfs.o
+ endif
+-obj-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed_ops.o
+ obj-$(CONFIG_NET_MEDIATEK_STAR_EMAC) += mtk_star_emac.o
+--- a/drivers/net/ethernet/mediatek/mtk_wed.h
++++ b/drivers/net/ethernet/mediatek/mtk_wed.h
+@@ -11,6 +11,7 @@
+ 
+ #include "mtk_wed_regs.h"
+ 
++struct airoha_eth;
+ struct mtk_eth;
+ struct mtk_wed_wo;
+ 
+@@ -34,9 +35,11 @@
+ 	const struct mtk_wed_soc_data *soc;
+ 	struct device_node *node;
+ 	struct mtk_eth *eth;
++	struct airoha_eth *airoha;
+ 	struct regmap *regs;
+ 	struct regmap *hifsys;
+ 	struct device *dev;
++	void __iomem *pcie;
+ 	void __iomem *wdma;
+ 	phys_addr_t wdma_phy;
+ 	struct regmap *mirror;
+@@ -61,7 +64,7 @@
+ 	u8 amsdu;
+ };
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ static inline bool mtk_wed_is_v1(struct mtk_wed_hw *hw)
+ {
+ 	return hw->version == 1;
+--- a/include/linux/soc/mediatek/mtk_wed.h
++++ b/include/linux/soc/mediatek/mtk_wed.h
+@@ -83,7 +83,7 @@
+ };
+ 
+ struct mtk_wed_device {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	const struct mtk_wed_ops *ops;
+ 	struct device *dev;
+ 	struct mtk_wed_hw *hw;
+@@ -225,6 +225,8 @@
+ 				      void __iomem *regs);
+ 	int (*ind_rx_ring_setup)(struct mtk_wed_device *dev,
+ 				 void __iomem *regs);
++	/* optional: forget hardware flows to this wcid */
++	void (*flow_flush)(struct mtk_wed_device *dev, u16 wcid);
+ };
+ 
+ extern const struct mtk_wed_ops __rcu *mtk_soc_wed_ops;
+@@ -234,7 +236,7 @@
+ {
+ 	int ret = -ENODEV;
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	rcu_read_lock();
+ 	dev->ops = rcu_dereference(mtk_soc_wed_ops);
+ 	if (dev->ops)
+@@ -251,7 +253,7 @@
+ 
+ static inline bool mtk_wed_get_rx_capa(struct mtk_wed_device *dev)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (dev->version == 3)
+ 		return dev->wlan.hw_rro;
+ 
+@@ -263,14 +265,14 @@
+ 
+ static inline bool mtk_wed_is_amsdu_supported(struct mtk_wed_device *dev)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	return dev->version == 3;
+ #else
+ 	return false;
+ #endif
+ }
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ #define mtk_wed_device_active(_dev) !!(_dev)->ops
+ #define mtk_wed_device_detach(_dev) (_dev)->ops->detach(_dev)
+ #define mtk_wed_device_start(_dev, _mask) (_dev)->ops->start(_dev, _mask)
+@@ -304,6 +306,10 @@
+ 	(_dev)->ops->msdu_pg_rx_ring_setup(_dev, _ring, _regs)
+ #define mtk_wed_device_ind_rx_ring_setup(_dev, _regs) \
+ 	(_dev)->ops->ind_rx_ring_setup(_dev, _regs)
++#define mtk_wed_device_flow_flush(_dev, _wcid) do {		\
++	if ((_dev)->ops->flow_flush)				\
++		(_dev)->ops->flow_flush(_dev, _wcid);		\
++} while (0)
+ 
+ #else
+ static inline bool mtk_wed_device_active(struct mtk_wed_device *dev)
+@@ -328,6 +334,7 @@
+ #define mtk_wed_device_rro_rx_ring_setup(_dev, _ring, _regs) -ENODEV
+ #define mtk_wed_device_msdu_pg_rx_ring_setup(_dev, _ring, _regs) -ENODEV
+ #define mtk_wed_device_ind_rx_ring_setup(_dev, _regs) -ENODEV
++#define mtk_wed_device_flow_flush(_dev, _wcid) do {} while (0)
+ #endif
+ 
+ #endif

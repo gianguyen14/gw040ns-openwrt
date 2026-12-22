@@ -70,6 +70,24 @@
 		};
 	};
 
+	/* Wireless Ethernet Dispatch, one per PCIe port. Addresses and SPIs are
+	 * those of the stock device tree (wed / wdma nodes). Not used unless
+	 * airoha_eth.en7523_wed is set.
+	 */
+	wed0: wed@1fa02000 {
+		compatible = "airoha,en7523-wed", "syscon";
+		reg = <0x1fa02000 0xb00>, <0x1fa06000 0x400>;
+		reg-names = "wed", "wdma";
+		interrupts = <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	wed1: wed@1fa03000 {
+		compatible = "airoha,en7523-wed", "syscon";
+		reg = <0x1fa03000 0xb00>, <0x1fa06400 0x400>;
+		reg-names = "wed", "wdma";
+		interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
 	/* Airoha EN7523 Frame Engine, QDMA0/QDMA1, GDMP (hardware-proven layout) */
 	eth: ethernet@1fb50000 {
 		compatible = "airoha,en7523-eth";
@@ -107,6 +125,8 @@
 
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		airoha,wed = <&wed0>, <&wed1>;
 
 		gdm1: ethernet@1 {
 			compatible = "airoha,eth-mac";

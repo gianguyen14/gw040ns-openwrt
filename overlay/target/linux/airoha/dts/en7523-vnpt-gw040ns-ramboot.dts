@@ -32,6 +32,14 @@
 	status = "disabled";
 };
 
+&wed0 {
+	status = "disabled";
+};
+
+&wed1 {
+	status = "disabled";
+};
+
 &tclinux_slave {
 	read-only;
 };

@@ -23,14 +23,14 @@ checked in CI):
 
 <!-- BEGIN GENERATED:twin-stats -->
 
-29 vectors, 6 profiles (believed, busy_short_bounded, busy_short_ib1, busy_short_unbound, sram_silent, sram_timeout), 174 cases.
+36 vectors, 6 profiles (believed, busy_short_bounded, busy_short_ib1, busy_short_unbound, sram_silent, sram_timeout), 216 cases.
 
-Vector IDs: PPE-SRAM-01, PPE-SRAM-02, PPE-SRAM-03, PPE-BIND-01, PPE-FLUSH-01, PPE-WB-01, PPE-OMCI-01, PPE-PPP-01, PPE-VLAN-01, PPE-GEM-01, PPE-BUSY-01, PPE-RACE-01, PPE-UNLOAD-01, PPE-UNLOAD-02, PPE-DRAIN-01, PPE-DRAIN-02, PPE-DRAIN-03, PPE-REPROBE-01, PPE-KEEP-01, PPE-KEEP-02, PPE-KEEP-03, PPE-KEEP-04, PPE-INITFAIL-01, PPE-MTU-01, PPE-MTU-02, PPE-DESTROY-01, PPE-DESTROY-02, PPE-AGE-01, PPE-DMA-01
+Vector IDs: PPE-SRAM-01, PPE-SRAM-02, PPE-SRAM-03, PPE-BIND-01, PPE-FLUSH-01, PPE-WB-01, PPE-OMCI-01, PPE-PPP-01, PPE-VLAN-01, PPE-GEM-01, PPE-BUSY-01, PPE-RACE-01, PPE-UNLOAD-01, PPE-UNLOAD-02, PPE-DRAIN-01, PPE-DRAIN-02, PPE-DRAIN-03, PPE-REPROBE-01, PPE-KEEP-01, PPE-KEEP-02, PPE-KEEP-03, PPE-KEEP-04, PPE-AB-01, PPE-AB-02, PPE-AB-03, PPE-REBIND-01, PPE-REBIND-02, PPE-INITFAIL-01, PPE-MTU-01, PPE-MTU-02, PPE-MTU-03, PPE-MTU-04, PPE-DESTROY-01, PPE-DESTROY-02, PPE-AGE-01, PPE-DMA-01
 
 ```
-  d8c7326aba553556dbe319566f745e132c1882b311b292edee10cdce32a46d40  tests/twin/ppe_vectors.json
+  bf46cf61f876187084b833819d5d97c8082acfbad034570cbd0e872cfbc53d72  tests/twin/ppe_vectors.json
   bd91a4e75bb378af839cccc66e8c606a45a932bd7589727fa5eadf238721fc0f  tests/twin/en7523-ppe-twin.json
-  fd08adaceafd10df3bd51edfb6524111b00991ed70883cf80a526399eff3fc1b  tests/twin/ppe_ref_model.py
+  3bb207c0e9c186ac66f4db9f4d7023c3afd94f323422aa00544f632912bc5f19  tests/twin/ppe_ref_model.py
 ```
 
 <!-- END GENERATED:twin-stats -->

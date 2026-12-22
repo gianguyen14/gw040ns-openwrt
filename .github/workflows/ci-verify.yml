@@ -57,6 +57,15 @@ jobs:
       - name: EN7523 HW NAT fail-closed preflight/disable sandbox (fake omcictl, sysfs, debugfs)
         run: bash tests/test_accel_preflight.sh
 
+      - name: Silicon evidence run sandbox (refusals, masking, stop conditions)
+        run: bash tests/test_silicon_session.sh
+
+      - name: H-01 measurement, PPE diagnostics and init-failure check scripts
+        run: |
+          bash tests/test_h01_measure.sh
+          bash tests/test_ppe_diag.sh
+          bash tests/test_guest_initfail.sh
+
       - name: EN7523 PPE engine-gate protocol model check (exhaustive interleavings + mutations)
         run: python3 tests/model_ppe_gate.py
 

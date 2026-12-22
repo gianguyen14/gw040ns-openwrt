@@ -20,9 +20,10 @@ and `0x8400f000`).
 | `0x308000` | `0x1ec08000` | start trigger (core 0: 1, cores 1..3: 2) |
 | `0x308004` | `0x1ec08004` | core mask (core 0: 1; core n>0: `\|= 0x101 << n`) |
 | `0x308020 + 4*core` | `0x1ec08020+` | boot vector (code physical address) |
-| `0x30c000` | `0x1ec0c000` | doorbell/pending word: firmware writes `1 << core` |
+| `0x30c000` | `0x1ec0c000` | pending word: the core writes `1 << core` when it takes a message (`INFERRED`: write 1 to clear) |
 | `0x30c030 + 16*core` | `0x1ec0c030+` | mailbox buffer address |
 | `0x30c034 + 16*core` | `0x1ec0c034+` | mailbox length |
+| `0x30c038 + 16*core` | `0x1ec0c038+` | sequence, incremented by the host: notifies the core |
 | `0x30c03c + 16*core` | `0x1ec0c03c+` | mailbox control word |
 | `0x30c140` | `0x1ec0c140` | boot scratch: core 0 checks it for `0xffffffff` before it clears bss |
 | `0x30c168..0x30c170` | | `set_npu_needed_info`: packet-buffer base (`code_phys + 0x200000`) and two values |
@@ -58,10 +59,73 @@ Callers: `mt7916_ap.ko` to core 0, mailbox 0 with command ids 3
 (`forTestNoBaFlag`), 13 (error retry times), 14 (BAR); `hw_nat.ko` to core 3,
 mailbox 1 with the 56-byte VXLAN outer header (`TCSUPPORT_NPU_TUNNEL_OFFLOAD`).
 
-The host side writes buffer address, length and a control word (mailbox index
-in bits 11..13, `0x20` when the caller asked for more than a simple notify)
-into the per-core registers of section 1, then waits with a retry count of
-`0x12c`. `UNDECODED`: the wait loop's exact poll register and error values.
+### 2.1 Host transaction (decoded from the stock kernel)
+
+`host_notify_npuMbox()` rejects core > 3 or mailbox > 7 (returns 0). Registers
+are per core, `0x30c030 + 16 * core`:
+
+| reg | written with |
+|---|---|
+| `+0x0` BUF | payload DMA address |
+| `+0x4` LEN | payload length |
+| `+0xc` CTRL | control word, see below |
+| `+0x8` SEQ | read, incremented, written back **last**: this is what notifies the core |
+
+Control word as the host builds it: bit 0 = message flags bit 0 (caller waits
+with its own timeout), bit 5 = message flags bits 1 or 2, bits 14:11 = mailbox
+index.
+
+The host then polls CTRL bit 1 (done), first at once, then every 50 us, for
+`msg[+24]` rounds when flags bit 0 is set (300 when that is 0), else 300
+rounds: 15 ms by default, 50 ms with the `1000` every caller passes. The return
+value is CTRL bits 4:2.
+
+| CTRL bits | meaning |
+|---|---|
+| 0 | host waits (set by host); firmware then completes after the handler |
+| 1 | done (set by firmware) |
+| 4:2 | status returned to the caller: 1 = handled, 0 = timeout, bad core/mailbox or no buffer |
+| 5 | set by the host for flags bits 1/2; firmware does not call the handler |
+| 14:11 | mailbox index |
+
+There is no other error code: a timeout only prints a line and returns 0. The
+transaction runs under one spinlock per core, so a caller can spin for up to
+50 ms.
+
+### 2.2 Host receive rings (`hostadpt.ko`)
+
+NPU to host packets use two rings, one per band (the module keeps one counter
+set for 5G and one for 2.4G; which ring is which is not decoded). Register block: host offset `0x30d000`.
+
+| offset | meaning |
+|---|---|
+| `0x030` | interrupt status, write 1 to clear: bit 16 ring 0, bit 17 ring 1 |
+| `0x034` | ring 0 interrupt enable, bit 16 |
+| `0x038` | ring 1 interrupt enable, bit 17 |
+| `0x180`, `0x190` | ring base (DMA) |
+| `0x184`, `0x194` | descriptor count, 512 |
+| `0x188`, `0x198` | set to 0 at init, not used again (`INFERRED`: NPU index) |
+| `0x18c`, `0x19c` | host index, written after a descriptor is given back |
+
+NPU interrupts 0 and 1 (`SPI 118`, `119`) are ring 0 and 1.
+
+Descriptor, 16 bytes, little endian:
+
+| word | bits | meaning |
+|---|---|---|
+| 0 | 0 | done; host clears it to give the descriptor back |
+| 0 | 13:1 | length in this buffer |
+| 0 | 26:14 | length of the whole packet |
+| 0 | 27 | last fragment of a packet |
+| 1 | 24:0 | receive info handed to `hw_nat`: FOE index, CPU reason, source port (the host overwrites 24:20 with 1) |
+| 1 | 27:25 | fragment number, from 1 |
+| 1 | 31:28 | number of fragments |
+| 2 | 31:0 | buffer DMA address, 3500 bytes mapped |
+| 3 | 31:0 | host cookie (skb pointer) |
+
+If both lengths match, the buffer is the packet: the host puts a fresh buffer
+in the descriptor and passes the old one up. Otherwise it copies the fragments
+into one skb. Ownership is the done bit only; there is no wrap bit.
 
 ## 3. Firmware mailbox service
 
@@ -78,11 +142,11 @@ loads buffer/length/control of that core, and processes the control word:
 - on completion, if bit0 of the original control was set, bit1 is set
   (`control |= 2`).
 
-`UNDECODED`: the meaning of bits 3/4/5 and of the upper control half, the
-callers of the handler registration function (`0x4054`), and the response
-payload layout of each command. A twin must accept the doorbell, keep the
-control-word transitions above, and answer commands it does not implement
-with a timeout, not with success.
+Together with section 2.1 the value 6 is "done, status 1". Still `UNDECODED`:
+the callers of the handler registration function (`0x4054`) and what each
+command writes back into its payload buffer. A twin must accept SEQ as the
+trigger, keep these transitions, and let commands it does not implement time
+out (status 0), not succeed.
 
 ## 4. What the NPU does (firmware strings and structure)
 
@@ -107,7 +171,7 @@ with a timeout, not with success.
 The firmware contains **no** reference to the PPE register block
 (`0x1fb50e00..0x1fb50fff`) and no access to the FOE table through a known
 address (scan: 318 CSR constants, FE/QDMA, SoC peripherals, shared DRAM only).
-It does receive a FOE index per packet, and `hw_nat.ko` is its mailbox client
+It hands a FOE index with every packet to the host (section 2.2), and `hw_nat.ko` is its mailbox client
 for tunnels. So metadata exchange is `VERIFIED-STOCK-RE`; direct FOE/DRAM
 table access is **not shown** and **not excluded** (`UNVERIFIED`; an access
 through a base held in shared DRAM would not show up in an immediate scan).

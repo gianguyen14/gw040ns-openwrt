@@ -6,20 +6,19 @@
 #ifndef __AIROHA_WED_PRIV_H
 #define __AIROHA_WED_PRIV_H
 
-struct mtk_wed_hw; /* 42X6: upstream 6.18 has no mtk_wed_private.h -- a forward declaration is all this stub needs */
+#include <linux/of.h>
 
-/* EN7523 PCIe controller bases (PCIe0 = domain 0, PCIe1 = domain 1). */
-#define EN7523_PCIE_BASE(n)	(0x1fa91000 + (n) * 0x1000)
+struct airoha_eth;
+struct mtk_wed_hw;
 
 #if IS_ENABLED(CONFIG_NET_AIROHA_SOC_WED)
-int airoha_wed_add_hw(struct device_node *np, int index);
+int airoha_wed_add_hw(struct airoha_eth *eth, struct device_node *np, int index);
 void airoha_wed_exit(void);
-int airoha_wed_flow_add(int index);
-void airoha_wed_flow_remove(int index);
-void airoha_wed_fe_reset(void);
-void airoha_wed_fe_reset_complete(void);
+int airoha_wed_flow_prepare(int index);
+bool airoha_wed_flow_allowed(int index);
 #else
-static inline int airoha_wed_add_hw(struct device_node *np, int index)
+static inline int airoha_wed_add_hw(struct airoha_eth *eth,
+				    struct device_node *np, int index)
 {
 	of_node_put(np);
 	return 0;
@@ -29,25 +28,18 @@ static inline void airoha_wed_exit(void)
 {
 }
 
-static inline int airoha_wed_flow_add(int index)
+static inline int airoha_wed_flow_prepare(int index)
 {
-	return -EINVAL;
+	return -EOPNOTSUPP;
 }
 
-static inline void airoha_wed_flow_remove(int index)
+static inline bool airoha_wed_flow_allowed(int index)
 {
-}
-
-static inline void airoha_wed_fe_reset(void)
-{
-}
-
-static inline void airoha_wed_fe_reset_complete(void)
-{
+	return false;
 }
 #endif
 
-#ifdef CONFIG_DEBUG_FS
+#if IS_ENABLED(CONFIG_NET_AIROHA_SOC_WED) && IS_ENABLED(CONFIG_DEBUG_FS)
 void airoha_wed_hw_add_debugfs(struct mtk_wed_hw *hw);
 #else
 static inline void airoha_wed_hw_add_debugfs(struct mtk_wed_hw *hw)

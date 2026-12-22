@@ -92,6 +92,40 @@ grep -q 'err = -EOPNOTSUPP;	/\* PPE unavailable: CPU path \*/' "$P"
 grep -q 'leave the$\|leave the register alone rather than invent a value' "$P"
 ! grep -q '^+		if (!len)$' "$P" || ! grep -q 'len = ETH_DATA_LEN' "$P"
 ! grep -q 'len = ETH_DATA_LEN' "$P"
+# 4i. 950-41: every wipe switches PPE_TB_BASE with the engine off and reads it
+#     back; a late write into the retired table latches the fault
+D=overlay/target/linux/airoha/patches-6.18
+P41=$(ls $D/950-41-*.patch); P42=$(ls $D/950-42-*.patch); P43=$(ls $D/950-43-*.patch); P44=$(ls $D/950-44-*.patch)
+grep -q '^+	switch_err = airoha_ppe_en7523_switch_table(ppe);$' "$P41"
+grep -q '^+		if (airoha_fe_rr(eth, REG_PPE_TB_BASE(i)) != base)$' "$P41"
+grep -q '^+	if (switch_err)$' "$P41"
+grep -q 'no memory for the second FOE table, HW NAT locked, Ethernet continues' "$P41"
+! grep -q '^+.*dma_free_coherent' "$P41"
+# 4j. 950-42: learned (UNBIND) slots bind, wiped flows are requeued
+grep -q '^+		e = airoha_ppe_find_pending_flow_by_skb(ppe, skb);$' "$P42"
+grep -q '^+		airoha_ppe_en7523_requeue_all(ppe);$' "$P42"
+# 4k. WED: off by default, optional for Ethernet, EN7523 vendor values, no
+#     free while DMA is not proven idle, no bind after detach, flush on
+#     station removal, disabled in the RAM-boot device tree
+F=overlay/target/linux/airoha/files/drivers/net/ethernet/airoha/airoha_wed.c
+grep -q '^static unsigned int en7523_wed;$' "$F"
+grep -q '!READ_ONCE(en7523_wed) || !try_module_get(THIS_MODULE)' "$F"
+grep -q '^#define AIROHA_WED_EXT_INT_MASK_VENDOR	0x006f0013$' "$F"
+for v in 0x66046620 0x62046220 0x65006400 0x61006000; do grep -q "$v" "$F"; done
+grep -q 'wed_dead\[hw->index\] = true;' "$F"
+[ "$(grep -c 'mtk_wed_free_tx_rings(dev);' "$F")" = 1 ]
+awk '/^airoha_wed_op_stop/{f=1} f&&/airoha_wed_stop_flows/{a=NR} f&&/mtk_wed_stop\(dev\)/{exit !(a&&a<NR)}' "$F"
+grep -q 'airoha_wed_flow_allowed(ring / 2)' "$P43"
+! grep -q '^+.*goto error_wed_exit' "$P43"
+grep -q 'mtk_wed_device_flow_flush(&mdev->mmio.wed, msta->wcid.idx);' overlay/package/kernel/mt76/patches/103-*.patch
+[ "$(grep -A1 '^&wed[01] {' overlay/target/linux/airoha/dts/en7523-vnpt-gw040ns-ramboot.dts | grep -c 'status = "disabled"')" = 2 ]
+! grep -rqE 'en7523_wed|wed_enable' "$B/etc"
+# 4l. 950-44: all eight limit fields, from the smallest port MTU
+grep -q '^+	for (i = 0; i < 8; i += 2)$' "$P44"
+grep -q '^+				up = min(up, READ_ONCE(netdev->mtu));$' "$P44"
+# the new patches leave optics, PLOAM and OMCI alone too
+! grep -hqE '^\+\+\+ b/drivers/net/(ethernet/airoha/airoha_(xpon|ploam|gpon_omci)|optical)' "$P41" "$P42" "$P43" "$P44"
+
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
 ! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 

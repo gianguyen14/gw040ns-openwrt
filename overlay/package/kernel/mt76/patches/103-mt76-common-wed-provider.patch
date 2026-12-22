@@ -1,0 +1,294 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] wifi: mt76: build WED support with any WED provider
+
+The EN7523 WED driver is not the MediaTek Ethernet driver, so test for the
+common WED symbol. Also tell the WED when a station goes away: its wcid is
+reused, and a PPE flow bound to it must not outlive it.
+
+--- a/dma.c
++++ b/dma.c
+@@ -547,7 +547,7 @@
+ 		t->ptr = NULL;
+ 
+ 		mt76_put_rxwi(dev, t);
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 		/* the WO MCU owns the RX path only on WED v2, on newer
+ 		 * versions this buf1 bit carries no drop information
+ 		 */
+@@ -613,7 +613,7 @@
+ 			q->desc[idx].ctrl |= cpu_to_le32(MT_DMA_CTL_DMA_DONE);
+ 		else if (!(q->desc[idx].ctrl & cpu_to_le32(MT_DMA_CTL_DMA_DONE)))
+ 			return NULL;
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 		/* on WED v3 the M_DONE bit signals that WED is done reading
+ 		 * the txfree descriptor; WED v2 does not set it
+ 		 */
+@@ -1009,7 +1009,7 @@
+ 	bool more;
+ 
+ 	if ((q->flags & MT_QFLAG_WED_RRO_EN) ||
+-	    (IS_ENABLED(CONFIG_NET_MEDIATEK_SOC_WED) &&
++	    (IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON) &&
+ 	     mt76_queue_is_wed_tx_free(q))) {
+ 		dma_idx = mt76_dma_read_dma_idx(q, q->tail);
+ 		check_ddone = true;
+--- a/dma.h
++++ b/dma.h
+@@ -51,7 +51,7 @@
+ static inline bool
+ mt76_dma_handle_read(struct mt76_queue *q, u32 offset, u32 *val)
+ {
+-#if IS_ENABLED(CONFIG_NET_MEDIATEK_SOC_WED)
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (q->flags & MT_QFLAG_WED) {
+ 		*val = mtk_wed_device_reg_read(q->wed, q->wed_regs + offset);
+ 
+@@ -79,7 +79,7 @@
+ static inline bool
+ mt76_dma_handle_write(struct mt76_queue *q, u32 offset, u32 val)
+ {
+-#if IS_ENABLED(CONFIG_NET_MEDIATEK_SOC_WED)
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (q->flags & MT_QFLAG_WED) {
+ 		mtk_wed_device_reg_write(q->wed, q->wed_regs + offset, val);
+ 
+--- a/mt76.h
++++ b/mt76.h
+@@ -1258,7 +1258,7 @@
+ int mt76_wed_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			  struct net_device *netdev, enum tc_setup_type type,
+ 			  void *type_data);
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ u32 mt76_wed_init_rx_buf(struct mtk_wed_device *wed, int size);
+ int mt76_wed_offload_enable(struct mtk_wed_device *wed);
+ int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q, bool reset);
+@@ -1278,7 +1278,7 @@
+ {
+ 	return 0;
+ }
+-#endif /* CONFIG_NET_MEDIATEK_SOC_WED */
++#endif /* CONFIG_NET_MEDIATEK_WED_COMMON */
+ 
+ #define mt76xx_chip(dev) mt76_chip(&((dev)->mt76))
+ #define mt76xx_rev(dev) mt76_rev(&((dev)->mt76))
+@@ -1304,10 +1304,10 @@
+ 
+ static inline struct mt76_dev *mt76_wed_to_dev(struct mtk_wed_device *wed)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (wed->wlan.hif2)
+ 		return container_of(wed, struct mt76_dev, mmio.wed_hif2);
+-#endif /* CONFIG_NET_MEDIATEK_SOC_WED */
++#endif /* CONFIG_NET_MEDIATEK_WED_COMMON */
+ 	return container_of(wed, struct mt76_dev, mmio.wed);
+ }
+ 
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -940,6 +940,10 @@
+ 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
+ 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+ 
++	/* the index is about to be reused: no hardware flow may still use it */
++	if (mtk_wed_device_active(&mdev->mmio.wed))
++		mtk_wed_device_flow_flush(&mdev->mmio.wed, msta->wcid.idx);
++
+ 	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+ 
+@@ -1834,7 +1838,7 @@
+ 	return ret;
+ }
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ static int
+ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
+ 			     struct ieee80211_vif *vif,
+@@ -1937,7 +1941,7 @@
+ 	.sta_add_debugfs = mt7915_sta_add_debugfs,
+ #endif
+ 	.set_radar_background = mt7915_set_radar_background,
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	.net_fill_forward_path = mt7915_net_fill_forward_path,
+ 	.net_setup_tc = mt76_wed_net_setup_tc,
+ #endif
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -1809,7 +1809,7 @@
+ 
+ int mt7915_mcu_wed_enable_rx_stats(struct mt7915_dev *dev)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+ 	struct {
+ 		__le32 args[2];
+@@ -2448,7 +2448,7 @@
+ 
+ 	mt76_connac_mcu_del_wtbl_all(&dev->mt76);
+ 
+-#if IS_ENABLED(CONFIG_NET_MEDIATEK_SOC_WED)
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
+ 		if (is_mt7915(&dev->mt76) ||
+ 		    !mtk_wed_get_rx_capa(&dev->mt76.mmio.wed))
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -577,7 +577,7 @@
+ 	return val;
+ }
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ static void mt7915_mmio_wed_update_rx_stats(struct mtk_wed_device *wed,
+ 					    struct mtk_wed_wo_rx_stats *stats)
+ {
+@@ -633,7 +633,7 @@
+ int mt7915_mmio_wed_init(struct mt7915_dev *dev, void *pdev_ptr,
+ 			 bool pci, int *irq)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+ 	int ret;
+ 
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -856,7 +856,7 @@
+ 	if (dev->mt76.hwrro_mode == MT76_HWRRO_V3_1)
+ 		return;
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (mtk_wed_device_active(wed) && mtk_wed_get_rx_capa(wed)) {
+ 		wed->wlan.ind_cmd.win_size =
+ 			ffs(MT7996_RRO_WINDOW_MAX_LEN) - 6;
+@@ -870,7 +870,7 @@
+ 		wed->wlan.ind_cmd.se_group_nums = MT7996_RRO_ADDR_ELEM_LEN;
+ 		wed->wlan.ind_cmd.ack_sn_addr = MT_RRO_ACK_SN_CTRL;
+ 	}
+-#endif /* CONFIG_NET_MEDIATEK_SOC_WED */
++#endif /* CONFIG_NET_MEDIATEK_WED_COMMON */
+ 
+ 	if (mtk_wed_device_active(wed) && mtk_wed_get_rx_capa(wed)) {
+ 		mt76_wr(dev, MT_RRO_IND_CMD_SIGNATURE_BASE0, 0x15010e00);
+@@ -1021,7 +1021,7 @@
+ 					dev->wed_rro.addr_elem[i].phy_addr,
+ 					0, 0);
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mtk_wed_get_rx_capa(&dev->mt76.mmio.wed)) {
+ 			struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+@@ -1029,7 +1029,7 @@
+ 			wed->wlan.ind_cmd.addr_elem_phys[i] =
+ 				dev->wed_rro.addr_elem[i].phy_addr;
+ 		}
+-#endif /* CONFIG_NET_MEDIATEK_SOC_WED */
++#endif /* CONFIG_NET_MEDIATEK_WED_COMMON */
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(dev->wed_rro.msdu_pg); i++) {
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -2467,7 +2467,7 @@
+ 
+ 	path->type = DEV_PATH_MTK_WDMA;
+ 	path->dev = ctx->dev;
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (mtk_wed_device_active(wed))
+ 		path->mtk_wdma.wdma_idx = wed->wdma_idx;
+ 	else
+@@ -2491,13 +2491,13 @@
+ 	return 0;
+ }
+ 
+-#if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)
++#if defined(CONFIG_NET_MEDIATEK_WED_COMMON) || defined(CONFIG_MT7996_NPU)
+ static int
+ mt7996_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 		    struct net_device *netdev, enum tc_setup_type type,
+ 		    void *type_data)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+@@ -2636,7 +2636,7 @@
+ #endif
+ 	.set_radar_background = mt7996_set_radar_background,
+ 	.net_fill_forward_path = mt7996_net_fill_forward_path,
+-#if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)
++#if defined(CONFIG_NET_MEDIATEK_WED_COMMON) || defined(CONFIG_MT7996_NPU)
+ 	.net_setup_tc = mt7996_net_setup_tc,
+ #endif
+ 	.change_vif_links = mt7996_change_vif_links,
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -448,7 +448,7 @@
+ 	return val;
+ }
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ static int mt7996_mmio_wed_reset(struct mtk_wed_device *wed)
+ {
+ 	struct mt76_dev *mdev = container_of(wed, struct mt76_dev, mmio.wed);
+@@ -482,7 +482,7 @@
+ int mt7996_mmio_wed_init(struct mt7996_dev *dev, void *pdev_ptr,
+ 			 bool hif2, int *irq)
+ {
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+ 	struct pci_dev *pci_dev = pdev_ptr;
+ 	u32 hif1_ofs;
+--- a/tx.c
++++ b/tx.c
+@@ -962,7 +962,7 @@
+ 		}
+ 	}
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 	if (mtk_wed_device_active(&dev->mmio.wed) &&
+ 	    token >= dev->mmio.wed.wlan.token_start)
+ 		dev->wed_token_count++;
+@@ -1012,7 +1012,7 @@
+ 				wake_up(&dev->tx_wait);
+ 		}
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ 		if (mtk_wed_device_active(&dev->mmio.wed) &&
+ 		    token >= dev->mmio.wed.wlan.token_start &&
+ 		    --dev->wed_token_count == 0)
+--- a/wed.c
++++ b/wed.c
+@@ -28,7 +28,7 @@
+ }
+ EXPORT_SYMBOL_GPL(mt76_wed_release_rx_buf);
+ 
+-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++#if IS_ENABLED(CONFIG_NET_MEDIATEK_WED_COMMON)
+ u32 mt76_wed_init_rx_buf(struct mtk_wed_device *wed, int size)
+ {
+ 	struct mtk_wed_bm_desc *desc = wed->rx_buf_ring.desc;
+@@ -165,7 +165,7 @@
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(mt76_wed_dma_setup);
+-#endif /*CONFIG_NET_MEDIATEK_SOC_WED */
++#endif /*CONFIG_NET_MEDIATEK_WED_COMMON */
+ 
+ void mt76_wed_offload_disable(struct mtk_wed_device *wed)
+ {

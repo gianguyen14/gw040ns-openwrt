@@ -1,0 +1,242 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# gw040ns-silicon: one unattended evidence run on a real GW040-NS.
+#
+#   gw040ns-silicon check            preflight only, changes nothing
+#   gw040ns-silicon run [stage...]   stages, in this order:
+#       regs      read-only: registers, MTD/ECC counters, thermal, IRQs
+#       ppe       RAM-boot only: SRAM port and BUSY test, engine ends stopped
+#       reprobe   RAM-boot only: unbind/bind airoha_eth three times, with
+#                 en7523_age_off 0 and 1. Drops the network while it runs
+#       wed       read-only WED/WDMA/NPU identification. Last on purpose: a
+#                 block without a clock can hang the bus and need a power cycle
+#     default: regs ppe reprobe on a RAM-boot image, regs otherwise
+#
+# Never writes NAND, boot flags, optics, OMCI or GPON identity. Stops at the
+# first kernel oops, PPE fault, over-temperature or step timeout. The result
+# is $OUT.tar.gz; MAC addresses and serial numbers are masked in it. It
+# survives until reboot: copy it away first.
+
+ROOT=${GW040NS_SI_ROOT:-}
+OUT=${GW040NS_SI_OUT:-/tmp/gw040ns-silicon}
+DEVMEM=${GW040NS_SI_DEVMEM:-devmem}
+DIAG=${GW040NS_SI_DIAG:-gw040ns-ppe-diag}
+DMESG=${GW040NS_SI_DMESG:-dmesg}
+NAP=${GW040NS_SI_SLEEP:-sleep}
+MAXTEMP=${GW040NS_SI_MAXTEMP:-105000}
+DBG=$ROOT/sys/kernel/debug/ppe/en7523_accel
+PARAMS=$ROOT/sys/module/airoha_eth/parameters
+DRV=$ROOT/sys/bus/platform/drivers/airoha_eth
+DEV=1fb50000.ethernet
+
+say() { echo "$*"; [ -d "$OUT" ] && echo "$*" >>"$OUT/summary.txt"; return 0; }
+row() { say "$(printf '%-5s %-22s %s' "$1" "$2" "$3")"; }	# PASS|FAIL|INFO name text
+refuse() { echo "gw040ns-silicon: refused: $*" >&2; exit 2; }
+dbg() { awk -v k="$1" '$1 == k {print $2; exit}' "$DBG" 2>/dev/null; }
+mask() {
+	sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/xx:xx:xx:xx:xx:xx/g' \
+	       -e 's/(VNPT|vnpt|HWTC|ALCL|ZTEG)[0-9A-Fa-f]{8}/\1xxxxxxxx/g'
+}
+is_ram() {
+	case "$(awk '$2 == "/" {t = $3} END {print t}' "$ROOT/proc/mounts")" in
+	rootfs|tmpfs|ramfs) return 0 ;; esac
+	return 1
+}
+gpon_loaded() {
+	for m in airoha_xpon airoha_lddla phy_airoha_xpon xpon; do
+		[ -e "$ROOT/sys/module/$m" ] && return 0
+	done
+	return 1
+}
+oopses() { $DMESG | grep -cE 'Oops|BUG:|Internal error|Unable to handle|Kernel panic|external abort'; }
+
+preflight() {
+	b=$(cat "$ROOT/tmp/sysinfo/board_name" 2>/dev/null)
+	[ "$b" = "vnpt,gw040-ns" ] || refuse "board is '${b:-unknown}', not vnpt,gw040-ns"
+	grep -q 'econet,en7523\|airoha,en7523' "$ROOT/proc/device-tree/compatible" 2>/dev/null ||
+		refuse "SoC is not EN7523"
+	[ -d "$ROOT/sys/kernel/debug/ppe" ] || mount -t debugfs debugfs "$ROOT/sys/kernel/debug" 2>/dev/null
+	[ -r "$DBG" ] || refuse "no $DBG (kernel without the EN7523 PPE patches)"
+	case "$(cat "$PARAMS/en7523_hw_offload" 2>/dev/null)" in N|0) ;; *) refuse "hardware offload is on or unreadable" ;; esac
+	[ "$(dbg fault)" = 0 ] || refuse "PPE fault latched or unreadable; reboot first"
+	[ "$(oopses)" = 0 ] || refuse "the kernel log already has an oops; reboot first"
+}
+
+# abort conditions, after every step
+healthy() {
+	n=$(oopses)
+	[ "$n" = 0 ] || { row FAIL "$1" "kernel oops in the log"; return 1; }
+	[ "$(dbg fault)" = 1 ] && { row FAIL "$1" "PPE fault latched"; return 1; }
+	for t in "$ROOT"/sys/class/thermal/thermal_zone*/temp; do
+		[ -r "$t" ] || continue
+		v=$(cat "$t")
+		[ "$v" -lt "$MAXTEMP" ] 2>/dev/null || { row FAIL "$1" "temperature $v"; return 1; }
+	done
+	return 0
+}
+
+# step SECONDS FILE command...: output to FILE, status, or 124 on timeout
+step() {
+	lim=$1 file=$2; shift 2
+	"$@" >"$OUT/$file" 2>&1 &
+	pid=$! i=0
+	while kill -0 "$pid" 2>/dev/null; do
+		[ "$i" -lt "$lim" ] || { kill -9 "$pid" 2>/dev/null; return 124; }
+		$NAP 1; i=$((i + 1))
+	done
+	wait "$pid"
+}
+
+rd() { printf '%s %s %s\n' "$1" "$2" "$($DEVMEM "$1" 32 2>/dev/null || echo ERR)"; }
+
+dump_regs() {
+	while read -r a n; do [ -n "$a" ] && rd "$a" "$n"; done <<'R'
+0x1fb50000 FE_BASE
+0x1fb50500 GDM1_FWD_CFG
+0x1fb51500 GDM2_FWD_CFG
+0x1fb50e00 PPE_GLO_CFG
+0x1fb50e04 PPE_FLOW_CFG
+0x1fb50e1c PPE_TB_CFG
+0x1fb50e20 PPE_TB_BASE
+0x1fb50e24 PPE_TB_USED
+0x1fb50e28 PPE_BIND_RATE
+0x1fb50e38 PPE_UNBIND_AGE
+0x1fb50e3c PPE_BIND_AGE0
+0x1fb50e40 PPE_BIND_AGE1
+0x1fb50e44 PPE_HASH_SEED
+0x1fb50e48 PPE_DFP_CPORT
+0x1fb50e50 PPE_TB_HASH_CFG
+0x1fb50f00 PPE_MTU_DRP
+0x1fb50f04 PPE_MTU_VLYR_0
+0x1fb50f08 PPE_MTU_VLYR_1
+0x1fb50f0c PPE_MTU_VLYR_2
+0x1fb50f10 PPE_MTU_VLYR_3
+0x1fb50f18 PPE_VLAN_TPID
+0x1fb50f1c PPE_RAM_CTRL
+0x1fb00064 SCU_CHIP_ID
+R
+}
+
+dump_wed() {
+	for b in 0x1fa02 0x1fa03; do
+		for o in 000:REV 00c:CTRL 020:EXT_INT_STA 028:EXT_INT_MASK 060:STATUS \
+			080:TX_BM_CTRL 0a0:TX_BM_DYN_TH 208:GLO_CFG 508:WPDMA_GLO_CFG \
+			564:PCIE_OFST 584:WPDMA_OFST0 588:WPDMA_OFST1 a04:WDMA_GLO_CFG \
+			aa0:WDMA_CFG_BASE aa4:WDMA_OFST0 aa8:WDMA_OFST1; do
+			rd "$b${o%%:*}" "WED_${o#*:}"
+			sync
+		done
+	done
+	for a in 0x1fa06204:WDMA0_GLO_CFG 0x1fa06604:WDMA1_GLO_CFG; do rd "${a%%:*}" "${a#*:}"; done
+	for a in 0x1ec08000:NPU_START 0x1ec08004:NPU_CORE_MASK; do rd "${a%%:*}" "${a#*:}"; done
+}
+
+dump_system() {
+	echo "== build"; uname -a; cat "$ROOT/etc/openwrt_release" 2>/dev/null
+	echo "== cmdline"; cat "$ROOT/proc/cmdline"
+	echo "== parameters"; for p in "$PARAMS"/*; do echo "${p##*/} $(cat "$p" 2>/dev/null)"; done
+	echo "== accel"; cat "$DBG"
+	echo "== mtd"; cat "$ROOT/proc/mtd"
+	for m in "$ROOT"/sys/class/mtd/mtd[0-9] "$ROOT"/sys/class/mtd/mtd[0-9][0-9]; do
+		[ -r "$m/name" ] || continue
+		echo "${m##*/} $(cat "$m/name") flags=$(cat "$m/flags") ecc_failures=$(cat "$m/ecc_failures" 2>/dev/null) corrected=$(cat "$m/corrected_bits" 2>/dev/null) bad=$(cat "$m/bad_blocks" 2>/dev/null)"
+	done
+	echo "== thermal"; for t in "$ROOT"/sys/class/thermal/thermal_zone*/temp; do [ -r "$t" ] && echo "${t%/temp} $(cat "$t")"; done
+	echo "== memory"; head -5 "$ROOT/proc/meminfo"
+	echo "== interrupts"; cat "$ROOT/proc/interrupts"
+	echo "== modules"; ls "$ROOT/sys/module" | grep -E 'mt79|mt76|airoha|xpon|optical'
+}
+
+s_regs() {
+	dump_regs | mask >"$OUT/regs.txt"
+	dump_system 2>&1 | mask >"$OUT/system.txt"
+	e=$(grep -c ' ERR$' "$OUT/regs.txt")
+	[ "$e" = 0 ] && row PASS regs "all registers read" || row FAIL regs "$e registers unreadable"
+	d=$(awk '$2 == "SCU_CHIP_ID" {print $3}' "$OUT/regs.txt")
+	row INFO hir "chip word $d (HIR = upper 16 bits, 12 expected)"
+	n=$(awk '/ecc_failures=/ && !/ecc_failures=0 /' "$OUT/system.txt" | wc -l)
+	row INFO nand "$n partitions with uncorrectable ECC counts"
+	healthy regs
+}
+
+s_ppe() {
+	for c in sram busy; do
+		step 60 "ppe-$c.txt" "$DIAG" "$c"; rc=$?
+		case $rc in
+		0) row PASS "ppe-$c" "$(awk '/^(busy_samples_en1|sram_selftest_fail_total|engine_busy_timeout_total)/' "$OUT/ppe-$c.txt" | tr '\n' ' ')" ;;
+		124) row FAIL "ppe-$c" "timeout"; return 1 ;;
+		*) row FAIL "ppe-$c" "rc=$rc, see ppe-$c.txt"; return 1 ;;
+		esac
+		healthy "ppe-$c" || return 1
+	done
+	r=$(dbg retired_dirty_words)
+	[ "${r:-0}" = 0 ] && row PASS retired-table "no late write-back seen" ||
+		{ row FAIL retired-table "$r words written after the table was retired"; return 1; }
+}
+
+s_reprobe() {
+	old=$(cat "$PARAMS/en7523_age_off" 2>/dev/null)
+	rc=0
+	for age in 0 1; do
+		echo "$age" >"$PARAMS/en7523_age_off" 2>/dev/null
+		for n in 1 2 3; do
+			a=$($DEVMEM 0x1fb50e20 32)
+			echo "$DEV" >"$DRV/unbind" 2>/dev/null; $NAP 2
+			echo "$DEV" >"$DRV/bind" 2>/dev/null; $NAP 3
+			z=$($DEVMEM 0x1fb50e20 32)
+			if [ ! -e "$DRV/$DEV" ]; then
+				row FAIL "reprobe-$age-$n" "driver did not bind again"; rc=1; break 2
+			fi
+			row PASS "reprobe-$age-$n" "TB_BASE $a -> $z"
+			healthy "reprobe-$age-$n" || { rc=1; break 2; }
+		done
+	done
+	[ -n "$old" ] && echo "$old" >"$PARAMS/en7523_age_off" 2>/dev/null
+	return $rc
+}
+
+s_wed() {
+	sync
+	step 20 wed.txt dump_wed; rc=$?
+	[ $rc = 0 ] && row PASS wed "registers in wed.txt" || row FAIL wed "rc=$rc"
+	healthy wed
+}
+
+pack() {
+	$DMESG | grep -iE 'airoha|ppe|qdma|wed|npu|mt79|nand|spi|thermal|oops|bug|abort' | mask >"$OUT/kernel.txt"
+	(cd "$OUT" && sha256sum *.txt >SHA256SUMS) 2>/dev/null
+	tar -czf "$OUT.tar.gz" -C "${OUT%/*}" "${OUT##*/}" && echo "evidence: $OUT.tar.gz"
+}
+
+case "$1" in
+check) preflight; echo "preflight ok (ram boot: $(is_ram && echo yes || echo no))"; exit 0 ;;
+run) shift ;;
+*) sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+
+preflight
+[ $# -gt 0 ] || { if is_ram; then set -- regs ppe reprobe; else set -- regs; fi; }
+for s in "$@"; do
+	case "$s" in
+	regs|wed) ;;
+	ppe|reprobe)
+		is_ram || refuse "stage $s needs the RAM-boot image"
+		gpon_loaded && refuse "stage $s needs the GPON modules unloaded" ;;
+	*) refuse "unknown stage $s" ;;
+	esac
+done
+rm -rf "$OUT" "$OUT.tar.gz"; mkdir -p "$OUT" || refuse "cannot create $OUT"
+trap '' HUP	# the reprobe stage cuts an SSH session
+
+say "gw040ns-silicon $(date -u +%Y-%m-%dT%H:%M:%SZ) stages: $*"
+fail=0
+# wed always last
+order=; for s in "$@"; do [ "$s" = wed ] || order="$order $s"; done
+for s in "$@"; do [ "$s" = wed ] && order="$order wed"; done
+for s in $order; do
+	"s_$s" || { row FAIL "$s" "stopped here; reboot before going on"; fail=1; break; }
+done
+grep -q '^FAIL' "$OUT/summary.txt" && fail=1
+[ "$fail" = 0 ] && say "RESULT PASS" || say "RESULT FAIL"
+pack
+exit $fail

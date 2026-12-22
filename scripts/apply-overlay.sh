@@ -12,7 +12,8 @@ if [ ! -d "$OWRT_DIR/.git" ]; then
 	git -C "$OWRT_DIR" checkout "$OPENWRT_REV"
 fi
 
-echo "Updating & installing feeds ..."
+echo "Updating & installing feeds (pinned in configs/feeds.conf) ..."
+cp "$REPO_DIR/configs/feeds.conf" "$OWRT_DIR/feeds.conf"
 (
 	cd "$OWRT_DIR"
 	./scripts/feeds update -a
@@ -31,6 +32,7 @@ chmod +x \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-validate" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-ppe-diag" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-silicon" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-accel" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/uci-defaults/98_gw040ns_accel"
 

@@ -1,3 +1,7 @@
 # Experimental EN7523 PPE host offload (v1.3.0-exp1). NOT proposed upstream yet:
 # no hardware validation, depends on the out-of-tree GPON/OMCI stack (Series 08).
 950-40-airoha-ppe-en7523-host-offload-gpon-gem-tcont.patch
+950-41-airoha-ppe-en7523-two-foe-tables.patch
+950-42-airoha-ppe-en7523-rebind-learned-and-wiped-flows.patch
+950-43-net-airoha-en7523-wed-v1-transmit.patch
+950-44-airoha-ppe-en7523-mtu-limits.patch
