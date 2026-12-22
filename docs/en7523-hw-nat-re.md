@@ -368,6 +368,11 @@ only the timer's `data` argument and are also written by xpon's
 `xmcs_set_storm_ctrl_config` as a storm-control threshold: a reused name, not
 a period.
 
+Indirect arming was checked too: the `mod_timer` sites in `qdma_dump_dma_busy`
+and the other debug functions use static timer objects (relocations to local
+symbols), not `gpQdmaPriv+0x5a8`; the kernel image cannot reach a module-private
+timer, and `gpQdmaPriv` is not exported.
+
 **What stock really does** is `hw_nat::SetGdmaFwd(enable)`: called with 1 at
 the end of `init_module` (after `ecnt_register_hook`) and with 0 in
 `cleanup_module` **before** `PpeSetCacheEbl(0)` and before EN is cleared. For
