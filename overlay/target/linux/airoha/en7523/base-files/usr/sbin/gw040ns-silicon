@@ -169,9 +169,9 @@ s_ppe() {
 		esac
 		healthy "ppe-$c" || return 1
 	done
-	r=$(dbg retired_dirty_words)
+	r=$(dbg retired_dirty_entries)
 	[ "${r:-0}" = 0 ] && row PASS retired-table "no late write-back seen" ||
-		{ row FAIL retired-table "$r words written after the table was retired"; return 1; }
+		{ row FAIL retired-table "$r entries written after the table was retired"; return 1; }
 }
 
 s_reprobe() {

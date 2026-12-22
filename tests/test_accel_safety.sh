@@ -99,7 +99,7 @@ P41=$(ls $D/950-41-*.patch); P42=$(ls $D/950-42-*.patch); P43=$(ls $D/950-43-*.p
 grep -q '^+	switch_err = airoha_ppe_en7523_switch_table(ppe);$' "$P41"
 grep -q '^+		if (airoha_fe_rr(eth, REG_PPE_TB_BASE(i)) != base)$' "$P41"
 grep -q '^+	if (switch_err)$' "$P41"
-grep -q 'no memory for the second FOE table, HW NAT locked, Ethernet continues' "$P41"
+grep -q 'no memory for FOE table %d, HW NAT locked, Ethernet continues' "$P41"
 ! grep -q '^+.*dma_free_coherent' "$P41"
 # 4j. 950-42: learned (UNBIND) slots bind, wiped flows are requeued
 grep -q '^+		e = airoha_ppe_find_pending_flow_by_skb(ppe, skb);$' "$P42"

@@ -114,7 +114,7 @@ longer holds it.
  	if (!airoha_ppe_foe_compare_entry(e, &hwe)) {
  		e->hash = 0xffff;
  		goto unlock;
-@@ -2849,6 +2894,22 @@
+@@ -2880,6 +2925,22 @@
  	return err;
  }
  
@@ -137,7 +137,7 @@ longer holds it.
  /* Process context, en7523_flush_mutex held. Stop the engine, wipe the
   * whole table, verify by read-back, and restart the engine only if the
   * offload is still wanted, nothing faulted and no new quiesce request
-@@ -2919,6 +2980,9 @@
+@@ -2952,6 +3013,9 @@
  		live = 1;
  	}
  	WRITE_ONCE(ppe->en7523_last_stale, live);

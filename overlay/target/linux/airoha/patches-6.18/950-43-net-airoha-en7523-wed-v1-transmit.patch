@@ -37,7 +37,7 @@ on hardware.
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -858,6 +858,10 @@
- 		/* two-table switch: count, words found in a retired table */
+ 		/* table ring: switches, entries found written after retiring */
  		atomic64_t table_switches;
  		atomic64_t retired_writeback;
 +		/* PPE to WED flows */
@@ -183,7 +183,7 @@ on hardware.
  	if (!airoha_ppe_en7523_is_gpon_egress(e))
  		return 0;
  
-@@ -3120,6 +3195,53 @@
+@@ -3153,6 +3228,53 @@
  		airoha_ppe_en7523_quiesce(ppe);
  }
  
@@ -247,7 +247,7 @@ on hardware.
 +	P(wdma_reject);
 +	P(wdma_dropped);
  #undef P
- 	seq_printf(m, "retired_dirty_words %u\n",
+ 	seq_printf(m, "retired_dirty_entries %u\n",
  		   ready ? airoha_ppe_en7523_retired_dirty(ppe) : 0);
 --- a/drivers/net/ethernet/airoha/Kconfig
 +++ b/drivers/net/ethernet/airoha/Kconfig

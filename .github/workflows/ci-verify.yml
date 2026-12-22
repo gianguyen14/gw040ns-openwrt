@@ -81,6 +81,9 @@ jobs:
       - name: EN7523 PPE engine-gate protocol model check (exhaustive interleavings + mutations)
         run: python3 tests/model_ppe_gate.py
 
+      - name: PPE gate fuzzing (random sequences, one-table control)
+        run: python3 tests/fuzz_ppe_gate.py --runs 1000
+
       - name: EN7523 PPE digital-twin vectors and runner
         run: sh tests/test_twin_ppe.sh
 

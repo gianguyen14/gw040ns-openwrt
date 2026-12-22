@@ -1336,7 +1336,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "restarted",
      "table_switches": 2
     },
@@ -1345,7 +1345,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "restarted",
      "table_switches": 2
     },
@@ -1354,7 +1354,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 1,
+     "retired_dirty_entries": 1,
      "second": "EIO",
      "table_switches": 2
     },
@@ -1363,7 +1363,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 4,
+     "retired_dirty_entries": 1,
      "second": "EIO",
      "table_switches": 2
     },
@@ -1372,7 +1372,7 @@
      "first": "EIO",
      "forwarded_after": null,
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "EIO",
      "table_switches": 2
     },
@@ -1381,7 +1381,7 @@
      "first": "EIO",
      "forwarded_after": null,
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "EIO",
      "table_switches": 2
     }
@@ -1396,7 +1396,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": null,
+     "retired_dirty_entries": null,
      "second": "restarted",
      "table_switches": 0
     },
@@ -1405,7 +1405,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": null,
+     "retired_dirty_entries": null,
      "second": "restarted",
      "table_switches": 0
     },
@@ -1414,7 +1414,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": null,
+     "retired_dirty_entries": null,
      "second": "restarted",
      "table_switches": 0
     },
@@ -1423,7 +1423,7 @@
      "first": "restarted",
      "forwarded_after": 258,
      "resurrected": true,
-     "retired_dirty_words": null,
+     "retired_dirty_entries": null,
      "second": "restarted",
      "table_switches": 0
     },
@@ -1432,7 +1432,7 @@
      "first": "EIO",
      "forwarded_after": null,
      "resurrected": false,
-     "retired_dirty_words": null,
+     "retired_dirty_entries": null,
      "second": "EIO",
      "table_switches": 0
     },
@@ -1441,7 +1441,7 @@
      "first": "EIO",
      "forwarded_after": null,
      "resurrected": false,
-     "retired_dirty_words": null,
+     "retired_dirty_entries": null,
      "second": "EIO",
      "table_switches": 0
     }
@@ -1456,7 +1456,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "restarted",
      "table_switches": 2
     },
@@ -1465,7 +1465,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "restarted",
      "table_switches": 2
     },
@@ -1474,7 +1474,7 @@
      "first": "restarted",
      "forwarded_after": "cpu",
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "restarted",
      "table_switches": 2
     },
@@ -1483,7 +1483,7 @@
      "first": "restarted",
      "forwarded_after": 258,
      "resurrected": true,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "restarted",
      "table_switches": 2
     },
@@ -1492,7 +1492,7 @@
      "first": "EIO",
      "forwarded_after": null,
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "EIO",
      "table_switches": 2
     },
@@ -1501,7 +1501,7 @@
      "first": "EIO",
      "forwarded_after": null,
      "resurrected": false,
-     "retired_dirty_words": 0,
+     "retired_dirty_entries": 0,
      "second": "EIO",
      "table_switches": 2
     }

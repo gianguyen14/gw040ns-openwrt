@@ -80,6 +80,8 @@ IB2_PSE_PORT_SHIFT = 5          # GENMASK(8,5)
 IB2_PSE_QOS = 1 << 9
 PSE_GDM2 = 2                    # FE_PSE_PORT_GDM2 (GPON)
 
+TABLES = 4                      # EN7523_FOE_TABLES
+RETIRE_MS = 1000                # EN7523_PPE_RETIRE_MS
 SETTLE_MS = 20                  # EN7523_PPE_SETTLE_MS
 BUSY_POLL_US = 100
 BUSY_TIMEOUT_MS = 20
@@ -172,7 +174,7 @@ class Ppe:
         self.ram_ctrl = 0
         self.ram_entry = [0] * WORDS
         self.sram = [[0] * WORDS for _ in range(SRAM_N)]
-        self.drams = [{}, {}]             # two tables, sw_idx -> words
+        self.drams = [{} for _ in range(TABLES)]    # sw_idx -> words
         self.tb = 0                       # which one PPE_TB_BASE points at
         self.inflight = []                # [idx, words, due_us or None, dram]
         self.trace = []
@@ -210,7 +212,7 @@ class Ppe:
         elif off == RAM_CTRL:
             self._ram_req(val)
         elif off == TB_BASE:
-            self.tb = val & 1               # model: table number, not an address
+            self.tb = val % TABLES          # model: table number, not an address
 
     def _ram_req(self, val):
         if self.p.ack_clear_on_req:
@@ -262,7 +264,7 @@ class Ppe:
         return gem if gem is not None else "cpu"
 
     def _land(self, wb):
-        idx, words, _, dram = wb
+        idx, words, _, dram = wb[:4]
         t = self.sram[idx] if idx < SRAM_N else \
             dram.setdefault(idx, [0] * WORDS)
         if self.p.wb_scope == "full":
@@ -312,7 +314,8 @@ class Driver:
         self.drain = 0                      # en7523_drain
         self.redirected = False
         self.saved = {}
-        self.two_tables = False             # 950-41
+        self.two_tables = False             # 950-41: a ring of tables
+        self.retired_at = {}
         self.c2 = dict(table_switches=0, retired_writeback=0)
 
     # SRAM port helpers (airoha_ppe_foe_get_entry_locked / commit_sram_entry)
@@ -486,8 +489,8 @@ class Driver:
             if not live:
                 self.h.tick(SETTLE_MS * 1000)
                 live = self.count_live()
-                if self.two_tables and self.retired_dirty():
-                    self.h.drams[1 - self.h.tb].clear()
+                if self.two_tables and self.retired_dirty(self.just_retired):
+                    self.retire(self.just_retired)
                     live = max(live, 1)
                 if live:
                     self.c["late_writeback"] += 1
@@ -519,19 +522,28 @@ class Driver:
         self.gdm_redirect(False)
         return "left_off"
 
-    def retired_dirty(self):
-        return sum(1 for w in self.h.drams[1 - self.h.tb].values()
-                   for x in w if x)
+    def retired_dirty(self, table=None):
+        return sum(1 for t in ([table] if table is not None else self.retired_at)
+                   if t != self.h.tb
+                   for w in self.h.drams[t].values() if w[0])
+
+    def retire(self, t):
+        self.h.drams[t].clear()
+        self.retired_at[t] = self.h.now
 
     def switch_table(self):
         """airoha_ppe_en7523_switch_table(): engine stopped. False when the
-        engine wrote into the retired table since the last switch."""
+        engine wrote into any table after it was retired."""
+        old, new = self.h.tb, (self.h.tb + 1) % TABLES
+        rest = self.retired_at.get(new, -1e18) + RETIRE_MS * 1000 - self.h.now
+        if rest > 0:
+            self.h.tick(rest)
         dirty = self.retired_dirty()
         self.c2["retired_writeback"] += dirty
-        old, new = self.h.tb, 1 - self.h.tb
         self.h.drams[new].clear()
         self.h.wr(TB_BASE, new)
-        self.h.drams[old].clear()
+        self.retire(old)
+        self.just_retired = old
         self.c2["table_switches"] += 1
         return not dirty
 
@@ -922,8 +934,8 @@ def v_two_tables(prof, two=True, idx=SRAM_N + 5):
     """950-41. A write-back of a bound entry is still in flight when the
     engine stops and lands after the last verify and the restart, with no
     deadline (adversary). idx in DRAM: with two tables it hits the retired
-    one, so the flow does not come back, and the next wipe finds it and
-    latches the fault. two=False is the negative control. idx in SRAM: the
+    one, so the flow does not come back, and the next wipe finds it and latches
+    the fault. two=False is the negative control. idx in SRAM: the
     switch does not help (documented residual)."""
     h = Ppe(PROFILES[prof])
     d = Driver(h, sram_n=8, dram_idx=(idx,) if idx >= SRAM_N else ())
@@ -942,7 +954,7 @@ def v_two_tables(prof, two=True, idx=SRAM_N + 5):
     second = d.flush()
     return dict(first=first, forwarded_after=fwd,
                 resurrected=fwd not in (None, "cpu"),
-                retired_dirty_words=dirty, second=second, fault=d.fault,
+                retired_dirty_entries=dirty, second=second, fault=d.fault,
                 table_switches=d.c2["table_switches"])
 
 
@@ -1334,7 +1346,7 @@ def check_safety(vecs):
             for prof, r in v["expect_by_profile"].items():
                 if r["resurrected"]:
                     fails.append("%s/%s: flow came back" % (v["id"], prof))
-                if r["retired_dirty_words"] and not r["fault"]:
+                if r["retired_dirty_entries"] and not r["fault"]:
                     fails.append("%s/%s: late write-back did not latch the fault"
                                  % (v["id"], prof))
             continue

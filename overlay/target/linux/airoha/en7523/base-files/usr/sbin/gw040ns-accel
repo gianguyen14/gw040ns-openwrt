@@ -319,10 +319,10 @@ do_validate() {
 	fvf=$(dbg_get flush_verify_fail)
 	case "$fvf" in 0) ;; ''|*[!0-9]*) bad "flush_verify_fail counter missing ('$fvf')" ;; *) bad "flush_verify_fail=$fvf" ;; esac
 	# written by the engine after the table was retired: the stop did not stop it
-	rdw=$(dbg_get retired_dirty_words); rwb=$(dbg_get retired_writeback)
+	rdw=$(dbg_get retired_dirty_entries); rwb=$(dbg_get retired_writeback)
 	case "$rdw$rwb" in *[!0-9]*) bad "retired table counters not numeric ('$rdw' '$rwb')" ;; esac
 	if [ -z "$rdw" ] || [ -z "$rwb" ]; then bad "retired table counters missing"
-	elif [ "$rdw" != 0 ] || [ "$rwb" != 0 ]; then bad "late PPE write-back seen (retired_dirty_words=$rdw retired_writeback=$rwb); keep HW NAT off"; fi
+	elif [ "$rdw" != 0 ] || [ "$rwb" != 0 ]; then bad "late PPE write-back seen (retired_dirty_entries=$rdw retired_writeback=$rwb); keep HW NAT off"; fi
 	if [ "$hw" != Y ] && [ "$hw" != 1 ] && [ "$(dbg_get ready)" = 1 ]; then
 		[ "$(dbg_get engine)" = 0 ] && [ "$(dbg_get bound)" = 0 ] &&
 			ok "Offload off: PPE engine stopped, 0 entries bound (read back from SRAM/DRAM)" ||

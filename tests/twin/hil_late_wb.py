@@ -10,7 +10,7 @@ decides that the write happens, the silicon may never do it.
 
 usage: hil_late_wb.py --qemu QEMU --kernel Image --dtb DTB [--expect old|new]
   old  one table (up to exp7): entries that land after the settle time stay
-  new  two tables (950-41): no entry stays; late ones are reported instead"""
+  new  table ring (950-41): no entry stays; late ones are reported instead"""
 import argparse, os, pty, re, select, subprocess, sys, time
 
 # Milliseconds of guest time. TCG is slow, a wipe takes hundreds of ms there, so
@@ -79,7 +79,7 @@ def case(a, delay, post):
     after = wrote > 0 and not re.search(r"wr off=0x0f1c val=0x[0-9a-f]*[37bf]\b",
                                         trc[wrote:].split("wr off=0x0e00")[0])
     return dict(after=after, fired=len(re.findall("late-wb fired", trc)), bound=x.get("bound", -1),
-                dirty=x.get("retired_dirty_words"), late=x.get("late_writeback", -1),
+                dirty=x.get("retired_dirty_entries"), late=x.get("late_writeback", -1),
                 off=rc("OFF_RC"), again=rc("AGAIN_RC"), fault=y.get("fault", -1),
                 tb=re.findall(r"wr off=0x0e20 val=(0x\w+)", trc), oops="Oops" in ser)
 
@@ -99,7 +99,7 @@ def main():
             if a.expect == "old" and r["after"]:
                 ok &= r["bound"] >= 1                 # the control shows the hazard
             if a.expect == "new":
-                ok &= r["bound"] == 0 and len(set(r["tb"])) == 2
+                ok &= r["bound"] == 0 and len(set(r["tb"])) > 1
                 if r["after"]:                           # seen, and refused next time
                     ok &= r["dirty"] > 0 and r["fault"] == 1 and r["again"] != "0"
                 else:

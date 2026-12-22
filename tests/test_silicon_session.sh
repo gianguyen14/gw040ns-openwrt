@@ -20,7 +20,7 @@ mk() {	# rootfs-type
 	echo "rootfs / $1 rw 0 0" >"$R/proc/mounts"
 	echo N >"$R/sys/module/airoha_eth/parameters/en7523_hw_offload"
 	echo 0 >"$R/sys/module/airoha_eth/parameters/en7523_age_off"
-	printf 'fault 0\nretired_dirty_words 0\n' >"$R/sys/kernel/debug/ppe/en7523_accel"
+	printf 'fault 0\nretired_dirty_entries 0\n' >"$R/sys/kernel/debug/ppe/en7523_accel"
 	echo 61000 >"$R/sys/class/thermal/thermal_zone0/temp"
 	echo bootloader >"$R/sys/class/mtd/mtd0/name"; echo 0 >"$R/sys/class/mtd/mtd0/flags"
 	for f in ecc_failures corrected_bits bad_blocks; do echo 0 >"$R/sys/class/mtd/mtd0/$f"; done
@@ -73,7 +73,7 @@ mk rootfs; echo "Internal error: Oops" >>"$T/dmesg.txt"; run run; [ $? = 2 ] && 
 mk rootfs; DIAG_RC=1; export DIAG_RC; run run; rc=$?; unset DIAG_RC
 [ $rc = 1 ] && ! grep -q 'reprobe-' "$T/out/summary.txt" && [ -s "$T/out.tar.gz" ] && ok "failed step stops the run, evidence kept" || ko "stop on failure"
 mk rootfs; echo 120000 >"$R/sys/class/thermal/thermal_zone0/temp"; run run; [ $? = 1 ] && ! grep -q diag "$T/calls" && ok "over-temperature stops the run" || ko "temperature"
-mk rootfs; printf 'fault 0\nretired_dirty_words 3\n' >"$R/$D"; run run; [ $? = 1 ] && grep -q 'FAIL  retired-table' "$T/out/summary.txt" && ok "late write-back reported" || ko "retired table"
+mk rootfs; printf 'fault 0\nretired_dirty_entries 3\n' >"$R/$D"; run run; [ $? = 1 ] && grep -q 'FAIL  retired-table' "$T/out/summary.txt" && ok "late write-back reported" || ko "retired table"
 ! grep -nE 'mtd (write|erase)|flash_erase|nandwrite|gw040ns-bootflag|omcictl|dd .*of=/dev|devmem "?\$?[a-z0-9]*"? 32 [^2]' "$S" && ok "no flash, boot flag or OMCI command in the script" || ko "forbidden command"
 
 echo "RESULT: $pass passed, $fail failed"
