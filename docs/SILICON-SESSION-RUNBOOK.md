@@ -1,0 +1,78 @@
+# One short silicon session: everything that needs a real GW040-NS
+
+Nothing in this file has been run on a device. Every row is `UNVERIFIED /
+BLOCKED` until someone does. Results from the QEMU twin are `MODEL-TESTED` and
+never replace any row here. HW NAT stays default OFF; the images are RAM-boot
+only and nothing is written to NAND, GPON/optics, OMCI or the boot flags.
+
+Order matters: read-only first, then the RAM-boot diagnostics (no GPON, no
+flow), then the lab measurement (GPON + OLT test VLAN + a UDP sender). Each
+later stage needs the earlier ones to pass.
+
+## Stage S0 — stock unit, read-only (10 min, before any flashing)
+
+| # | Command (BusyBox) | Settles |
+|---|---|---|
+| S0.1 | `dmesg \| grep -c 'get reg error'` | expect 0; confirms the p2v reading of the `sub 0x81000000` sites (RE doc §9). Non-zero = the patched constant is not what we inferred |
+| S0.2 | `devmem 0x1fb50e00 32`; `...0e04`, `...0e1c`, `...0e20`, `...0e48`, `...0e50` | stock `GLO_CFG`, FOE enable, `TB_CFG`, FOE base, `DFT_CPORT0`, `TB_HASH_CFG`: the values stock actually leaves |
+| S0.3 | `devmem 0x1fb50500 32`; `0x1fb51500` | GDM1/GDM2 forward config while stock HW NAT is loaded |
+| S0.4 | `devmem 0x1fb50f0c 32`; `0x1fb50f10`; `0x1fb50f14`; `0x1fb50f18`; and `0x1fb50304..0x1fb50310` | MTU block, as stock programs it (H-A vs H-B in RE doc §10) |
+| S0.5 | read the chip-ID word behind `GET_HIR()` (`(sysbase+0x64)>>16`, base from the stock `gpSysBase`) | HIR 12 vs 10 (GDM3 steering profile) |
+| S0.6 | `/userfs/bin/hw_nat -h` flow dump while a flow is offloaded | stock FOE entry layout vs ours |
+| S0.7 | `cat /proc/tc3162/sys_has_hwnat`, `lsmod \| grep -E 'hw_nat\|npu\|mt_whnat'`, `cat /proc/net/...` of `npu`/`whnat` | which of NPU/WED stock really uses on this unit |
+
+All of S0 is read-only. Do not write these values to any public place if they
+include MAC, serial or credentials (they should not).
+
+## Stage S1 — RAM-boot diagnostic image (exp7), no GPON, no flow
+
+Image: `gw040-ns-v1.3.0-exp7-diag-UNPUBLISHED` (SHA in `HW-NAT-OPEN-ISSUES.md`).
+Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
+
+| # | Command | Settles |
+|---|---|---|
+| S1.1 | `gw040ns-ppe-diag sram` | SRAM port works with the engine stopped (removes `sram_silent`/`sram_timeout`) |
+| S1.2 | `gw040ns-ppe-diag busy` | `BUSY` on an idle engine and how long it takes to clear after `EN=0` |
+| S1.3 | read `ppe_mtu_regs` (debugfs) after first offload init | MTU words the driver wrote; compare with S0.4 |
+| S1.4 | `devmem` readback of every register the driver writes in `hw_init` (list in `HW-NAT-OPEN-ISSUES.md`) | MMIO write-then-read for each, which register bits are read-only/ignored |
+| S1.5 | unbind / bind `airoha-eth` 3 times; `dmesg` | "FOE table kept for reuse" each time, no oops; `TB_BASE` readback equal across probes (same DMA address) |
+| S1.6 | `echo 1 > .../en7523_age_off`, repeat S1.5 | A3 does not change the stop sequence's outcome with an empty table |
+
+## Stage S2 — lab measurement (GPON in O5 on a test VLAN, UDP sender)
+
+One session, one sender at a known rate (`--rate 1000`), 10 cycles per arm.
+`tests/hw/h01-measure.sh` reverts everything on exit.
+
+| Arm | Command | Question |
+|---|---|---|
+| A0 | `h01-measure.sh --match 'udp dport 5001' --rate 1000 --drain 0 --age-off 0` | baseline: does anything forward after the gate stops/wipes/restarts? |
+| A1 | `... --drain 1` (AUTO: GDM1→CDM1, GDM2→CDM2, same as stock unload) | does stock-style steering remove the late forwards? |
+| A2 | `... --drain 1` with `en7523_drain_port=5` | does the target port matter (not stock for GDM1) |
+| A3 | `... --drain 0 --age-off 1` | is aging the packet-less writer? |
+| A3+A1 | `... --drain 1 --age-off 1` | combined |
+
+Per cycle record: `bound b0->b1`, `drop_pps`, `late_wb`, fault flag. Any stale
+packet or `late_writeback` increase is a FAIL for that arm. Also run
+`run_ppe_vectors.sh --target device --cycle` once at the end.
+
+MTU test inside the same session (flow bound, `en7523_hw_offload=1`): set
+distinct values in the five MTU words, send frames of known length with 0, 1
+and 2 VLAN tags, record which word gates which frame (H-A vs H-B).
+
+DMA quiescence/reprobe inside the same session: after A0..A3, unbind/bind with
+traffic still arriving on LAN, three times; expect no oops, no `late_writeback`
+increase, and the same `TB_BASE`.
+
+## What a result means
+
+- PASS in S2 is `VERIFIED-HW` for that stream, build and timing only.
+- A late forward in A0 that disappears in A1 or A3 identifies the mechanism
+  (steering or aging); it does not make 20 ms a bound.
+- If no arm shows any late forward, H-01 is "not reproduced by this
+  measurement", not "closed".
+
+## Stop conditions
+
+Stop at once and reboot on: any oops, a latched fault flag, `late_writeback`
+increase in a cycle, or GPON leaving O5 (R10/R10b optical safety). Never write
+NAND or boot flags in this session.

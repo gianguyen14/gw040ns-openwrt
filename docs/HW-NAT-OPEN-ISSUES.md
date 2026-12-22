@@ -267,3 +267,5 @@ parameter (default 0) and a 20 ms settle before the kept FOE table is zeroed
 on reprobe. SHA-256 `47f694d641068972552681917a391454efc9d731e1adb994e0ca2e1d51dbd3cd`,
 9,898,695 B, FIT SHA-1 OK, RAM margin +3.42 MiB, all 10 MTD partitions
 read-only in the embedded DTB. H-01 stays BLOCKED for silicon.
+
+The single combined device procedure (S0 stock read-only, S1 RAM-boot, S2 lab arms A0..A3) is `docs/SILICON-SESSION-RUNBOOK.md`.

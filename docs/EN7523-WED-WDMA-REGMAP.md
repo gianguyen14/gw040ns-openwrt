@@ -1,0 +1,133 @@
+# EN7523 WED / WDMA register list from the stock `mt_whnat.ko`
+
+Evidence: `VERIFIED-STOCK-RE` for every (offset, name) pair below. The stock
+module prints these registers from `dump_wed_value()` / `dump_wdma_value()`
+(`ctx[4] + offset`, name string in r1); `scripts/re/whnat-regmap.py` pairs each
+call with its name and offset exactly (relocation symbol, same basic block).
+The right-hand column is the Linux `mtk_wed_regs.h` name at the same offset; a
+name that is also equal after dropping the prefix is a strong hint of the same
+register, an offset-only match proves nothing.
+
+**What this is not:** a bitfield map. The dumpers print whole words, so no field
+boundaries come out of them. Field layouts must come from `wed_init`,
+`wed_eint_handle`, the `/proc` writers and `mt_whnat.ko` set-bit code, which
+are not decoded yet (`UNVERIFIED`). Whether the EN7523 WED is a v0/v1 core
+that mt76 + `mtk_wed` could drive is also `UNVERIFIED`.
+
+Counts (`VERIFIED-STOCK-RE`): WED 72 registers, 23 at an offset Linux defines,
+11 with the same name; WDMA 20 registers, 5 at a defined offset, 3 with the
+same name (`GLO_CFG` 0x204, `INT_GRP1` 0x250, `INT_GRP2` 0x254). The stock WED
+dump names use a different scheme (`WED_EX_INT_STA`, `WED_ST`, `WED_WPDMA_ST`)
+for offsets where Linux has the same register under another name, so the
+overlap is real but partial: the register file looks like an older/sibling
+revision of the MediaTek WED, not a copy of the Filogic one.
+
+Regenerate:
+
+```sh
+python3 -I scripts/re/whnat-regmap.py mt_whnat.ko whnat.dis mtk_wed_regs.h
+```
+(`whnat.dis` = `objdump -dr` of the module, both from your own firmware.)
+
+## WED: 72 stock dumped registers, 23 at an offset Linux defines
+
+| offset | stock name (mt_whnat.ko) | Linux mtk_wed_regs.h name at that offset |
+|---|---|---|
+| `0x000` | `WED_REV` | `RING_OFS_BASE`, `PCIE_INT_MASK` |
+| `0x00c` | `WED_CTRL` | `CTRL`, `RING_OFS_DMA_IDX` |
+| `0x010` | `WED_AXI_CTRL` | - |
+| `0x01c` | `WED_CTRL2` | - |
+| `0x020` | `WED_EX_INT_STA` | `EXT_INT_STATUS` |
+| `0x028` | `WED_EX_INT_MSK` | `EXT_INT_MASK` |
+| `0x050` | `WED_IRQ_MON` | - |
+| `0x060` | `WED_ST` | `STATUS` |
+| `0x064` | `WED_WPDMA_ST` | - |
+| `0x068` | `WED_WDMA_ST` | `WPDMA_STATUS` |
+| `0x06c` | `WED_BM_ST` | - |
+| `0x080` | `WED_TX_BM_CTRL` | `TX_BM_CTRL` |
+| `0x084` | `WED_TX_BM_BASE` | `TX_BM_BASE` |
+| `0x088` | `WED_TX_BM_TKID` | `TX_BM_INIT_PTR` |
+| `0x090` | `WED_TX_BM_STS` | - |
+| `0x09c` | `WED_TX_BM_INTF` | `TX_BM_INTF` |
+| `0x0a0` | `WED_TX_BM_DYN_TH` | `TX_BM_DYN_THR` |
+| `0x0a8` | `WED_TX_BM_RECYC` | - |
+| `0x0b0` | `WED_TX_BM_VB_FREE_0_31` | - |
+| `0x0b4` | `WED_TX_BM_VB_FREE_32_63` | - |
+| `0x0b8` | `WED_TX_BM_VB_USED_0_31` | - |
+| `0x0bc` | `WED_TX_BM_VB_USED_32_63` | - |
+| `0x100` | `WED_TXD_DW0` | - |
+| `0x104` | `WED_TXD_DW1` | - |
+| `0x108` | `WED_TXD_DW2` | - |
+| `0x10c` | `WED_TXD_DW3` | - |
+| `0x110` | `WED_TXD_DW4` | - |
+| `0x114` | `WED_TXD_DW5` | - |
+| `0x118` | `WED_TXD_DW6` | - |
+| `0x11c` | `WED_TXD_DW7` | - |
+| `0x120` | `WED_TXP_DW0` | `TXP_DW0` |
+| `0x124` | `WED_TXP_DW1` | `TXP_DW1` |
+| `0x1c0` | `WED_TX_FREE_TO_TX_BM_TKID_MIB` | - |
+| `0x1c4` | `WED_TX_BM_TO_WDMA_RX_DRV_TKID_MIB` | - |
+| `0x200` | `WED_INT_STA` | `INT_STATUS` |
+| `0x204` | `WED_INT_MSK` | `INT_MASK` |
+| `0x208` | `WED_GLO_CFG` | `GLO_CFG` |
+| `0x2a0` | `WED_TX0_MIB` | - |
+| `0x2a4` | `WED_TX1_MIB` | - |
+| `0x2d0` | `WED_TX_COHERENT_MIB` | - |
+| `0x2e4` | `WED_RX1_MIB` | - |
+| `0x300` | `WED_TX0_BASE` | - |
+| `0x304` | `WED_TX0_CNT` | - |
+| `0x308` | `WED_TX0_CIDX` | - |
+| `0x30c` | `WED_TX0_DIDX` | - |
+| `0x310` | `WED_TX1_BASE` | - |
+| `0x314` | `WED_TX1_CNT` | - |
+| `0x318` | `WED_TX1_CIDX` | - |
+| `0x31c` | `WED_TX1_DIDX` | - |
+| `0x410` | `WED_RX1_BASE` | - |
+| `0x500` | `WED_WPDMA_INT_STA_REC` | - |
+| `0x520` | `WED_WPDMA_INT_CTRL` | `WPDMA_INT_CTRL` |
+| `0x560` | `WED_PCIE_CFG_BASE` | `PCIE_CFG_BASE`, `PCIE_CFG_BASE` |
+| `0x570` | `WED_PCIE_INTS_TRIG` | `PCIE_INT_TRIGGER` |
+| `0x580` | `WED_WPDMA_CFG_BASE` | `WPDMA_CFG_BASE` |
+| `0x5a0` | `WED_WPDMA_TX0_MIB` | - |
+| `0x5d0` | `WED_WPDMA_TX0_COHERENT_MIB` | - |
+| `0x5f0` | `WED_WPDMA_RX1_COHERENT_MIB` | - |
+| `0x600` | `WED_WPDMA_TX0_BASE` | - |
+| `0x610` | `WED_WPDMA_TX1_BASE` | - |
+| `0x710` | `WED_WPDMA_RX1_BASE` | - |
+| `0x900` | `WED_WDMA_RX0_BASE` | - |
+| `0x910` | `WED_WDMA_RX1_BASE` | - |
+| `0x940` | `WED_WDMA_RX0_THRES_CFG` | - |
+| `0xa00` | `WED_WDMA_INFO` | - |
+| `0xa10` | `WED_WDMA_LOAD_DRV_IDX` | - |
+| `0xa20` | `WED_WDMA_INT_STA_REC` | - |
+| `0xaa0` | `WED_WDMA_CFG_BASE` | `WDMA_CFG_BASE` |
+| `0xae0` | `WED_WDMA_RX0_MIB` | - |
+| `0xaf0` | `WED_WDMA_RX0_PROCESSED_MIB` | - |
+| `0xbc0` | `WED_DBG_CTRL` | `RTQM_ENQ_I2N_DMAD_CNT` |
+| `0xbd0` | `WED_DBG_PRB0` | `RTQM_ENQ_ERR_CNT` |
+
+## WDMA: 20 stock dumped registers, 5 at an offset Linux defines
+
+| offset | stock name (mt_whnat.ko) | Linux mtk_wed_regs.h name at that offset |
+|---|---|---|
+| `0x100` | `WDMA_RX_BASE_PTR_0` | - |
+| `0x104` | `WDMA_RX_MAX_CNT_0` | - |
+| `0x108` | `WDMA_RX_CRX_IDX_0` | - |
+| `0x10c` | `WDMA_RX_DRX_IDX_0` | - |
+| `0x110` | `WDMA_RX_BASE_PTR_1` | - |
+| `0x114` | `WDMA_RX_MAX_CNT_1` | - |
+| `0x118` | `WDMA_RX_CRX_IDX_1` | - |
+| `0x200` | `WDMA_INFO` | - |
+| `0x204` | `WDMA_GLO_CFG` | `GLO_CFG` |
+| `0x20c` | `WDMA_DELAY_INT_CFG` | - |
+| `0x210` | `WDMA_FREEQ_THRES` | - |
+| `0x220` | `WDMA_INT_STA` | `INT_STATUS` |
+| `0x228` | `WDMA_INT_MSK` | `INT_MASK` |
+| `0x240` | `WDMA_INT_STS_GRP0` | - |
+| `0x244` | `WDMA_INT_STS_GRP1` | - |
+| `0x248` | `WDMA_INT_STS_GRP2` | - |
+| `0x250` | `WDMA_INT_GRP1` | `INT_GRP1` |
+| `0x254` | `WDMA_INT_GRP2` | `INT_GRP2` |
+| `0x280` | `WDMA_SCH_Q01_CFG` | - |
+| `0x284` | `WDMA_SCH_Q23_CFG` | - |
+
