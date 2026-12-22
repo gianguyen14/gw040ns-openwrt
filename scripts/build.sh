@@ -20,15 +20,19 @@ cd "$OWRT_DIR"
 echo "=== Pass 1: Building full R1-R6 sysupgrade image ==="
 cp "$REPO_DIR/configs/gw040ns-full.config" .config
 make defconfig >/dev/null
+bash "$REPO_DIR/scripts/check-config.sh" .config "$REPO_DIR/configs/gw040ns-full.config"
 make package/base-files/clean
 make -j"$(nproc)"
 
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin" "$OUT_DIR/"
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns.manifest" "$OUT_DIR/"
+# pass 2 replaces the root file system: note what this one held
+(cd "$ROOT_DIR" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$OWRT_DIR/rootfs-full.sha256"
 
 echo "=== Pass 2: Building R7/R8 safe diagnostic RAM-boot initramfs ==="
 cp "$REPO_DIR/configs/gw040ns-ramboot.config" .config
 make defconfig >/dev/null
+bash "$REPO_DIR/scripts/check-config.sh" .config "$REPO_DIR/configs/gw040ns-ramboot.config"
 make target/compile package/compile package/install -j"$(nproc)"
 
 # Hard gate: ZERO GPON/optical or Wi-Fi .ko modules may exist in R7 diagnostic initramfs

@@ -12,7 +12,8 @@ if [ ! -d "$OWRT_DIR/.git" ]; then
 	git -C "$OWRT_DIR" checkout "$OPENWRT_REV"
 fi
 
-echo "Updating & installing feeds ..."
+echo "Updating & installing feeds (pinned in configs/feeds.conf) ..."
+cp "$REPO_DIR/configs/feeds.conf" "$OWRT_DIR/feeds.conf"
 (
 	cd "$OWRT_DIR"
 	./scripts/feeds update -a
@@ -21,6 +22,10 @@ echo "Updating & installing feeds ..."
 
 echo "Applying overlay from $REPO_DIR/overlay -> $OWRT_DIR ..."
 cp -a "$REPO_DIR/overlay/." "$OWRT_DIR/"
+# The feeds step has already scanned targets and packages. cp -a keeps old
+# timestamps, so without this the new device is not seen and defconfig falls
+# back to the EVB.
+rm -rf "$OWRT_DIR/tmp"
 
 chmod +x \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-gpon" \
@@ -33,5 +38,6 @@ chmod +x \
 echo "Installing config: configs/gw040ns-full.config ..."
 cp "$REPO_DIR/configs/gw040ns-full.config" "$OWRT_DIR/.config"
 (cd "$OWRT_DIR" && make defconfig)
+bash "$REPO_DIR/scripts/check-config.sh" "$OWRT_DIR/.config" "$REPO_DIR/configs/gw040ns-full.config"
 
 echo "Done! Next run: ./scripts/build.sh $OWRT_DIR"

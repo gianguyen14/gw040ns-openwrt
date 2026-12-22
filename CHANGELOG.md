@@ -12,6 +12,7 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 - **An inode leaked by every whiteout rename on JFFS2 (`962`).**
 - **Bad blocks found at run time (`963`):** one block in sixteen that was marked bad while the system ran was still taken for good until the next boot.
 - **`sysupgrade` while the overlay is in RAM** is refused.
+- **Build:** the overlay now contains the mt76 changes the released images were built with, `configs/feeds.conf` pins the feeds, and a build that lost the device or its packages stops.
 
 Tested on the QEMU twin with the v1.3.0 branch, not on hardware.
 
