@@ -41,7 +41,7 @@ modem), `DEFERRED`.
 | H-19 | P1 | A flow bound only to an INVALID slot. With learning on, the engine offers an UNBIND entry it created itself, so a flow might never bind | `VERIFIED-SRC` (`airoha_all` accepts both) | FIXED (950-42), `PPE-REBIND-01/02` |
 | H-20 | P1 | After one wipe or aging a flow was never offered to the hardware again: every PPPoE, VLAN, OMCI or firewall event ended offload for all existing flows | `VERIFIED-SRC` | FIXED (950-42), `PPE-REBIND-01/02` |
 | H-21 | P1 | Wi-Fi offload: transmit through the WED implemented, off by default, not run | `VERIFIED-STOCK-RE` (register values), `VERIFIED-SRC` | BLOCKED (`docs/WIFI-OFFLOAD-DESIGN.md`) |
-| H-22 | P2 | Published overlay did not contain the mt76 LED/EEPROM changes and the feed revisions the local images were built with | `VERIFIED-SRC` | FIXED |
+| H-22 | P2 | Published overlay did not contain the mt76 LED/EEPROM changes and the feed revisions the local images were built with, and a build from a clean checkout silently produced the EVB image without Wi-Fi | found by a clean build | FIXED, `check-config.sh` stops such a build |
 
 ## 2. P0
 

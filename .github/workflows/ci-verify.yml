@@ -72,6 +72,9 @@ jobs:
       - name: EN7523 WED driver lifecycle (real driver code, register model, ASan)
         run: bash tests/test_wed_driver.sh
 
+      - name: Build configuration check (device and Wi-Fi driver not dropped)
+        run: bash tests/test_check_config.sh
+
       - name: Silicon evidence run sandbox (refusals, masking, stop conditions)
         run: bash tests/test_silicon_session.sh
 
