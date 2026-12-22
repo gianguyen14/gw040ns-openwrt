@@ -134,7 +134,8 @@ def main():
                     if not a.downgrade and (is_ != want if want else is_ == v[0]):
                         bad.append("%s=%s" % (k, is_))
                 f = g.val("ls /tmp/.gw040ns-overlay-fallback /tmp/.fstools-overlay-recovery 2>/dev/null")
-                print("  new image, %-11s overlay=%s, %d of %d settings as expected" % (what, o, len(SET) - len(bad), len(SET)), flush=True)
+                n = "settings not compared" if a.downgrade else "%d of %d settings as expected" % (len(SET) - len(bad), len(SET))
+                print("  new image, %-11s overlay=%s, %s" % (what, o, n), flush=True)
                 ok(o == "jffs2" and (a.downgrade or not f), "%s: overlay %s, fallback %r" % (what, o, f))
                 ok(not bad, "%s: %s" % (what, ", ".join(bad)))
                 ok(g.val("uci -q get firewall.@defaults[0].flow_offloading_hw") == "0", what + ": hardware offload not off")

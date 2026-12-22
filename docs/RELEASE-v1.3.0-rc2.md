@@ -19,11 +19,45 @@ The rest is in `CHANGELOG.md`.
 
 ## Images
 
-IMAGES
+Built from commit `d11b87037ae7` (OpenWrt `9b95be917b28`, Linux 6.18.54), clean, with
+`scripts/build-private.sh`. Not in the repository and not published; `BUILDINFO`, the
+configurations and the patches are in the package next to the images.
+
+| File | SHA-256 |
+|---|---|
+| `...-squashfs-sysupgrade.bin` (15,728,924 B) | `507512519d3078dd74d8a951ecc2e2776969e5f5e6a49bf16d10299b1e06e9b8` |
+| `...-initramfs-kernel.bin`, RAM boot (9,914,523 B) | `2aa7cc65ca7db55296edad6da2431f41daf7f46497218df5646b43204a126c11` |
+| `....manifest` | `0c03ae9fa5a0310283c5369e004afb7ea810b6726c82037aad223b7c03b5e7b6` |
+
+Two builds of the same commit never have the same hash: OpenWrt makes a new signing key
+for each build tree and puts it into the image. See "Reproducibility".
 
 ## Offline results
 
-RESULTS
+No row here is a hardware result.
+
+| Test | On | Result |
+|---|---|---|
+| HDR2, CRC, FIT hashes, stock partitions read-only (RAM boot: all ten) | both images | pass |
+| Kernel end below the loader at 0x81800000 | sysupgrade / RAM boot | 9.42 / 3.42 MiB to spare |
+| `hil_flow.py`: NAT, churn, late writes | both images; NAT with one port on RAM boot | pass |
+| `hil_gpon_flow.py`: VLAN and PPPoE upload in the PPE, leaving O5, coming back | sysupgrade | pass |
+| `hil_late_wb.py --expect new`, nine engine profiles (busy, silent, timeout) | RAM boot | pass |
+| `hil_overlay.py`: reboot, erased block, lost state, ECC error | sysupgrade | settings kept |
+| `hil_sysupgrade.py`: v1.2.0 to rc2, rc2 to rc2 | sysupgrade | settings kept over two boots, nothing written outside slot B |
+| `hil_sysupgrade.py`: rc2 to rc2 with `-n`; rc2 back to v1.2.0 | sysupgrade | defaults back; v1.2.0 comes up (it resets some settings, see the changelog) |
+| `hil_wed.py`: 200 rounds of the WED driver in the kernel, stand-in for mt7915e | sysupgrade | pass, no memory lost |
+| `hil_lifecycle.py`: drivers unloaded and loaded, network restarted | sysupgrade | pass |
+| `hil_flow.py`, GPON, overlay, rc2 to rc2, WED and life cycle with lockdep, DMA and object debugging | debug build of the same source | no report about a driver of this port (`EVIDENCE.md`) |
+| Source tests, fuzzers, patch round trip | commit | pass |
+
+## Reproducibility
+
+Commit `6ce260d`, built here and on a GitHub runner in different directories: same
+kernel configuration, and 1166 of 1174 files of the root file system are identical,
+all kernel modules included. The other eight: the signing key of the build, the two
+package database files, `iperf3`, `libiperf`, `libelf` and two prplMesh libraries. The three
+`iperf` and `elfutils` files are the same as well once both builds use the same directory.
 
 ## Before anyone calls this stable
 

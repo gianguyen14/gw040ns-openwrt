@@ -13,10 +13,9 @@
 #       checks the hash of every file it takes from there
 #   -c  results of an earlier build: compare afterwards
 #   -k  keep the build directory (about 20 GB)
-#   -p  version: also make the package for hand-over in OUT_DIR/package. COMMIT
-#       must be HEAD and the work tree clean
+#   -p  version: also make the package for hand-over in OUT_DIR/package
 set -euo pipefail
-usage() { sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 R=HEAD W= OUT= DL= CMP= KEEP= VER=
 while getopts r:w:o:d:c:p:kh f; do case $f in
 	r) R=$OPTARG;; w) W=$OPTARG;; o) OUT=$OPTARG;; d) DL=$(realpath "$OPTARG");;
@@ -58,7 +57,11 @@ step "patches on the built kernel" env LINUX_SRC="$K" bash "$W/src/tests/test_pa
 step "driver tests on the built kernel" env LINUX_SRC="$K" bash "$W/src/tests/test_ppe_gate_source.sh"
 cp "$W"/images/* "$OUT/"
 bash "$W/src/scripts/build-evidence.sh" "$W/openwrt" "$W/images" "$OUT/evidence"
-[ -z "$VER" ] || step "package $VER" bash "$REPO/scripts/package-rc.sh" "$W/openwrt" "$W/images" "$OUT/package" "$VER"
+if [ -n "$VER" ]; then
+	# it records the commit and refuses changed files: give it a checkout of its own
+	git clone -q -n "$REPO" "$W/repo"; git -C "$W/repo" checkout -q --detach "$REV"
+	step "package $VER" bash "$W/repo/scripts/package-rc.sh" "$W/openwrt" "$W/images" "$OUT/package" "$VER"
+fi
 date -u +"end %FT%TZ" >>"$OUT/build.txt"
 chmod -R go-rwx "$OUT"
 [ -n "$KEEP" ] || rm -rf "$W"
