@@ -50,14 +50,10 @@ Layout built by every caller (`hw_nat.ko`, `mt7916_ap.ko`, `npu.ko`):
 | +16 | payload length (halfword) |
 | +20 | flags byte (bit0 set by the Wi-Fi/VXLAN callers) |
 | +24 | timeout (1000 in every caller) |
-| +32 | byte, caller specific |
-| +36 | command id (Wi-Fi callers) |
-| +40 | argument |
 
-Callers: `mt7916_ap.ko` to core 0, mailbox 0 with command ids 3
-(force-to-CPU), 4 (BA record add/del), 6 (MAC table insert/delete), 10
-(`forTestNoBaFlag`), 13 (error retry times), 14 (BAR); `hw_nat.ko` to core 3,
-mailbox 1 with the 56-byte VXLAN outer header (`TCSUPPORT_NPU_TUNNEL_OFFLOAD`).
+Callers: `mt7916_ap.ko` to core 0, mailbox 0 (section 2.3); `hw_nat.ko` to
+core 3, mailbox 1 with the 56-byte VXLAN outer header
+(`TCSUPPORT_NPU_TUNNEL_OFFLOAD`).
 
 ### 2.1 Host transaction (decoded from the stock kernel)
 
@@ -127,6 +123,64 @@ If both lengths match, the buffer is the packet: the host puts a fresh buffer
 in the descriptor and passes the old one up. Otherwise it copies the fragments
 into one skb. Ownership is the done bit only; there is no wrap bit.
 
+### 2.3 Wi-Fi commands (`mt7916_ap.ko`)
+
+The messages below were printed by running the driver's own functions in an
+emulator with every kernel call stubbed (`scripts/re/emu-npu-cmds.py`), and by
+reading the call sites that need a populated station table. The payload is
+always 224 bytes, core 0, mailbox 0, wait flag set:
+
+| off | field |
+|---|---|
+| +0 | bits 3:0 interface (band), bits 7:4 operation: 1 = set, 3 = get |
+| +4 | command number |
+| +8 | arguments; a get returns its value here, in place |
+
+This is the `struct wlan_mbox_data` of the GPL driver (`op = ifindex |
+type << 4`, `func_id`, data), and `NPU_OP_SET`/`NPU_OP_GET` have the same
+values. Order at interface start:
+
+| step | op | id | interface | argument |
+|---|---|---|---|---|
+| 1 | set | 5 `DRIVER_MODEL` | band | 2 |
+| 2 | get | 3 `DBG_COUNTER` | 0, 1, 2 | address of the counters |
+| 3 | get | 5 `WCID_DBG_COUNTER` | 0, 1 | address of the counters |
+| 4 | set | 8 `PKT_BUF_ADDR` | 0 | 2 MiB coherent buffer |
+| 5 | set | 12 `IS_FORCE_TO_CPU` | 0 | 0 or 1 |
+| 6 | set | 0 `PCIE_ADDR` | 0, 1 | PCIe BAR address + register offset of the band's RX ring base |
+| 7 | set | 1 `DESC` | band | number of descriptors in the ring |
+| 8 | get | 4 `RXDESC_BASE` | band | returns the address of the descriptor ring |
+
+The host then writes the returned address, and the count, to the RX ring
+registers of the MT7916. It allocates no buffers for that ring and never moves
+its CPU index: the NPU owns the ring. Packets for the host come back through
+the rings of section 2.2 and enter the same function as packets from a normal
+MT7916 RX ring (`asic_rx_pkt_process`), so they start with the RX descriptor
+of the MT7916 (`INFERRED` from the call; the descriptor content was not seen).
+
+At run time:
+
+| event | op | id | argument |
+|---|---|---|---|
+| station added, station removed | set | 6 `DEL_STA` | WCID |
+| BA session start | set | 4 `BA_WIN_SIZE` | bits 2:0 TID, 10:3 WCID, 19:11 window size, 31:20 start sequence number |
+| BA session stop | set | 4 `BA_WIN_SIZE` | TID and WCID as above, window 0 |
+| BAR received | set | 14 | bits 2:0 TID, 10:3 WCID, 22:11 sequence number |
+| test without BA | set | 10 `IS_TEST_NOBA` | 0 or 1 |
+| error retry times | set | 13 | count |
+| ethernet statistics | get | 2 `COUNTER` | interface 1 |
+
+The WCID field is 8 bits wide; the MT7916 has more than 256 WCIDs, so a host
+driver must keep stations with a higher number off the NPU path.
+
+**Command numbers 13 and up differ from the GPL enum.** Numbers 0 to 12 agree
+with `enum airoha_npu_wlan_set_cmd`. The stock EN7523 host uses 13 for the
+error retry count and 14 for BAR, where the enum has `PCIE_STATE` (13),
+`PCIE_PORT_TYPE` (14), `ERROR_RETRY_TIMES` (15) and `BAR_INFO` (16). The
+firmware file and this host driver come from the same image, so with that
+firmware the GPL numbers would send a BAR as an unknown or wrong command. A
+driver for this firmware needs its own numbers above 12.
+
 ## 3. Firmware mailbox service
 
 Handler at firmware `0x3f5c` (`VERIFIED-STOCK-RE`; some instructions
@@ -143,8 +197,8 @@ loads buffer/length/control of that core, and processes the control word:
   (`control |= 2`).
 
 Together with section 2.1 the value 6 is "done, status 1". Still `UNDECODED`:
-the callers of the handler registration function (`0x4054`) and what each
-command writes back into its payload buffer. (No JAL, C.JAL,
+the callers of the handler registration function (`0x4054`) and the firmware's
+side of the command table. (No JAL, C.JAL,
 AUIPC+JALR, LUI+ADDI or pointer in the 60,552-byte image refers to `0x4054` or
 `0x3f5c`. The image has instructions with vendor encodings, for example major
 opcode `0x67` with funct3 6, that a standard RV32 disassembler cannot follow.) A twin must accept SEQ as the
