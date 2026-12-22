@@ -16,7 +16,7 @@
 		#size-cells = <1>;
 		ranges;
 
-		npu_binary@84000000 {
+		npu_binary: npu_binary@84000000 {
 			no-map;
 			reg = <0x84000000 0xA00000>;
 		};
@@ -26,7 +26,7 @@
 			reg = <0x84B00000 0x100000>;
 		};
 
-		npu_pkt@85000000 {
+		npu_pkt: npu_pkt@85000000 {
 			no-map;
 			reg = <0x85000000 0x1A00000>;
 		};

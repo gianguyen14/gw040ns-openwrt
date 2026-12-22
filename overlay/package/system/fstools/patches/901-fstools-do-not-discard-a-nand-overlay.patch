@@ -25,7 +25,7 @@ fallback the same way as for a failed mount.
  
 +static int mtd_block_bad(struct mtd_volume *p, __u64 offset)
 +{
-+	loff_t o = offset;
++	long long o = offset;
 +
 +	return p->v.type == NANDFLASH && ioctl(p->fd, MEMGETBADBLOCK, &o) > 0;
 +}

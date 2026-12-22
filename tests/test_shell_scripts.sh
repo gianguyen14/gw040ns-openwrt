@@ -148,8 +148,8 @@ for psh in \
 done
 echo "[PASS] platform.sh HDR2+FIT+CRC32 verification (accepts valid, rejects bad CRC & missing FIT)"
 
-# research helpers (scripts/re) must at least compile
-for pyf in "$REPO_DIR"/scripts/re/*.py "$REPO_DIR"/scripts/gen-twin-stats.py; do
+# everything in Python must at least compile
+for pyf in $(find "$REPO_DIR/scripts" "$REPO_DIR/tests" -name "*.py"); do
 	python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$pyf"
 done
-echo "[PASS] scripts/re python helpers compile"
+echo "[PASS] all Python files compile"

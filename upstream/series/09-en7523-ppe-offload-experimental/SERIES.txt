@@ -6,3 +6,4 @@
 950-43-net-airoha-en7523-wed-v1-transmit.patch
 950-44-airoha-ppe-en7523-mtu-limits.patch
 950-46-airoha-ppe-en7523-audit-fixes.patch
+950-47-net-airoha-en7523-npu-kconfig.patch

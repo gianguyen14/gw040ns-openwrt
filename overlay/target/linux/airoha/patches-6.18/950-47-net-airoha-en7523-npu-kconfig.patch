@@ -1,0 +1,35 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: build the EN7523 NPU host driver
+
+--- a/drivers/net/ethernet/airoha/Kconfig
++++ b/drivers/net/ethernet/airoha/Kconfig
+@@ -44,6 +44,19 @@
+ 
+ 	  If unsure, say N.
+ 
++config NET_AIROHA_EN7523_NPU
++	bool "EN7523 NPU support for Wi-Fi receive (experimental)"
++	depends on NET_AIROHA && ARCH_AIROHA
++	select MFD_SYSCON
++	select PAGE_POOL
++	select FW_LOADER
++	help
++	  Lets mt76 receive through the NPU of the EN7523. Nothing happens
++	  unless the device tree enables the NPU, its firmware is installed
++	  and mt7915e.npu_enable is set. Not verified on hardware.
++
++	  If unsure, say N.
++
+ config AIROHA_XPON_V1
+ 	tristate "Airoha/EcoNet xPON MAC driver"
+ 	depends on ARCH_AIROHA || ECONET || COMPILE_TEST
+--- a/drivers/net/ethernet/airoha/Makefile
++++ b/drivers/net/ethernet/airoha/Makefile
+@@ -11,6 +11,7 @@
+ airoha-eth-$(CONFIG_NET_AIROHA_SOC_WED) += airoha_wed_debugfs.o
+ endif
+ obj-$(CONFIG_NET_AIROHA_NPU) += airoha_npu.o
++obj-$(CONFIG_NET_AIROHA_EN7523_NPU) += airoha_npu_en7523.o
+ 
+ # Airoha/EcoNet shared GPON + EPON MAC complex.
+ obj-$(CONFIG_AIROHA_XPON_V1) += airoha-xpon.o

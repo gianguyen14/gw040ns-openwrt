@@ -88,6 +88,21 @@
 		interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>;
 	};
 
+	/* Network processor, for Wi-Fi receive only. Never enabled on hardware so
+	 * far; its firmware is not part of any image.
+	 */
+	npu: npu@1e900000 {
+		compatible = "airoha,en7523-npu";
+		reg = <0x1e900000 0x313000>;
+		interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "wlan0", "wlan1";
+		airoha,scu = <&scu>;
+		memory-region = <&npu_binary>, <&npu_pkt>;
+		memory-region-names = "binary", "pkt";
+		status = "disabled";
+	};
+
 	/* Airoha EN7523 Frame Engine, QDMA0/QDMA1, GDMP (hardware-proven layout) */
 	eth: ethernet@1fb50000 {
 		compatible = "airoha,en7523-eth";
@@ -450,6 +465,7 @@
 		wifi@0,0 {
 			reg = <0x00010000 0 0 0 0>; /* Endpoint 0001:01:00.0 (14c3:7906) */
 			mediatek,mtd-eeprom = <&reservearea 0x4c000>;
+			airoha,npu = <&npu>;	/* mt7915e.npu_enable=1 */
 
 			led {
 				led-active-low;

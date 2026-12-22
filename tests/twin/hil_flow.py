@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""End-to-end HW NAT test: the real driver on the EN7523 QEMU twin, with real
-connections routed between lan1 and lan4 through an nftables flowtable.
+"""End-to-end HW NAT test: the real driver, with real connections routed through
+an nftables flowtable. Both ends of every connection are played by this script.
+
+On the EN7523 QEMU twin (lan1 to lan4, or both ends on lan1 with --one-port):
 
 Needs a twin with "ppe-learn" (qemu-ppe-learn.patch here): it reports a slot for
 a packet it does not know, as the PPE does, so the driver can bind the flow, and
-it then forwards the flow itself. Frames enter and leave the twin over a UDP
-socket; both ends of every connection are played by this script.
+it then forwards the flow itself. MODEL-TESTED only: which slot is offered, when a
+write-back lands and what a FIN does are choices of the model.
 
-MODEL-TESTED only. Which slot is offered, when a write-back lands and what a
-FIN does are choices of the model.
+  hil_flow.py --qemu QEMU --kernel Image --dtb DTB [--case NAME ...]
 
-usage: hil_flow.py --qemu QEMU --kernel Image --dtb DTB [--case NAME ...]"""
-import argparse, collections, os, pty, re, select, socket, struct, subprocess, sys, tempfile, time
+On a real GW040-NS, from a Linux PC with one cable to lan1 and the serial console:
+
+  sudo hil_flow.py --tty /dev/ttyUSB0 --iface eth0 --i-booted-from-ram
+
+Only with the RAM-boot image and its shell prompt open; the script refuses any
+other root file system. It takes the network of the router down, changes nothing
+in flash, and leaves the offload off. The network card must not be used for
+anything else. What the PPE forwarded is what the CPU port did not count."""
+import argparse, collections, os, pty, re, select, socket, struct, subprocess, sys, tempfile, termios, time, tty
 
 P = "/sys/module/airoha_eth/parameters"
 DBG = "/sys/kernel/debug/ppe/en7523_accel"
@@ -21,14 +29,15 @@ CIP, SIP = "192.168.50.2", "10.9.0.2"
 SETUP = """dmesg -n 1; mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 /etc/init.d/network stop; /etc/init.d/firewall stop; sleep 2
 for i in 1 4; do ip link set lan$i nomaster; ip addr flush dev lan$i; done; ip link set br-lan down
-ip link set eth0 up; ip link set lan1 up; ip link set lan4 up
-ip addr add 192.168.50.1/24 dev lan1; ip addr add 10.9.0.1/24 dev lan4
+ip link set eth0 up; ip link set lan1 up; ip link set SRV up
+ip addr add 192.168.50.1/24 dev lan1; ip addr add 10.9.0.1/24 dev SRV
+for i in all lan1; do echo 0 > /proc/sys/net/ipv4/conf/$i/send_redirects; done
 echo 1 > /proc/sys/net/ipv4/ip_forward; echo 3 > %s/en7523_offload
 """ % P
 RULES = """nft flush ruleset; printf 'table inet t {
- flowtable f { hook ingress priority 0; devices = { lan1, lan4 }; flags offload; }
+ flowtable f { hook ingress priority 0; devices = { DEVS }; flags offload; }
  chain c_forward { type filter hook forward priority 0; meta l4proto { tcp, udp } flow add @f; }
- chain c_nat { type nat hook postrouting priority 100; oifname "lan4" masquerade; }
+ chain c_nat { type nat hook postrouting priority 100; ip daddr 10.9.0.0/24 masquerade; }
  }' | nft -f - ; echo NFT=$?"""
 
 
@@ -79,16 +88,33 @@ class Guest:
         self.buf, self.rx, self.gw, self.k = "", [], {}, 0
         self.wait(r"Please press Enter", 150); os.write(self.m, b"\n")
         self.wait(r"root@[^#]*#", 30); self.pump(12)
+        self.setup(a.one_port)
+
+    def setup(self, one_port):
+        global SMAC
+        self.srv = "lan1" if one_port else "lan4"
+        SMAC = bytes.fromhex("020000000401" if one_port else "020000000004")
+        self.sent = 0
         for _ in range(10):         # the console may still be busy with boot messages
             self.k += 1; self.buf = ""
             os.write(self.m, ("\necho __E''ND%d_$?__\n" % self.k).encode())
             if self.pump(6, lambda: re.search(r"__END%d_\d+__" % self.k, self.buf)):
                 break
-        for l in SETUP.strip().splitlines():
+        else:
+            raise SystemExit("FAIL: no shell on the console")
+        for l in SETUP.replace("SRV", self.srv).strip().splitlines():
             self.sh(l)
+        self.sh("echo 0 > %s/en7523_hw_offload" % P)
 
     def close(self):
         self.p.kill(); self.p.wait(); os.close(self.m); self.n.close(); self.log.close()
+
+    def put(self, f):
+        self.n.sendto(f, self.peer)
+
+    def hits(self):
+        """packets the PPE forwarded by itself so far"""
+        return len(re.findall("PPE_TRACE pkt-hit", self.trace()))
 
     def trace(self):
         self.log.seek(0)
@@ -103,8 +129,8 @@ class Guest:
             if who == socket.inet_aton(SIP): me = SMAC
             if me:
                 self.gw[me] = f[6:12]
-                self.n.sendto((f[6:12] + me + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 2) +
-                               me + who + f[22:32]).ljust(60, b"\0"), self.peer)
+                self.put((f[6:12] + me + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 2) +
+                               me + who + f[22:32]).ljust(60, b"\0"))
         elif et == b"\x08\x06" and f[20:22] == b"\0\2":
             self.gw[f[32:38]] = f[22:28]
         elif et == b"\x08\x00":
@@ -139,15 +165,16 @@ class Guest:
     def arp(self):
         for mac, ip, gw in ((CMAC, CIP, "192.168.50.1"), (SMAC, SIP, "10.9.0.1")):
             for _ in range(10):
-                self.n.sendto((b"\xff" * 6 + mac + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 1) + mac +
-                               socket.inet_aton(ip) + b"\0" * 6 + socket.inet_aton(gw)).ljust(60, b"\0"), self.peer)
+                self.put((b"\xff" * 6 + mac + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 1) + mac +
+                               socket.inet_aton(ip) + b"\0" * 6 + socket.inet_aton(gw)).ljust(60, b"\0"))
                 if self.pump(1, lambda: mac in self.gw):
                     break
             else:
                 raise SystemExit("FAIL: no ARP reply from " + gw)
 
     def send(self, mac, pkt):
-        self.n.sendto((self.gw[mac] + mac + b"\x08\x00" + pkt).ljust(60, b"\0"), self.peer)
+        self.sent += 1
+        self.put((self.gw[mac] + mac + b"\x08\x00" + pkt).ljust(60, b"\0"))
 
     def recv(self, mac, t=2.0):
         def got():
@@ -162,6 +189,47 @@ class Guest:
         r = {k: int(v) for k, v in re.findall(r"^(\w+) (-?\d+)\s*$", self.sh("cat " + DBG), re.M)}
         # counters an older driver does not have
         return collections.defaultdict(lambda: -1, r)
+
+
+class Board(Guest):
+    """The same on hardware: serial console and a network card."""
+
+    def __init__(self, a, extra=()):
+        self.m = os.open(a.tty, os.O_RDWR | os.O_NOCTTY)
+        t = termios.tcgetattr(self.m)
+        tty.setraw(self.m); t = termios.tcgetattr(self.m)
+        t[4] = t[5] = termios.B115200
+        termios.tcsetattr(self.m, termios.TCSANOW, t)
+        self.n = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+        self.n.bind((a.iface, 0))
+        # PACKET_ADD_MEMBERSHIP, PACKET_MR_PROMISC
+        self.n.setsockopt(263, 1, struct.pack("iHH8s", socket.if_nametoindex(a.iface), 1, 0, b""))
+        self.buf, self.rx, self.gw, self.k = "", [], {}, 0
+        os.write(self.m, b"\n"); self.pump(1)
+        t = self.sh("awk '$2 == \"/\" {print \"ROOT=\" $3}' /proc/mounts; cat /tmp/sysinfo/board_name")
+        if "ROOT=squashfs" in t or "ROOT=overlay" in t or "vnpt,gw040-ns" not in t:
+            raise SystemExit("REFUSED: not the RAM-boot image of a GW040-NS")
+        self.setup(True)
+
+    def put(self, f):
+        self.n.send(f)
+
+    def frame(self, f):
+        if f[6:9] != b"\x02\0\0":          # not our own
+            super().frame(f)
+
+    def hits(self):
+        n = re.search(r"CNT=(\d+)", self.sh("echo CNT=$(cat /sys/class/net/eth0/statistics/rx_packets)"))
+        return self.sent - int(n[1])
+
+    def trace(self):
+        return ""
+
+    def close(self):
+        try:
+            self.sh("nft flush ruleset; echo 0 > %s/en7523_hw_offload" % P)
+        finally:
+            os.close(self.m); self.n.close()
 
 
 class Conn:
@@ -220,7 +288,7 @@ class Conn:
 
 
 def hits(g):
-    return len(re.findall("PPE_TRACE pkt-hit", g.trace()))
+    return g.hits()
 
 
 def bind(g, c, tries=30):
@@ -236,7 +304,7 @@ def bind(g, c, tries=30):
 
 
 def start(g):
-    assert "NFT=0" in g.sh(RULES), g.buf
+    assert "NFT=0" in g.sh(RULES.replace("DEVS", ", ".join(dict.fromkeys(("lan1", g.srv))))), g.buf
     g.arp()
     g.sh("echo 1 > %s/en7523_hw_offload" % P)
 
@@ -249,7 +317,7 @@ def expect(errs, cond, what):
 def case_nat(a, errs):
     """Flows bind, are translated correctly, end without a wipe, and a removed
     ruleset stops them at once."""
-    g = Guest(a)
+    g = (Board if a.tty else Guest)(a)
     try:
         start(g)
         t, u = Conn(g, "tcp", 40001), Conn(g, "udp", 40002)
@@ -258,26 +326,30 @@ def case_nat(a, errs):
         expect(errs, bind(g, u), "UDP flow never bound")
         h = hits(g)
         expect(errs, t.run(20) and u.run(20), "packets lost on bound flows")
-        expect(errs, hits(g) >= h + 80, "bound flows not forwarded by the PPE (%d hits)" % (hits(g) - h))
+        n = hits(g) - h                 # a few strays on hardware
+        expect(errs, 75 <= n <= 90, "bound flows not forwarded by the PPE (%d of 80)" % n)
         s = g.stats()
         expect(errs, s["bound"] == 4, "bound %d, expected 4" % s["bound"])
-        expect(errs, "sram=1" not in g.trace(), "SRAM table in use")
+        expect(errs, s["sram_on"] == 0, "SRAM table in use")
         # the hardware ends the entries itself on FIN: no wipe needed
         t.up(0x11, b""); t.down(0x11, b""); t.up(0x10, b""); g.pump(4)
         s2 = g.stats()
         expect(errs, s2["table_switches"] == s["table_switches"], "a closed connection caused a wipe")
         expect(errs, u.run(5), "UDP flow broken by the end of the TCP flow")
         g.pump(3); s2 = g.stats()
-        expect(errs, s2["orphan_bind"] == 0 and s2["fault"] == 0 and s2["audit_runs"] > 0, "audit: %s" % dict(s)2)
+        expect(errs, s2["orphan_bind"] == 0 and s2["fault"] == 0 and s2["audit_runs"] > 0, "audit: %s" % dict(s2))
         # a new rule that forbids the traffic must stop the bound flow
         g.sh("nft flush ruleset; nft 'table inet deny { chain c_forward { type filter hook forward priority 0; policy drop; }; }'")
         g.pump(4)
         h = hits(g)
         expect(errs, not any(u.up(t=0.5) for _ in range(5)), "traffic passes after it was forbidden")
-        expect(errs, hits(g) == h, "PPE still forwards a removed flow")
+        expect(errs, hits(g) - h < 3, "PPE still forwards a removed flow")
         s2 = g.stats()
-        expect(errs, s2["bound"] == 0 and s2["fault"] == 0 and s2["engine"] == 1, "after removal: %s" % dict(s)2)
+        expect(errs, s2["bound"] == 0 and s2["fault"] == 0 and s2["engine"] == 1, "after removal: %s" % dict(s2))
         errs += [c.bad for c in (t, u) if c.bad]
+        keep = ("engine sram_on bound table_switches flush_runs destroy_not_bound unbind_dropped sram_slot_skipped "
+                "late_writeback retired_writeback retired_dirty_entries orphan_bind engine_busy_timeout")
+        print("  counters: " + " ".join("%s=%d" % (k, s2[k]) for k in keep.split()))
     finally:
         g.close()
 
@@ -285,8 +357,7 @@ def case_nat(a, errs):
 def late(a, errs, sram):
     g = Guest(a, ["-global", "en7523-eth.ppe-wb-real-ms=%d" % 25000])
     try:
-        if sram:
-            g.sh("echo 1 > %s/en7523_sram" % P)
+        g.sh("echo %d > %s/en7523_sram" % (sram, P))
         start(g)
         u = Conn(g, "udp", 40002)
         expect(errs, u.open() and bind(g, u), "flow never bound")
@@ -326,17 +397,53 @@ def case_late_sram(a, errs):
     late(a, errs, True)
 
 
-CASES = {"nat": case_nat, "late-table": case_late_table, "late-sram": case_late_sram}
+def case_churn(a, errs):
+    """Hardware too: 25 flows bound under traffic and torn down again, one wipe
+    each. Any write-back that comes after a wipe shows up in the counters."""
+    g = (Board if a.tty else Guest)(a)
+    try:
+        start(g)
+        n = 25 if a.tty else 5
+        for i in range(n):
+            u = Conn(g, "udp", 41000 + i)
+            if not (u.open() and bind(g, u)):
+                errs.append("flow %d never bound" % i)
+                break
+            u.run(3)
+            g.sh("nft flush ruleset")   # packets go on while the engine stops
+            for _ in range(20):
+                u.up(t=0.01)
+            g.pump(1.5)
+            s = g.stats()
+            if s["fault"] or s["bound"]:
+                errs.append("after wipe %d: %s" % (i, dict(s)))
+                break
+            assert "NFT=0" in g.sh(RULES.replace("DEVS", ", ".join(dict.fromkeys(("lan1", g.srv)))))
+        s = g.stats()
+        print("  %d wipes: late_writeback=%d retired_writeback=%d retired_dirty=%d orphan_bind=%d busy_timeout=%d" % (
+            s["flush_runs"], s["late_writeback"], s["retired_writeback"], s["retired_dirty_entries"],
+            s["orphan_bind"], s["engine_busy_timeout"]))
+    finally:
+        g.close()
+
+
+CASES = {"nat": case_nat, "churn": case_churn, "late-table": case_late_table, "late-sram": case_late_sram}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--qemu", required=True); ap.add_argument("--kernel", required=True)
-    ap.add_argument("--dtb", required=True); ap.add_argument("--case", action="append", choices=sorted(CASES))
-    ap.add_argument("--keep-trace", help="unused twin output goes to this file on failure")
+    ap.add_argument("--qemu"); ap.add_argument("--kernel"); ap.add_argument("--dtb")
+    ap.add_argument("--one-port", action="store_true")
+    ap.add_argument("--tty"); ap.add_argument("--iface"); ap.add_argument("--i-booted-from-ram", action="store_true")
+    ap.add_argument("--case", action="append", choices=sorted(CASES))
     a = ap.parse_args()
+    if a.tty:
+        if not (a.iface and a.i_booted_from_ram):
+            ap.error("--tty needs --iface and --i-booted-from-ram")
+    elif not (a.qemu and a.kernel and a.dtb):
+        ap.error("--qemu, --kernel and --dtb, or --tty and --iface")
     bad = 0
-    for n in a.case or CASES:
+    for n in a.case or ([c for c in CASES if not c.startswith("late")] if a.tty else CASES):
         errs = []
         try:
             CASES[n](a, errs)
@@ -344,7 +451,7 @@ def main():
             errs.append(repr(e)[:1500])
         print("%s %s%s" % ("FAIL" if errs else "PASS", n, "".join("\n  - " + e for e in errs)), flush=True)
         bad += bool(errs)
-    print("RESULT %s (MODEL-TESTED)" % ("FAIL" if bad else "PASS"))
+    print("RESULT %s (%s)" % ("FAIL" if bad else "PASS", "hardware" if a.tty else "MODEL-TESTED"))
     return 1 if bad else 0
 
 

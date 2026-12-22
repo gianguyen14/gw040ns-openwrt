@@ -1,0 +1,271 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] wifi: mt76: mt7915: receive through the EN7523 NPU
+
+Optional (npu_enable=1, default 0) and only built with the EN7523 NPU driver.
+The NPU gets the two RX data rings of a MT7916 and returns the frames through
+rings of its own; it is told about stations and block ack sessions. The rings
+of this driver stay allocated. Any reset of the DMA stops the NPU and uses them
+again. BAR frames are not passed on yet: a hole in a session that a BAR would
+close is closed by the timeout of the firmware.
+
+Not verified on hardware.
+
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -306,6 +306,10 @@
+ 	if (dev->dbdc_support || dev->phy.mt76->band_idx)
+ 		irq_mask |= MT_INT_BAND1_RX_DONE;
+ 
++	if (dev->npu)	/* it watches these rings, not us */
++		irq_mask &= ~(MT_INT_RX(MT_RXQ_MAIN) |
++			      MT_INT_RX(MT_RXQ_BAND1));
++
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed) && wed_reset) {
+ 		u32 wed_irq_mask = irq_mask;
+ 		int ret;
+@@ -582,6 +586,7 @@
+ 			  mt7915_poll_tx);
+ 	napi_enable(&dev->mt76.tx_napi);
+ 
++	mt7915_npu_init(dev);
+ 	mt7915_dma_enable(dev, false);
+ 
+ 	return 0;
+@@ -593,6 +598,9 @@
+ 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+ 	int i;
+ 
++	/* the RX rings below are ours again */
++	mt7915_npu_stop(dev);
++
+ 	/* clean up hw queues */
+ 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
+ 		mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[i], true);
+@@ -650,6 +658,7 @@
+ void mt7915_dma_cleanup(struct mt7915_dev *dev)
+ {
+ 	mt7915_dma_disable(dev, true);
++	mt7915_npu_stop(dev);
+ 
+ 	mt76_dma_cleanup(&dev->mt76);
+ }
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -804,7 +804,9 @@
+ 		idx = __mt76_wcid_alloc(mdev->wcid_mask, MT76_WED_WDS_MIN,
+ 					MT76_WED_WDS_MAX);
+ 	else
+-		idx = mt76_wcid_alloc(mdev->wcid_mask, MT7915_WTBL_STA);
++		idx = mt76_wcid_alloc(mdev->wcid_mask,
++				      dev->npu ? MT7915_NPU_MAX_WCID :
++						 MT7915_WTBL_STA);
+ 
+ 	if (idx < 0)
+ 		return -ENOSPC;
+@@ -821,6 +823,7 @@
+ 		set_bit(MT_WCID_FLAG_TDLS_PEER, &msta->wcid.flags);
+ 
+ 	ewma_avg_signal_init(&msta->avg_ack_signal);
++	mt7915_npu_sta(dev, msta);
+ 
+ 	mt7915_mac_wtbl_update(dev, idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+@@ -943,6 +946,7 @@
+ 	/* the index is about to be reused: no hardware flow may still use it */
+ 	if (mtk_wed_device_active(&mdev->mmio.wed))
+ 		mtk_wed_device_flow_flush(&mdev->mmio.wed, msta->wcid.idx);
++	mt7915_npu_sta(dev, msta);
+ 
+ 	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+@@ -1021,10 +1025,12 @@
+ 	case IEEE80211_AMPDU_RX_START:
+ 		mt76_rx_aggr_start(&dev->mt76, &msta->wcid, tid, ssn,
+ 				   params->buf_size);
++		mt7915_npu_rx_ba(dev, msta, tid, ssn, params->buf_size);
+ 		ret = mt7915_mcu_add_rx_ba(dev, params, true);
+ 		break;
+ 	case IEEE80211_AMPDU_RX_STOP:
+ 		mt76_rx_aggr_stop(&dev->mt76, &msta->wcid, tid);
++		mt7915_npu_rx_ba(dev, msta, tid, 0, 0);
+ 		ret = mt7915_mcu_add_rx_ba(dev, params, false);
+ 		break;
+ 	case IEEE80211_AMPDU_TX_OPERATIONAL:
+--- a/mt7915/Makefile
++++ b/mt7915/Makefile
+@@ -4,7 +4,7 @@
+ obj-$(CONFIG_MT7915E) += mt7915e.o
+ 
+ mt7915e-y := pci.o init.o dma.o eeprom.o main.o mcu.o mac.o \
+-	     debugfs.o mmio.o
++	     debugfs.o mmio.o npu.o
+ 
+ mt7915e-$(CONFIG_NL80211_TESTMODE) += testmode.o
+ mt7915e-$(CONFIG_MT798X_WMAC) += soc.o
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -262,6 +262,7 @@
+ 	};
+ 
+ 	struct mt7915_hif *hif2;
++	struct en7523_npu *npu;	/* owns the RX data rings if set */
+ 	struct mt7915_reg_desc reg;
+ 	u8 q_id[MT7915_MAX_QUEUE];
+ 	u32 q_int_mask[MT7915_MAX_QUEUE];
+@@ -478,6 +479,23 @@
+ void mt7915_dma_prefetch(struct mt7915_dev *dev);
+ void mt7915_dma_cleanup(struct mt7915_dev *dev);
+ int mt7915_dma_reset(struct mt7915_dev *dev, bool force);
++#if IS_ENABLED(CONFIG_NET_AIROHA_EN7523_NPU)
++#define MT7915_NPU_MAX_WCID	256
++void mt7915_npu_init(struct mt7915_dev *dev);
++void mt7915_npu_stop(struct mt7915_dev *dev);
++void mt7915_npu_sta(struct mt7915_dev *dev, struct mt7915_sta *msta);
++void mt7915_npu_rx_ba(struct mt7915_dev *dev, struct mt7915_sta *msta, u16 tid,
++		      u16 ssn, u16 size);
++#else
++#define MT7915_NPU_MAX_WCID	MT7915_WTBL_STA
++static inline void mt7915_npu_init(struct mt7915_dev *dev) { }
++static inline void mt7915_npu_stop(struct mt7915_dev *dev) { }
++static inline void mt7915_npu_sta(struct mt7915_dev *dev,
++				  struct mt7915_sta *msta) { }
++static inline void mt7915_npu_rx_ba(struct mt7915_dev *dev,
++				    struct mt7915_sta *msta, u16 tid,
++				    u16 ssn, u16 size) { }
++#endif
+ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset);
+ int mt7915_txbf_init(struct mt7915_dev *dev);
+ void mt7915_init_txpower(struct mt7915_phy *phy);
+--- /dev/null
++++ b/mt7915/npu.c
+@@ -0,0 +1,130 @@
++// SPDX-License-Identifier: BSD-3-Clause-Clear
++/* RX data rings through the NPU of the EN7523. Experimental, not verified on
++ * hardware, off unless npu_enable=1. The driver's own rings stay as they are and
++ * are used again after any reset of the DMA.
++ */
++
++#include <linux/pci.h>
++#include "mt7915.h"
++#include "../dma.h"
++
++#if IS_ENABLED(CONFIG_NET_AIROHA_EN7523_NPU)
++#include <linux/soc/airoha/en7523_npu.h>
++
++static bool npu_enable;
++module_param(npu_enable, bool, 0444);
++MODULE_PARM_DESC(npu_enable, "Receive through the EN7523 NPU (experimental, needs its firmware)");
++
++static const enum mt76_rxq_id npu_rxq[EN7523_NPU_BANDS] = {
++	MT_RXQ_MAIN, MT_RXQ_BAND1,
++};
++
++static void mt7915_npu_rx(void *priv, int band, struct sk_buff *skb)
++{
++	struct mt76_dev *mdev = priv;
++	u32 info = 0;
++
++	mdev->drv->rx_skb(mdev, npu_rxq[band], skb, &info);
++}
++
++static void mt7915_npu_rx_done(void *priv, int band, struct napi_struct *napi)
++{
++	rcu_read_lock();
++	mt76_rx_poll_complete(priv, npu_rxq[band], napi);
++	rcu_read_unlock();
++}
++
++/* Nobody empties the RX rings any more: a full reset gives them back to us. */
++static void mt7915_npu_dead(void *priv)
++{
++	struct mt7915_dev *dev = container_of(priv, struct mt7915_dev, mt76);
++
++	dev->recovery.state |= MT_MCU_CMD_WDT_MASK;
++	mt7915_reset(dev);
++}
++
++static const struct en7523_npu_ops mt7915_npu_ops = {
++	.rx = mt7915_npu_rx,
++	.rx_done = mt7915_npu_rx_done,
++	.dead = mt7915_npu_dead,
++};
++
++/* After the queues are set up, before the RX DMA is started */
++void mt7915_npu_init(struct mt7915_dev *dev)
++{
++	struct mt76_dev *mdev = &dev->mt76;
++	u32 base[EN7523_NPU_BANDS];
++	struct en7523_npu *npu;
++	int i, err = 0;
++
++	if (!npu_enable)
++		return;
++	/* the vendor uses the NPU with both bands of a MT7916 only */
++	if (!is_mt7916(mdev) || !dev_is_pci(mdev->dev) || !dev->dbdc_support ||
++	    mtk_wed_device_active(&mdev->mmio.wed)) {
++		dev_info(mdev->dev, "NPU not used with this set-up\n");
++		return;
++	}
++
++	npu = en7523_npu_start(mdev->dev, &mt7915_npu_ops, mdev);
++	if (IS_ERR(npu)) {
++		dev_info(mdev->dev, "NPU not available (%ld)\n", PTR_ERR(npu));
++		return;
++	}
++
++	for (i = 0; i < EN7523_NPU_BANDS && !err; i++) {
++		struct mt76_queue *q = &mdev->q_rx[npu_rxq[i]];
++		phys_addr_t reg = pci_resource_start(to_pci_dev(mdev->dev), 0) +
++				  ((void __iomem *)q->regs - mdev->mmio.regs);
++
++		err = en7523_npu_rx_ring(npu, i, reg, q->ndesc, &base[i]);
++	}
++	if (!err)
++		err = en7523_npu_rx_enable(npu);
++	if (err) {
++		/* the chip still points at our own rings */
++		en7523_npu_stop(npu);
++		return;
++	}
++
++	for (i = 0; i < EN7523_NPU_BANDS; i++) {
++		struct mt76_queue *q = &mdev->q_rx[npu_rxq[i]];
++
++		writel(base[i], &q->regs->desc_base);
++		writel(q->ndesc, &q->regs->ring_size);
++	}
++	WRITE_ONCE(dev->npu, npu);
++	dev_info(mdev->dev, "receiving through the NPU\n");
++}
++
++/* The RX DMA is off or about to be reset; the caller sets our rings up again. */
++void mt7915_npu_stop(struct mt7915_dev *dev)
++{
++	struct en7523_npu *npu = dev->npu;
++
++	if (!npu)
++		return;
++	WRITE_ONCE(dev->npu, NULL);
++	en7523_npu_stop(npu);
++}
++
++/* A station number is given out or taken back */
++void mt7915_npu_sta(struct mt7915_dev *dev, struct mt7915_sta *msta)
++{
++	struct en7523_npu *npu = READ_ONCE(dev->npu);
++
++	if (npu)
++		en7523_npu_sta_flush(npu, msta->vif->phy->mt76->band_idx,
++				     msta->wcid.idx);
++}
++
++void mt7915_npu_rx_ba(struct mt7915_dev *dev, struct mt7915_sta *msta, u16 tid,
++		      u16 ssn, u16 size)
++{
++	struct en7523_npu *npu = READ_ONCE(dev->npu);
++
++	if (npu)
++		en7523_npu_rx_ba(npu, msta->vif->phy->mt76->band_idx,
++				 msta->wcid.idx, tid, ssn, size);
++}
++#endif

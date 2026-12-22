@@ -60,6 +60,9 @@ jobs:
       - name: EN7523 FOE table life cycle (real driver code, late write-backs, ASan)
         run: bash tests/test_ppe_gate_source.sh
 
+      - name: EN7523 NPU host driver (real driver code, stand-in NPU, ASan)
+        run: bash tests/test_npu_driver.sh
+
       - name: Overlay fallback guard (RAM overlay is reported, flash untouched)
         run: bash tests/test_overlay_guard.sh
 

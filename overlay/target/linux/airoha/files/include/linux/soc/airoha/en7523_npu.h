@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * EN7523 NPU: Wi-Fi receive path in front of an MT7915/MT7916.
+ * The NPU owns the RX data rings of the Wi-Fi chip, puts the frames of a block
+ * ack session in order and hands them to the host through two rings of its own.
+ */
+#ifndef __EN7523_NPU_H
+#define __EN7523_NPU_H
+
+#include <linux/err.h>
+#include <linux/types.h>
+
+struct device;
+struct en7523_npu;
+struct napi_struct;
+struct sk_buff;
+
+#define EN7523_NPU_BANDS	2
+/* the block ack command has 8 bits for the station */
+#define EN7523_NPU_MAX_WCID	256
+
+struct en7523_npu_ops {
+	/* NAPI context. skb starts with the RX descriptor of the Wi-Fi chip. */
+	void (*rx)(void *priv, int band, struct sk_buff *skb);
+	/* NAPI context, once per poll */
+	void (*rx_done)(void *priv, int band, struct napi_struct *napi);
+	/* Any context. The NPU no longer answers. The Wi-Fi driver must take its
+	 * rings back (reset the DMA, call en7523_npu_stop()).
+	 */
+	void (*dead)(void *priv);
+};
+
+#if IS_ENABLED(CONFIG_NET_AIROHA_EN7523_NPU)
+struct en7523_npu *en7523_npu_start(struct device *dev,
+				    const struct en7523_npu_ops *ops, void *priv);
+int en7523_npu_rx_ring(struct en7523_npu *npu, int band, phys_addr_t ring_reg,
+		       u32 ndesc, u32 *desc_base);
+int en7523_npu_rx_enable(struct en7523_npu *npu);
+int en7523_npu_sta_flush(struct en7523_npu *npu, int band, u16 wcid);
+int en7523_npu_rx_ba(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
+		     u16 ssn, u16 size);
+void en7523_npu_stop(struct en7523_npu *npu);
+#else
+static inline struct en7523_npu *
+en7523_npu_start(struct device *dev, const struct en7523_npu_ops *ops, void *priv)
+{
+	return ERR_PTR(-ENODEV);
+}
+
+static inline int en7523_npu_rx_ring(struct en7523_npu *npu, int band,
+				     phys_addr_t ring_reg, u32 ndesc,
+				     u32 *desc_base)
+{
+	return -ENODEV;
+}
+
+static inline int en7523_npu_rx_enable(struct en7523_npu *npu)
+{
+	return -ENODEV;
+}
+
+static inline int en7523_npu_sta_flush(struct en7523_npu *npu, int band, u16 wcid)
+{
+	return -ENODEV;
+}
+
+static inline int en7523_npu_rx_ba(struct en7523_npu *npu, int band, u16 wcid,
+				   u8 tid, u16 ssn, u16 size)
+{
+	return -ENODEV;
+}
+
+static inline void en7523_npu_stop(struct en7523_npu *npu)
+{
+}
+#endif
+
+#endif /* __EN7523_NPU_H */

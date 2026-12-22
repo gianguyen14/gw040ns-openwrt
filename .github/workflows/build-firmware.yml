@@ -12,6 +12,11 @@ on:
         type: boolean
         required: false
         default: true
+      upload_images:
+        description: "Upload the images as artifacts (anyone can download them). Off: hashes and manifest only"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -95,7 +100,22 @@ jobs:
           /tmp/mkvnpt-hdr2 verify releases/gw040-ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin
           cat releases/gw040-ns/SHA256SUMS
 
-      - name: Upload verified firmware artifacts (non-destructive; never overwrites release tags)
+      # Everything needed to compare this build with another one, no image
+      - name: Collect hashes and manifest
+        run: |
+          mkdir -p evidence
+          bash scripts/build-evidence.sh "$PWD/openwrt" releases/gw040-ns evidence
+          cat evidence/SHA256SUMS
+
+      - name: Upload hashes and manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gw040ns-evidence-${{ github.sha }}
+          path: evidence/
+          retention-days: 30
+
+      - name: Upload the images (only on request)
+        if: ${{ inputs.upload_images }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gw040ns-firmware-${{ github.sha }}
@@ -105,6 +125,7 @@ jobs:
   package-checksums:
     name: Package & Verify Release SHA256SUMS
     needs: build-firmware
+    if: ${{ inputs.upload_images }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -122,8 +143,8 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          name: gw040ns-firmware-${{ github.sha }}
           path: release-assets
-          merge-multiple: true
 
       - name: Generate and verify SHA256SUMS
         run: bash scripts/package-release.sh release-assets
