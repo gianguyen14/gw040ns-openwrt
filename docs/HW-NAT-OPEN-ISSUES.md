@@ -20,7 +20,7 @@ modem), `DEFERRED`.
 
 | ID | Sev | Issue | Evidence | Status |
 |---|---|---|---|---|
-| H-01 | P0 | FOE SRAM/DRAM synchronisation: cannot prove that a stopped engine never writes back | UNVERIFIED (profiles) | DRAM part MITIGATED (950-41, `MODEL-TESTED`); SRAM part BLOCKED |
+| H-01 | P0 | FOE SRAM/DRAM synchronisation: cannot prove that a stopped engine never writes back | UNVERIFIED (profiles) | MITIGATED (950-41, 950-46, `MODEL-TESTED`); what the silicon does is BLOCKED |
 | H-02 | P0 | In-place delete of a bound entry under traffic (firewall rule removed, flow teardown) is not reliable under a full-entry write-back | MODEL-TESTED (`PPE-BIND-01`, `PPE-DESTROY-01/02`) | MITIGATED (exp4b); restart still depends on H-01 |
 | H-03 | P0 | PPPoE session / VLAN / MAC change did not stop the engine | VERIFIED-SRC | FIXED (exp4), MODEL-TESTED |
 | H-04 | P0 | `airoha_ppe_deinit()` left the engine running on freed DMA memory; a BUSY timeout was not treated as unproven | VERIFIED-SRC | FIXED (exp4, exp4b: table leaked on timeout), MODEL-TESTED |
@@ -42,6 +42,10 @@ modem), `DEFERRED`.
 | H-20 | P1 | After one wipe or aging a flow was never offered to the hardware again: every PPPoE, VLAN, OMCI or firewall event ended offload for all existing flows | `VERIFIED-SRC` | FIXED (950-42), `PPE-REBIND-01/02` |
 | H-21 | P1 | Wi-Fi offload: transmit through the WED implemented, off by default, not run | `VERIFIED-STOCK-RE` (register values), `VERIFIED-SRC` | BLOCKED (`docs/WIFI-OFFLOAD-DESIGN.md`) |
 | H-22 | P2 | Published overlay did not contain the mt76 LED/EEPROM changes and the feed revisions the local images were built with, and a build from a clean checkout silently produced the EVB image without Wi-Fi | found by a clean build | FIXED, `check-config.sh` stops such a build |
+| H-23 | P0 | Flows stayed in hardware after a firewall reload: nftables unbinds the flow block before it removes the flows, no destroy request arrives | `MODEL-TESTED` (real driver, real connections; rc1 fails) | FIXED (950-46) |
+| H-24 | P0 | No flow towards GPON could bind: xPON netdev looked up with the wrong index. The guard of `en7523_diag` against a running GPON never worked for the same reason | `MODEL-TESTED` (rc1 fails) | FIXED (950-46) |
+| H-25 | P1 | A closed connection, and every idle one after 30 s, wiped the whole table; above about 3 per second the engine was off all the time | `MODEL-TESTED` | FIXED (950-46) for entries the hardware ended itself. Many bound flows removed at once still do this; traffic then uses the CPU |
+| H-26 | P1 | A flush could restart the engine after `remove()`; parameter handlers could use a freed PPE; 32-bit jiffies in the rest time | `VERIFIED-SRC`, `MODEL-TESTED` | FIXED (950-46) |
 
 ## 2. P0
 
@@ -112,12 +116,22 @@ does not, and offload is refused afterwards (`MODEL-TESTED`).
 `tests/fuzz_ppe_gate.py` finds no stale forwarding in random sequences, and does
 find it with one table. It also broke the first version, which had only two.
 
-What is left, and why this stays open:
+**Update (950-46).** Three kinds of late write get past the ring: one into an SRAM
+entry (they are inside the engine and cannot be moved), one whose address the
+engine computes only after the switch, and one that takes longer than the rest
+time. No timeout can rule these out, so they are no longer assumed away:
 
-- **SRAM entries (512 of 16896).** They are inside the engine and cannot be
-  moved. The read-back, settle and self-test above still apply (`PPE-AB-03`).
-- A write whose address the engine computes only after the switch.
-- A write that takes longer than a second.
+- The SRAM table is switched off and no flow is bound to an SRAM slot, unless
+  `en7523_sram=1`. That the engine then offers DRAM slots only is `UNVERIFIED`
+  (`sram_slot_skipped` counts the others).
+- Every second an audit compares all bound entries with the flows that own them
+  (tuple, egress, GEM, NAT). An entry without an owner latches HW NAT off
+  (`orphan_bind`). Such an entry can forward for about 1.1 s at most.
+- The settle check covers all retired tables, not only the last one.
+
+The source harness (`tests/test_ppe_gate_source.sh`) runs the driver's own code
+with writes up to 6 s late. This limits the damage, it does not close H-01: that
+needs to know what the silicon does.
 
 No cache is involved: EN7523 has none (`docs/en7523-hw-nat-re.md` §15). On
 reprobe the frame engine also goes through its reset lines before the table is

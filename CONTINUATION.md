@@ -1,17 +1,22 @@
 # Where v1.3.0 stands
 
-Branch `feat/v1.3.0-hw-accel`. RC images: `releases/gw040-ns-v1.3.0-rc1-UNPUBLISHED`
-next to the repository (not in it), built from commit `c9d4f96`. Hashes and results:
-`docs/RELEASE-v1.3.0-rc1.md`. State of every item: `docs/V1.3.0-CHECKLIST.md`.
+Branch `feat/v1.3.0-hw-accel`. Read `GOAL.md` (target), `BACKLOG.md` (what is next),
+`BLOCKERS.md`, `EVIDENCE.md`, `HANDOFF.md`, `docs/V1.3.0-CHECKLIST.md` (every item).
+
+Images are not in the repository: `releases/gw040-ns-v1.3.0-rc*-UNPUBLISHED` next to
+it. rc1 is commit `c9d4f96`; its HW NAT must not be used (see `EVIDENCE.md`). rc2:
+`docs/RELEASE-v1.3.0-rc2.md`.
 
 ## Reproduce
 
 ```sh
 for t in tests/test_*.sh; do bash $t || echo "FAILED $t"; done
 python3 tests/fuzz_ppe_gate.py; python3 tests/model_ppe_gate.py
-FORCE_UNSAFE_CONFIGURE=1 scripts/build.sh OPENWRT OUT      # as root; after apply-overlay.sh
+scripts/build-private.sh -d DL -w DIR_A                     # clean build; -c OUT_A compares a second one
 LINUX_SRC=.../linux-6.18.54 bash tests/test_patch_series.sh  # patches on the built tree
 python3 tests/twin/hil_late_wb.py --qemu QEMU --kernel Image --dtb DTB --expect new
+python3 tests/twin/hil_flow.py --qemu QEMU --kernel Image --dtb DTB          # needs qemu-ppe-learn.patch
+python3 tests/twin/hil_gpon_flow.py ... --olt olt_sim.py --nand NAND          # full image in slot B
 python3 -I scripts/re/emu-whnat.py mt_whnat.ko             # own stock firmware
 ```
 
@@ -23,14 +28,7 @@ Everything marked HW in the checklist. One session: `docs/SILICON-SESSION-RUNBOO
 
 ## Next without hardware
 
-1. Twin: a flow that really binds (learned UNBIND slot, hash in the RX descriptor),
-   to run 950-42 with the real driver. Asked for in `docs/twin-handoff.md` §12.
-2. Twin: boot the rc1 sysupgrade image from NAND with the overlay and an ECC error.
-3. GPON to LAN in hardware (H-08): needs the ingress GEM check that the
-   `airoha_all` tree added (5efc3e03b); do not start before upload works on silicon.
-4. NPU command payloads: the firmware uses vendor opcodes, a disassembler that knows
-   them is needed first.
-5. Hardware LRO on EN7523 (`airoha_all` d13713037, 9f9af74f8): after the baseline run.
+`BACKLOG.md`, from the top.
 
 ## Rules that do not change
 

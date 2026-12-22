@@ -2,6 +2,26 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-rc2] - not released, not run on hardware
+
+HW NAT of rc1 must not be used: see the first two entries.
+
+### Fixed
+- **Flows stayed in hardware after a firewall reload (`950-46`)** and passed traffic the new rules forbid, as long as they carried traffic. Off by default, so v1.2.0 and a default rc1 are not affected.
+- **No flow towards GPON was ever bound (`950-46`).**
+- **FOE table life cycle (`950-46`):** late writes are found whatever their delay, the settle check covers all retired tables, SRAM entries are not used, closed and idle connections no longer wipe the table, no restart after the driver is removed, no long sleep while networking waits.
+- **Settings lost at the next reboot, `jffs2: cannot read OOB ... error -74` (`960`, `961`):** JFFS2 put its clean marker into spare bytes of the W25N01KV that share an ECC codeword with the first page of the block and must not be written separately (datasheet 7.2.4). It now uses the eight bytes without ECC, and one unreadable marker no longer makes the whole overlay unusable. v1.2.0 has this defect.
+- **Settings of the first boot lost (`81_gw040ns_overlay_guard`):** the guard took the normal RAM overlay of a first boot for a failure and put a second one on top. v1.2.0 has this defect.
+- **Settings lost after a power cut (fstools `901`):** an overlay whose first NAND block was just erased, or whose state link was lost, was taken for empty and overwritten with defaults.
+- **Upgrade with the overlay in RAM** is refused: it would have replaced the settings on flash with the ones in RAM.
+
+### Experimental (off by default)
+- **Wi-Fi receive through the NPU:** host driver and mt76 patch (`mt7915e npu_enable`). Needs the vendor firmware from your own unit and a device tree with the NPU enabled; neither is in the image.
+
+### Added
+- `scripts/build-private.sh`: clean local build of a commit, compared with another one. The GitHub firmware workflow uploads hashes only.
+- `tests/twin/hil_flow.py`, `hil_gpon_flow.py`: the real driver with real connections, in the twin or on a board with one cable and a serial console.
+
 ## [v1.3.0-rc1] - not released, not run on hardware
 
 ### Fixed

@@ -14,6 +14,11 @@ gw040ns_overlay_guard() {
 		return 0
 	fi
 	grep -q ' /overlay ' /proc/mounts && return 0
+	# No persistent overlay yet, but / is one already: the normal first boot. fstools
+	# has put it in RAM until JFFS2 is ready and copies it over at the end of the
+	# boot. A second one on top would hide it, and what the first boot has
+	# configured would be lost.
+	grep -q ' / overlay ' /proc/mounts && return 0
 
 	echo "gw040ns-overlay-guard: /overlay failed to mount; preserving rootfs_data untouched and falling back to RAM overlay" > /dev/kmsg
 	if type ramoverlay >/dev/null 2>&1; then

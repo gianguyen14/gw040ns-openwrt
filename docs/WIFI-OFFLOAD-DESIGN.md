@@ -61,9 +61,32 @@ does the same; nothing is stored.
 | MT7916 passes station index `0x3ff` ("look it up by address"); the vendor path is 8 bits wide in the code read | INFERRED to fit; step 2 only |
 | `mt7915e` with WED on a 32-bit ARM kernel | builds; not run |
 | GPON to Wi-Fi flows (the case that matters most) | not offered: the PPE accepts LAN ingress only (H-08) |
-| Receive path (NPU) | host mailbox and receive rings decoded (`NPU-PROTOCOL-SPEC.md`); command payloads are not, and the firmware is proprietary |
+| Receive path (NPU) | see section 6; never run on hardware, the firmware is proprietary |
 
 ## 5. Not doing
 
 No NPU firmware redistribution, no code from the vendor driver, no default-on
 offload, no claim that Wi-Fi offload works until it has run on a modem.
+
+## 6. Receive through the NPU
+
+State: written and tested against a stand-in NPU (`tests/test_npu_driver.sh`), off,
+`UNVERIFIED` on hardware. Three switches must be set on purpose: the `npu` node in the
+device tree (`disabled`), the firmware files from the owner's own unit as
+`/lib/firmware/airoha/en7523_npu_{rv32,data}.bin`, and `mt7915e npu_enable=1`.
+
+- `airoha_npu_en7523.c` boots the four cores, sends the decoded Wi-Fi commands
+  (`NPU-PROTOCOL-SPEC.md` §2.3) and drains the two host rings with NAPI.
+- mt76 patch 104: the NPU gets the RX data rings of both bands of a MT7916. Stations
+  and block ack sessions are passed on; station numbers stay below 256 because the
+  block ack command has 8 bits for them. The rings of mt76 stay allocated: any reset
+  of the DMA stops the NPU and goes back to them.
+- Every frame goes to the host (`IS_FORCE_TO_CPU`). The PPE takes LAN ingress only
+  (H-08), and frames must not reach it past the firewall through the NPU. The gain
+  is limited to what the NPU does before that: ring handling and reordering.
+- A mailbox timeout means the NPU is out of control: it is not used again before a
+  reboot, nothing it has seen is freed, and mt76 does a full reset.
+
+Open: BAR frames are not passed on; that clearing the core enable bits ends every
+access to memory is `UNVERIFIED` (hence nothing is freed); the frame format in the
+host ring (MT7916 RX descriptor first) is `INFERRED`.

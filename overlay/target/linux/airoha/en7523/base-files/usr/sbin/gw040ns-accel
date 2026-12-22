@@ -323,6 +323,13 @@ do_validate() {
 	case "$rdw$rwb" in *[!0-9]*) bad "retired table counters not numeric ('$rdw' '$rwb')" ;; esac
 	if [ -z "$rdw" ] || [ -z "$rwb" ]; then bad "retired table counters missing"
 	elif [ "$rdw" != 0 ] || [ "$rwb" != 0 ]; then bad "late PPE write-back seen (retired_dirty_entries=$rdw retired_writeback=$rwb); keep HW NAT off"; fi
+	# bound in hardware, but no flow of the driver owns it
+	orp=$(dbg_get orphan_bind)
+	case "$orp" in
+	0) ;;
+	''|*[!0-9]*) bad "orphan_bind counter missing or not numeric ('$orp')" ;;
+	*) bad "$orp stale PPE entries found while running; keep HW NAT off" ;;
+	esac
 	if [ "$hw" != Y ] && [ "$hw" != 1 ] && [ "$(dbg_get ready)" = 1 ]; then
 		[ "$(dbg_get engine)" = 0 ] && [ "$(dbg_get bound)" = 0 ] &&
 			ok "Offload off: PPE engine stopped, 0 entries bound (read back from SRAM/DRAM)" ||

@@ -18,10 +18,11 @@ serial numbers masked.
 | Stage | Where | Command | Time |
 |---|---|---|---|
 | S0 | stock firmware | table below, read-only | 10 min |
-| S1 | rc1 RAM-boot image, serial console | `gw040ns-silicon run` | 5 min |
+| S1 | rc2 RAM-boot image, serial console | `gw040ns-silicon run` | 5 min |
+| S1f | same image, a Linux PC with one cable to lan1 and the serial console | `sudo tests/twin/hil_flow.py --tty /dev/ttyUSB0 --iface eth0 --i-booted-from-ram` | 10 min |
 | S1w | same, last | `gw040ns-silicon run wed` | 1 min |
-| S2 | installed rc1, lab OLT/VLAN, UDP sender | `GW040NS_H01_TEST_VLAN=1 sh h01-arms.sh 'udp dport 5001' 1000` | 20 min |
-| S3 | installed rc1 | `gw040ns-validate`, then the checklist in `RELEASE-v1.3.0-rc1.md` | 60 min |
+| S2 | installed rc2, lab OLT/VLAN, UDP sender | `GW040NS_H01_TEST_VLAN=1 sh h01-arms.sh 'udp dport 5001' 1000` | 20 min |
+| S3 | installed rc2 | `gw040ns-validate`, then the checklist in `RELEASE-v1.3.0-rc2.md` | 60 min |
 
 Copy `/tmp/gw040ns-silicon.tar.gz` off the device before a reboot. S1 cuts the
 network for a while (it unbinds the Ethernet driver): use the serial console, or
@@ -44,9 +45,9 @@ evidence of S1 is already saved.
 All of S0 is read-only. Do not write these values to any public place if they
 include MAC, serial or credentials (they should not).
 
-## Stage S1 — RAM-boot diagnostic image (rc1), no GPON, no flow
+## Stage S1 — RAM-boot diagnostic image (rc2), no GPON, no flow
 
-Image: the rc1 RAM-boot image (SHA-256 in `RELEASE-v1.3.0-rc1.md`).
+Image: the rc2 RAM-boot image (SHA-256 in `RELEASE-v1.3.0-rc2.md`).
 Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
 
 | # | Command | Settles |
@@ -57,6 +58,21 @@ Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
 | S1.4 | `devmem` readback of every register the driver writes in `hw_init` (list in `HW-NAT-OPEN-ISSUES.md`) | MMIO write-then-read for each, which register bits are read-only/ignored |
 | S1.5 | unbind / bind `airoha-eth` 3 times; `dmesg` | "FOE table kept for reuse" each time, no oops; `TB_BASE` takes one of four addresses |
 | S1.6 | `echo 1 > .../en7523_age_off`, repeat S1.5 | A3 does not change the stop sequence's outcome with an empty table |
+
+### S1f: real flows without GPON
+
+The script plays both ends of real connections over one cable, so this needs no OLT
+and no second PC. It binds flows in the PPE, checks NAT and checksums of what comes
+back, closes a connection, removes the ruleset, and repeats bind and wipe 25 times
+under traffic. It prints the counters; copy them into the evidence.
+
+| Seen | Meaning |
+|---|---|
+| `PASS nat`, `PASS churn`, all late counters 0 | flows bind with the SRAM table off; no late write in 26 wipes under traffic |
+| `flow never bound`, `sram_slot_skipped` high | the engine still offers SRAM slots: note it, then `echo 1 > .../en7523_sram`, run again |
+| `late_writeback` > 0, fault 0 | writes land within the 20 ms settle time: expected range |
+| `retired_writeback`, `orphan_bind` > 0, fault 1 | the stop does not stop the engine. HW NAT stays locked; keep the numbers, that settles H-01 the bad way |
+| wrong bytes in a translated packet | FOE field layout differs from the stock decode |
 
 ## Stage S2 — lab measurement (GPON in O5 on a test VLAN, UDP sender)
 
@@ -112,7 +128,7 @@ is clean; stop on any oops, `not proven stopped` or lost client.
 
 Record CPU load of W2 against the same run with `en7523_wed=0`.
 
-## Performance runs (installed rc1, last)
+## Performance runs (installed rc2, last)
 
 Same server, cable and client for every row; 3 runs of 30 s, report the median.
 Record `mpstat -P ALL`, `/proc/softirqs`, temperature and `ethtool -S` before and
@@ -120,7 +136,7 @@ after. A number without its baseline is not a result.
 
 | # | Path | Compare |
 |---|---|---|
-| P1 | LAN to LAN, LAN to router (iperf3, both directions, 1 and 8 streams) | v1.2.0 and rc1 |
+| P1 | LAN to LAN, LAN to router (iperf3, both directions, 1 and 8 streams) | v1.2.0 and rc2 |
 | P2 | PPPoE upload and download, IPv4 and IPv6 | software flow offload; then HW NAT for upload |
 | P3 | Wi-Fi 5 GHz and 2.4 GHz, both directions | `en7523_wed` 0 and 1 |
 | P4 | ping under full upload and full download | idle ping; bufferbloat |

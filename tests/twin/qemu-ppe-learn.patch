@@ -1,18 +1,20 @@
-Subject: hw/misc/en7523_eth: learn flows (ppe-learn), late write-back of real entries, FOE word 13
+Subject: hw/misc: learn flows (ppe-learn), late write-back of real entries, FOE word 13, W25N01KV User Data I
 
 ppe-learn=on: a TCP/UDP packet without a bound entry leaves an UNBIND entry in
 the slot its hash selects, and the RX descriptor carries the slot and CPU
 reason 0x0f, so the Linux driver can bind the flow. A FIN or RST on a bound
 entry sets state FIN and goes to the CPU. A source MAC 02:00:00:xx:xx:0N is
 received on switch port N. ppe-wb-real-ms=N: a copy of an entry that forwarded a
-packet is written back N ms later to the address it had then.
+packet is written back N ms later to the address it had then. The hash, the
+choice between SRAM and DRAM and the FIN handling are choices of the model.
 
 FOE word 13 holds vlan2 in bits 15:0 and the low DMAC half in 31:16 (stock
-module: vlan2 at byte 52). The model had them the other way round, so frames it
-forwarded had a wrong DMAC and a stray VLAN tag.
+module: vlan2 at byte 52). The model had them the other way round.
 
-The hash, the choice between SRAM and DRAM and the FIN handling are choices of the
-model. Applies to the QEMU tree of the twin at 0837e98.
+W25N01KV: User Data I, the spare bytes in the ECC codeword, is 804h-80Fh; 802h and
+803h have no ECC (datasheet W25N01KVxxxE rev. A, 7.2.4).
+
+Applies to the QEMU tree of the twin at 7f1664b.
 
 --- a/hw/misc/en7523_eth.c
 +++ b/hw/misc/en7523_eth.c
@@ -223,3 +225,32 @@ model. Applies to the QEMU tree of the twin at 0837e98.
      bool ppe_datapath;      /* enable packet-level 64B FOE lookup/rewrite */
      bool ppe_trace;
      int32_t ppe_wb_delay_ms;/* -1 = sync on EN 0->1; >=0 = QEMUTimer delay */
+--- a/hw/misc/en7523_snfi.c
++++ b/hw/misc/en7523_snfi.c
+@@ -222,7 +222,7 @@
+     /*
+      * W25N01KV datasheet (ECC-E=1): Sector 0 (0x000..0x1ff) and paired
+      * OOB user data UD1 (0x804..0x80f) share one ECC codeword. Programming
+-     * UD1 in pass 1 (e.g. JFFS2 cleanmarker at OOB[2..9]) and Sector 0 in
++     * UD1 in pass 1 (e.g. JFFS2 cleanmarker at OOB[2..9], of which [4..9] is UD1) and Sector 0 in
+      * pass 2 corrupts the parity codeword on-die -> uncorrectable ECC.
+      */
+     uint8_t prev = s->page_prog_flags[page];
+@@ -388,7 +388,7 @@
+                         if (pos < 512) {
+                             s->cache_dirty_sec0 = true;
+                         }
+-                        if (pos >= 2050 && pos < 2064) {
++                        if (pos >= 2052 && pos < 2064) {
+                             s->cache_dirty_ud1 = true;
+                         }
+                     }
+@@ -566,7 +566,7 @@
+             if (tmp[i] != 0xff) {
+                 if (pos < 512) {
+                     s->cache_dirty_sec0 = true;
+-                } else if (pos >= 2050 && pos < 2064) {
++                } else if (pos >= 2052 && pos < 2064) {
+                     s->cache_dirty_ud1 = true;
+                 }
+             }

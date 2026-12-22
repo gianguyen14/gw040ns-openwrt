@@ -326,5 +326,14 @@ Thanks for exp7 9/9 and the timed write-back properties. Read from your tree:
    your OLT model: send Popup three times with the loss between the first and
    the second copy; the ONU must be back in O5 without a new activation.
 
+### rc2
+
+Read `HANDOFF.md` first. New in the driver (950-46): SRAM table off unless
+`en7523_sram=1` (`TB_CFG` bit 31 is 0 while the engine runs), an audit every second,
+aging after 20 s instead of 60, `TB_BASE` not written once a retired table is found
+dirty. New debugfs keys: `sram_on`, `destroy_not_bound`, `unbind_dropped`,
+`sram_slot_skipped`, `audit_runs`, `orphan_bind`. New vectors: `PPE-AB-04` to `08`.
+`tests/twin/qemu-ppe-learn.patch` adds the learning asked for in point 3.
+
 Known unknowns: SRAM write-back, whether BUSY covers a write in flight, H-A or
 H-B for the MTU fields, NPU command payloads, everything about WED at run time.

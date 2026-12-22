@@ -6,7 +6,7 @@ driver binds in the PPE with the GEM port and T-CONT the OMCI service gave it.
 
 Checked: frames the PPE sends are the same as those of the CPU path (VLAN,
 PPPoE session, NAT, checksums) and carry the right GEM; the downstream direction
-never leaves the CPU path; loss of signal and the end of the PPPoE session stop
+never leaves the CPU path; leaving O5 and the end of the PPPoE session stop
 the PPE before the next packet, and the flow comes back afterwards.
 
 Needs a twin with ppe-learn (qemu-ppe-learn.patch) and the OLT simulator of the
@@ -185,14 +185,14 @@ def main():
         ok(st["bound"] == 1 and st["bound_gpon_upstream"] == 1 and st["ingress_reject"] >= 1, "counters: %s" % dict(st))
         print("  bound: gpon_upstream=%d ingress_reject=%d" % (st["bound_gpon_upstream"], st["ingress_reject"]))
 
-        h = g.hits()                    # short loss of signal, Popup, back in O5
+        # 50 ms without light: shorter than the driver's poll, the ONU stays in O5
         ctrl(p["ctrl"], "popup_loss"); g.pump(4)
         ok(o5(), "no O5 after a short loss of signal")
-        st2 = g.stats()
-        ok(st2["quiesce_events"] > st["quiesce_events"] and st2["fault"] == 0, "loss of signal did not stop the PPE")
-        ok(bound(), "the flow did not come back after the loss of signal")
+        ok(g.stats()["fault"] == 0 and bound(), "the flow did not survive a short loss of signal")
 
+        q = g.stats()["quiesce_events"]
         ctrl(p["ctrl"], "los"); g.pump(2)
+        ok(g.stats()["quiesce_events"] > q, "leaving O5 did not stop the PPE")
         h = g.hits()
         for i in range(5):
             shot(i)

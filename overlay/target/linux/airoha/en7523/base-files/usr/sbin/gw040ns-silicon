@@ -172,6 +172,8 @@ s_ppe() {
 	r=$(dbg retired_dirty_entries)
 	[ "${r:-0}" = 0 ] && row PASS retired-table "no late write-back seen" ||
 		{ row FAIL retired-table "$r entries written after the table was retired"; return 1; }
+	r=$(dbg orphan_bind)
+	[ "${r:-0}" = 0 ] || { row FAIL orphan-bind "$r stale entries were live"; return 1; }
 }
 
 s_reprobe() {
