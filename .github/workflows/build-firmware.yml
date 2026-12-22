@@ -101,3 +101,35 @@ jobs:
           name: gw040ns-firmware-${{ github.sha }}
           path: releases/gw040-ns/
           retention-days: 14
+
+  package-checksums:
+    name: Package & Verify Release SHA256SUMS
+    needs: build-firmware
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (SHA-256 object format)
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          REV: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "$REPO_URL"
+          git fetch --depth=1 origin "$REV"
+          git checkout --detach FETCH_HEAD
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS
+        run: bash scripts/package-release.sh release-assets
+
+      - name: Upload verified SHA256SUMS artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gw040ns-sha256sums
+          path: release-assets/SHA256SUMS
