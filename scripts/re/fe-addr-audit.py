@@ -51,6 +51,16 @@ def main():
         for r in pvr.iter_relocations():
             pv.add(struct.unpack_from("<I", pd, r["r_offset"])[0])
     PV_PATCHED = 0xc0000000     # PHYS_OFFSET 0x80000000 - PAGE_OFFSET 0xc0000000
+    relmap = {r["r_offset"]: syms.get_symbol(r["r_info_sym"]) for r in rel.iter_relocations()}
+    secs = list(f.iter_sections())
+    def lcstr(sym):
+        sec = secs[sym["st_shndx"]] if isinstance(sym["st_shndx"], int) else None
+        if sec is None or not sec.name.startswith(".rodata.str"):
+            return None
+        d = sec.data()
+        return d[sym["st_value"]:d.index(b"\0", sym["st_value"])].decode("latin1")
+    pending = None      # (phys, name) of the last dump read, waiting for its printk string
+    dump = []
     calls = {}
     for r in rel.iter_relocations():
         if r["r_info_type"] in (28, 29):
@@ -90,8 +100,16 @@ def main():
             else:
                 cls, ph = verdict(r0)
             rows.append((i.address, fname(i.address), calls[i.address], r0, cls, ph))
-            reg = {}          # call clobbers r0-r3; keep it simple
+            if "--regdump" in sys.argv and fname(i.address) == "PpeRegDump" and ph is not None:
+                pending = ph
+            for c in ("r0", "r1", "r2", "r3", "r12", "ip"):
+                reg.pop(c, None)      # AAPCS: r4-r11 survive the call
             continue
+        if pending is not None and i.address in relmap and base == "movw":
+            nm = lcstr(relmap[i.address])
+            if nm:
+                dump.append((pending, nm.split("%")[0].strip()))
+                pending = None
         if base in ("movw", "mov") and len(p) == 2 and p[0].startswith(("r", "s", "i")):
             v = val(p[1])
             if cond and p[0] in reg and base == "mov":
@@ -111,11 +129,16 @@ def main():
                 reg[p[0]] = {"add": (a + b), "sub": (a - b), "orr": (a | b), "bic": (a & ~b)}[base] & M
         elif i.mnemonic.startswith(("b", "cbz")) and not i.mnemonic.startswith(("bic", "bfi", "bfc")):
             if i.mnemonic in ("bl", "blx"):
-                reg = {}
+                for c in ("r0", "r1", "r2", "r3", "r12", "ip"):
+                    reg.pop(c, None)
             elif i.address and False:
                 pass
         elif p and p[0] in reg and base.startswith(("ldr", "mvn", "uxt", "lsl", "lsr", "and", "mul")):
             reg[p[0]] = None
+    if "--regdump" in sys.argv:
+        for ph, nm in dump:
+            print("0x%08x FE+0x%04x  %s" % (ph, ph - 0x1fb50000, nm))
+        return
     cnt = collections.Counter(r[4] for r in rows)
     byfn = collections.defaultdict(collections.Counter)
     for r in rows:

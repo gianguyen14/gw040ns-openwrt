@@ -480,7 +480,7 @@ Our driver follows upstream (H-B) and dumps all five words in `ppe_mtu_regs`.
 - **H-C (stock never effectively writes them): refuted.** It depended on the
   `sub` addresses being rejected; they are `__phys_to_virt()` stubs patched at
   module load (§9), so the stock MTU writes are effective. Only H-A and H-B
-  remain.
+  remain; §14 now favours H-A (stock register names).
 
 A distinguishing test on silicon: write distinct values to each field and
 send a frame of known length with 0, 1 and 2 VLAN tags through a bound flow
@@ -552,3 +552,67 @@ So on this product stock loads **all** of `hw_nat` (PPE), `npu` + `hostadpt`
 *written at runtime* by stock (as opposed to reachable in the binary) is not
 known without a device: the S0 stage of `docs/SILICON-SESSION-RUNBOOK.md`
 reads it back.
+
+## 14. Stock PPE register names (from `PpeRegDump`)
+
+`VERIFIED-STOCK-RE` (offset and name pairs read from the stock `PpeRegDump`
+after the p2v patch of §9; `fe-addr-audit.py hw_nat.ko --regdump`). Offsets are
+from the frame-engine base `0x1fb50000`; add nothing for PPE1 (it starts at
+`FE+0xc00`, so `FE+0xe00` is `PPE+0x200`, upstream `GLO_CFG`).
+
+```
+0x1fb50e00 FE+0x0e00  PPE_GLO_CFG
+0x1fb50e04 FE+0x0e04  PPE_FLOW_CFG
+0x1fb50e08 FE+0x0e08  PPE_IP_PROT_CHK
+0x1fb50e0c FE+0x0e0c  PPE_IP_PROT_0
+0x1fb50e10 FE+0x0e10  PPE_IP_PROT_1
+0x1fb50e14 FE+0x0e14  PPE_IP_PROT_2
+0x1fb50e18 FE+0x0e18  PPE_IP_PROT_3
+0x1fb50e1c FE+0x0e1c  PPE_TB_CFG
+0x1fb50e20 FE+0x0e20  PPE_TB_BASE
+0x1fb50e24 FE+0x0e24  PPE_TB_USED
+0x1fb50e28 FE+0x0e28  PPE_BNDR
+0x1fb50e2c FE+0x0e2c  PPE_BIND_LMT_0
+0x1fb50e30 FE+0x0e30  PPE_BIND_LMT_1
+0x1fb50e34 FE+0x0e34  PPE_KA
+0x1fb50e38 FE+0x0e38  PPE_UNB_AGE
+0x1fb50e3c FE+0x0e3c  PPE_BND_AGE_0
+0x1fb50e40 FE+0x0e40  PPE_BND_AGE_1
+0x1fb50e44 FE+0x0e44  PPE_HASH_SEED
+0x1fb50e48 FE+0x0e48  PPE_DFP_CPORT
+0x1fb50e84 FE+0x0e84  PPE_MCAST_PPSE
+0x1fb50f00 FE+0x0f00  PPE_MTU_DRP
+0x1fb50f04 FE+0x0f04  PPE_MTU_VLYR_0
+0x1fb50f08 FE+0x0f08  PPE_MTU_VLYR_1
+0x1fb50f0c FE+0x0f0c  PPE_MTU_VLYR_2
+0x1fb50f10 FE+0x0f10  PPE_MTU_VLYR_3
+0x1fb50f18 FE+0x0f18  PPE_VLAN_TPID
+0x1fb50ff0 FE+0x0ff0  PPE_CRSN_MASK
+0x1fb50f20 FE+0x0f20  CAH_CTRL
+0x1fb50f24 FE+0x0f24  CAH_TAG_SRH
+0x1fb50f28 FE+0x0f28  CAH_LINE_RW
+0x1fb50f2c FE+0x0f2c  CAH_WDATA
+0x1fb50f30 FE+0x0f30  CAH_RDATA
+0x1fb50f08 FE+0x0f08  PPE_MTU_DRP
+0x1fb50f0c FE+0x0f0c  PPE_MTU_VLYR_0
+0x1fb50f10 FE+0x0f10  PPE_MTU_VLYR_1
+0x1fb50f14 FE+0x0f14  PPE_MTU_VLYR_2
+```
+
+The dump has two MTU groups, for the two `GET_HIR()` families (the group at
+`0xf00` is the HIR-12 layout that §10 attributes to EN7523): `PPE_MTU_DRP`
+at `FE+0xf00`, then `PPE_MTU_VLYR_0..3` as consecutive registers. The other
+family starts the same five registers at `0xf08`. Stock names the limits
+**VLYR** (VLAN layer) and one **DRP** (drop) register; no register is named
+after an egress port.
+
+Arbitration of H-A (per VLAN layer, +4 per tag) against H-B (per egress port,
+upstream indexing): the stock names and the `+4` step both point to **H-A**
+(`INFERRED`; field widths and which half-word is which are not read), and the
+upstream `FP_EGRESS_MTU(n)` indexing of the same offsets (`PPE+0x304 ..`) looks
+like an EN7581 interpretation that is not what the EN7523 names say. Our driver
+programs by egress port, so on EN7523 it fills the first fields of
+`VLYR_0/VLYR_1` with port limits and leaves the rest 0. The stock text
+"Hit bind and exceed MTU" shows an over-limit bound flow goes to the CPU, so
+the failure direction is a slower path, not a drop (`INFERRED`). Silicon test
+stays S1.3/S2 in `SILICON-SESSION-RUNBOOK.md`.
