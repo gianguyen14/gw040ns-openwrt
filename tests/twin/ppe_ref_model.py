@@ -848,6 +848,40 @@ def v_keep_policy(prof):
     return v_keep_stale(prof, policy_drop=True)
 
 
+def v_keep_phase(prof):
+    """exp7 negative control: where the late write-back of the previous
+    session lands relative to the 20 ms settle, the memset and the probe's
+    flush gate. P1 = inside the settle (before the memset), P2 = after the
+    memset but before the gate, P3 = after the gate's last verify. 20 ms is
+    NOT a safety bound: a profile whose write-back is unbounded can land
+    anywhere, and only P1/P2 are cleaned (by the memset / the gate)."""
+    out = {}
+    for phase in ("P1_in_settle", "P2_before_gate", "P3_after_verify"):
+        h = Ppe(PROFILES[prof])
+        idx = SRAM_N + 5
+        d = Driver(h, sram_n=8, dram_idx=(idx,))
+        h.wr(GLO_CFG, GLO_EN)
+        h.dma_wr(idx, entry(ST_BIND, gem=0x102, tcont=2))
+        h.packet(idx)
+        d.deinit()
+        if phase == "P1_in_settle":
+            h.release_unbounded()
+            h.tick(20_000)                 # settle elapsed, write landed
+        h.dma_wr(idx, [0] * WORDS)         # memset at the next probe
+        d2 = Driver(h, sram_n=8, dram_idx=(idx,))
+        if phase == "P2_before_gate":
+            h.release_unbounded()
+            h.tick(10_000)
+        res = d2.flush()
+        if phase == "P3_after_verify":
+            h.release_unbounded()
+            h.tick(10_000)
+        f = h.packet(idx)
+        out[phase] = dict(gate=res, forwarded=f,
+                          resurrected=f not in (None, "cpu"))
+    return out
+
+
 def v_initfail(prof):
     """Probe-time SRAM wipe fails. Ethernet (the probe) must survive only
     when the engine is proven stopped; otherwise the probe fails and the
@@ -1028,6 +1062,9 @@ VECTORS = [
     ("PPE-KEEP-03", "NEGATIVE CONTROL: same with the firewall rule removed "
      "before the unload (policy violation if the flow returns)",
      v_keep_policy),
+    ("PPE-KEEP-04", "exp7 NEGATIVE CONTROL: late write-back inside the 20 ms "
+     "settle / before the gate / after the last verify; 20 ms is not a bound",
+     v_keep_phase),
     ("PPE-INITFAIL-01", "probe-time SRAM wipe fails: Ethernet survives only "
      "when the engine is proven stopped, else the probe fails and the table "
      "is leaked", v_initfail),
@@ -1123,6 +1160,12 @@ def check_safety(vecs):
             for prof, r in v["expect_by_profile"].items():
                 if r["stale_entry_live_after_gate_A"] or r["forwarded_A"] not in (None, "cpu"):
                     fails.append("%s/%s: gate left a stale entry live" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-KEEP-04":
+            for prof, r in v["expect_by_profile"].items():
+                for ph in ("P1_in_settle", "P2_before_gate"):
+                    if r[ph]["resurrected"]:
+                        fails.append("%s/%s: %s left a stale flow live" % (v["id"], prof, ph))
             continue
         if v["id"] == "PPE-REPROBE-01":
             for prof, r in v["expect_by_profile"].items():

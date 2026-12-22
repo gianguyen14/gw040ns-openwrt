@@ -12,7 +12,14 @@ Result classes: ok (accepted), rejected (outside window or unaligned),
 unknown (not a constant here).
 Input is the user's own module; nothing is written back.
 
-usage: python3 -I fe-addr-audit.py hw_nat.ko [--list]"""
+The module is built with CONFIG_ARM_PATCH_PHYS_VIRT (vermagic "p2v8"). Every
+`add/sub rX, rY, #0x81000000` listed in .pv_table is a placeholder
+(__PV_BITS_31_24) that the module loader patches with the real
+PHYS_OFFSET - PAGE_OFFSET, here 0x80000000 - 0xc0000000 = 0xc0000000. By
+default this script applies that patch; --nopv reads the placeholder
+literally (the first, wrong, reading: 67 "rejected" calls).
+
+usage: python3 -I fe-addr-audit.py hw_nat.ko [--list] [--nopv]"""
 import sys, collections
 import capstone
 from capstone import arm_const as A
@@ -36,6 +43,14 @@ def main():
     data = text.data()
     syms = f.get_section_by_name(".symtab")
     rel = f.get_section_by_name(".rel.text")
+    pv = set()
+    pvs, pvr = f.get_section_by_name(".pv_table"), f.get_section_by_name(".rel.pv_table")
+    if pvs is not None and pvr is not None and "--nopv" not in sys.argv:
+        import struct
+        pd = pvs.data()
+        for r in pvr.iter_relocations():
+            pv.add(struct.unpack_from("<I", pd, r["r_offset"])[0])
+    PV_PATCHED = 0xc0000000     # PHYS_OFFSET 0x80000000 - PAGE_OFFSET 0xc0000000
     calls = {}
     for r in rel.iter_relocations():
         if r["r_info_type"] in (28, 29):
@@ -88,6 +103,8 @@ def main():
             reg[p[0]] = None if lo is None else ((int(p[1], 0) << 16) | (lo & 0xffff)) & M
         elif base in ("add", "sub", "orr", "bic") and len(p) == 3:
             a, b = val(p[1]), val(p[2])
+            if i.address in pv:
+                b = PV_PATCHED
             if a is None or b is None or cond:
                 reg[p[0]] = None
             else:
@@ -103,7 +120,7 @@ def main():
     byfn = collections.defaultdict(collections.Counter)
     for r in rows:
         byfn[r[1]][r[4]] += 1
-    print("# %d accessor calls: %s" % (len(rows), dict(cnt)))
+    print("# %d accessor calls: %s (pv-patched sites: %d)" % (len(rows), dict(cnt), len(pv)))
     if "--list" in sys.argv:
         for a, fn, c, r0, cls, ph in rows:
             print("0x%05x %-28s %-22s %-10s %s" % (a, fn, c, cls, "0x%08x" % r0 if r0 is not None else "-"))

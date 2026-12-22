@@ -1224,6 +1224,114 @@
   {
    "expect_by_profile": {
     "believed": {
+     "P1_in_settle": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P2_before_gate": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P3_after_verify": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     }
+    },
+    "busy_short_bounded": {
+     "P1_in_settle": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P2_before_gate": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P3_after_verify": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     }
+    },
+    "busy_short_ib1": {
+     "P1_in_settle": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P2_before_gate": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P3_after_verify": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     }
+    },
+    "busy_short_unbound": {
+     "P1_in_settle": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P2_before_gate": {
+      "forwarded": "cpu",
+      "gate": "restarted",
+      "resurrected": false
+     },
+     "P3_after_verify": {
+      "forwarded": 258,
+      "gate": "restarted",
+      "resurrected": true
+     }
+    },
+    "sram_silent": {
+     "P1_in_settle": {
+      "forwarded": null,
+      "gate": "EIO",
+      "resurrected": false
+     },
+     "P2_before_gate": {
+      "forwarded": null,
+      "gate": "EIO",
+      "resurrected": false
+     },
+     "P3_after_verify": {
+      "forwarded": null,
+      "gate": "EIO",
+      "resurrected": false
+     }
+    },
+    "sram_timeout": {
+     "P1_in_settle": {
+      "forwarded": null,
+      "gate": "EIO",
+      "resurrected": false
+     },
+     "P2_before_gate": {
+      "forwarded": null,
+      "gate": "EIO",
+      "resurrected": false
+     },
+     "P3_after_verify": {
+      "forwarded": null,
+      "gate": "EIO",
+      "resurrected": false
+     }
+    }
+   },
+   "id": "PPE-KEEP-04",
+   "title": "exp7 NEGATIVE CONTROL: late write-back inside the 20 ms settle / before the gate / after the last verify; 20 ms is not a bound"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
      "busy_stuck": {
       "fault": false,
       "probe_ok": false,

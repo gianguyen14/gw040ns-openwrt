@@ -406,33 +406,44 @@ Consequences:
    subset (the driver already treats the register as one unit).
 4. Hardware ID: §4 above infers EN7523 = `GET_HIR()==12` (thermal driver and
    the TB_CFG branch). Under that reading the GDM3 steering (`GET_HIR()==10`
-   only) does **not** apply to the GW040, and the GDM3 column below is another
-   chip's behaviour. (An earlier draft of this section called HIR 10 the
+   only) would not apply to the GW040. HIR 12 is `INFERRED` (the register
+   `(sysbase+0x64)>>16` was never read on a unit), so keep GDM3 as a model
+   profile, not as a fact either way. (An earlier draft of this section called HIR 10 the
    EN7523 branch; that contradicted §4 and is corrected here.)
 
-**Address anomaly (resolved as far as the code goes, effect unknown).** The
+**Address anomaly: resolved (`VERIFIED-STOCK-RE` for the mechanism).** The
 kernel helpers `get_frame_engine_data` / `set_frame_engine_data` (kernel image,
-decompressed from the stock FIT; `0xc00a54a0` / `0xc00a5158`) do this
-(`VERIFIED-STOCK-RE`): if `addr > 0xa0000000` the physical address is
-`addr & 0x1fffffff`, otherwise it is taken as is; it must be 4-byte aligned
-and fall in one of three windows (`0x1fb50000`+0x2600, `0x1fb54000`+0x4000,
-`0x1fb58000`+0x8000); anything else prints `Datapath(%s) get reg error,
-reg=0x%08X`, a read returns 0 and a write is dropped.
-`fe_core` (op 10) and `RegModifyBits` pass plain `0xbfb5xxxx`, which lands in
-the first window. But `hw_nat` has 163 sites (including `PpeSetMtu`,
-`PpeSetLargePktSupport`, the `FE+0xe48` and `FE+0xf18` writes in
-`SetGdmaFwd`/`init_module`, and `PpeCleanUsedFoeCnt`) that compute
-`0xbfb5xxxx - 0x81000000 = 0x3eb5xxxx`. Read literally that is outside every
-window, so those accesses would be **rejected with the printk above**. The
-same offsets also appear in plain form elsewhere (e.g. 0xe48 plain x2, sub x1),
-so it is not one uniform convention. We do not know whether stock really loses
-those writes (a vendor bug that nobody noticed) or the `sub` is compensated by
-code we did not trace. No stock log in hand shows the printk. Consequence: the
-register meanings in §9/§10 that come from `sub`-form sites (`FE+0xe48`
-DFT_CPORT0 value, the 0xf0c.. MTU block) describe what stock **tries** to
-write, not necessarily what the hardware ever received. The op-10 steering
-(`fe_core`) uses plain addresses and is not affected. `UNVERIFIED` on silicon;
-a stock-device `dmesg | grep 'get reg error'` would settle it.
+decompressed from the stock FIT; `0xc00a54a0` / `0xc00a5158`) do this: if
+`addr > 0xa0000000` (unsigned) the physical address is `addr & 0x1fffffff`,
+otherwise it is taken as is; it must be 4-byte aligned and fall in one of three
+windows (`0x1fb50000`+0x2600, `0x1fb54000`+0x4000, `0x1fb58000`+0x8000);
+anything else prints `Datapath(%s) get reg error, reg=0x%08X`, a read returns 0
+and a write is dropped.
+
+`hw_nat` has 163 sites that look like `sub rX, rY, #0x81000000` (a few `add`).
+Read literally, `0xbfb5xxxx - 0x81000000 = 0x3eb5xxxx` would be rejected. That
+reading is **wrong**: the module's vermagic is `4.4.115 SMP mod_unload ARMv7
+p2v8`, i.e. built with `CONFIG_ARM_PATCH_PHYS_VIRT`. `0x81000000` is the
+kernel's `__PV_BITS_31_24` placeholder. All 163 instructions are listed in the
+module's `.pv_table` (163 entries, every one an `add`/`sub` with immediate
+encoding `0x481` = `0x81` ror 8), and the module loader rewrites the immediate
+byte at load time with `PHYS_OFFSET - PAGE_OFFSET`. With `PHYS_OFFSET`
+`0x80000000` and `PAGE_OFFSET` `0xc0000000` (the kernel text is at
+`0xc0088000`) the patched constant is `0xc0000000`, so the `sub` form is a
+`__phys_to_virt()`: `0xbfb50e48 - 0xc0000000 = 0xffb50e48`, which the helper
+masks to `0x1fb50e48`, inside the first window. (The runtime-patched constant
+is `INFERRED` from the kernel layout; the loader code was not disassembled.)
+The vendor code simply wraps a KSEG1-style constant in `phys_to_virt()`.
+
+Consequences:
+- The earlier "67 rejected" result was a static-analysis artifact, and the
+  hypothesis H-C in §10 (stock never effectively writes the MTU block) loses
+  its premise. The stock `FE+0xe20` FOE base, `FE+0xe04`, `FE+0xe48`, the MTU
+  block, cache and `setup_ip_chk` writes all reach the hardware.
+- Stock `dmesg` should have no `get reg error` from `hw_nat`. The diagnostic in
+  §11 stays as a cheap check of this conclusion, not as the arbiter of a doubt.
+- The register meanings in §9/§10 that came from `sub`-form sites are as valid
+  as those from plain sites.
 
 ## 10. `PPE_MTU_*` and the 0xf0c block
 
@@ -456,11 +467,10 @@ Two readings fit, and the stock code alone cannot separate them:
   (they stay at reset default). The +4 step would be a vendor convenience.
 
 Our driver follows upstream (H-B) and dumps all five words in `ppe_mtu_regs`.
-- **H-C (stock never effectively writes them):** if the `sub`-form addresses
-  are rejected (§9 address anomaly), the stock MTU block stays at its reset
-  value and stock offload works without an MTU limit. Then neither H-A nor
-  H-B is a constraint stock relied on, and the driver's MTU programming is
-  our own addition whose meaning the hardware has to confirm.
+- **H-C (stock never effectively writes them): refuted.** It depended on the
+  `sub` addresses being rejected; they are `__phys_to_virt()` stubs patched at
+  module load (§9), so the stock MTU writes are effective. Only H-A and H-B
+  remain.
 
 A distinguishing test on silicon: write distinct values to each field and
 send a frame of known length with 0, 1 and 2 VLAN tags through a bound flow
@@ -469,31 +479,16 @@ reading. Not run (no device I/O). `UNVERIFIED`.
 
 ## 11. Address audit of all accessor calls (exp6)
 
-`scripts/re/fe-addr-audit.py hw_nat.ko [--list]` tracks the constant passed in
-`r0` at every `get_frame_engine_data` / `set_frame_engine_data` call (movw,
-movt, mov, add/sub/orr/bic immediates, register copies; straight-line only)
-and applies the kernel helper's rules from §9. Result for the stock
-`hw_nat.ko`: **233 accessor calls: 109 accepted, 67 rejected, 57 not constant
-in the straight-line trace** (`VERIFIED-STOCK-RE` for the instruction
-arithmetic; tracker limits make the 57 a lower bound of ignorance, not a
-class).
-
-The 67 rejected are all `0x3eb5xxxx` (the `- 0x81000000` form). They include
-`init_module` `FE+0xe20` (the FOE table base register, two sites), `FE+0xe04`
-in `PpeSetFoeEbl`, `SetGdmaFwd`'s `FE+0xe48`, the whole `PpeSetMtu` /
-`PpeSetLargePktSupport` block, `PpeSetCacheEbl`, `ppeCacheClearOne/All` and
-`setup_ip_chk`. Accepted ones are the plain `0xbfb5xxxx` sites (hash mode,
-shrink fields, `nptv6`, entry add, the `RegModifyBits` users).
-
-How to read this. Taken literally, the stock module would never write its own
-FOE table base, and stock HW NAT would not work, yet the firmware ships
-`hw_nat` userspace commands and scripts that use it. It is therefore more
-likely that the literal reading is wrong (a compensation we have not found:
-another helper, a kernel patch at run time, or a rotated-immediate decode we
-mis-model) than that stock HW NAT is dead. Both are `UNVERIFIED`. What it
-changes for us: nothing in our driver (plain offsets, upstream layout); it
-only lowers our confidence in using any `sub`-form site as proof of what the
-hardware accepted, in particular the MTU block and `FE+0xe48`.
+`scripts/re/fe-addr-audit.py hw_nat.ko [--list] [--nopv]` tracks the constant
+passed in `r0` at every `get_frame_engine_data` / `set_frame_engine_data` call
+(movw, movt, mov, add/sub/orr/bic immediates, register copies; straight-line
+only), applies the p2v patch of §9 to the 163 `.pv_table` instructions, and
+then the kernel helper's rules. Result for the stock `hw_nat.ko`: **233
+accessor calls: 176 accepted, 0 rejected, 57 not constant in the straight-line
+trace** (`VERIFIED-STOCK-RE` for the arithmetic). With `--nopv` (placeholder
+read literally) it prints the old, wrong 109 / 67 / 57. The 57 unknowns are
+register-dump loops (`PpeRegDump` and similar) whose address is computed.
+`VERIFIED-STOCK-RE`; nothing about our driver changes.
 
 Read-only diagnostics to run on a stock unit (no register is written; run only
 when a device is available and authorised):
@@ -505,5 +500,5 @@ dmesg | grep -m5 'get reg error'       # which addresses (reg=0x%08X)
 # FOE table base (phys 0x1fb50e20), GLO_CFG (0x1fb50e00), DFT_CPORT (0x1fb50e48),
 # GDM1/GDM2 forward config (0x1fb50500 / 0x1fb51500), MTU block (0x1fb50f0c..14)
 ```
-A non-zero FOE base while `get reg error` is non-zero would prove a
-compensation exists.
+Expected: count 0 (§9). A non-zero count would mean the load-time patch value
+is not what §9 infers.

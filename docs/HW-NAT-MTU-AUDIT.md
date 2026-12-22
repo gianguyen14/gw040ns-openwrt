@@ -59,8 +59,9 @@ Stock `hw_nat.ko`:
 - Correction (exp6b): EN7523 is HIR 12 (`en7523-hw-nat-re.md` §4), so
   `PpeSetLargePktSupport` does write +0x304..+0x310 there (nine fields,
   2000 + 4*index), the same start as upstream's array. `PpeSetMtu` alone
-  (always the +0x30c.. block) never touches +0x304/+0x308. Whether those
-  stock writes were effective is the address anomaly of §9/§11.
+  (always the +0x30c.. block) never touches +0x304/+0x308. Those writes are
+  effective: the `sub 0x81000000` form is a load-time-patched
+  `__phys_to_virt()` (RE doc §9), so the earlier reading H-C is refuted.
 - Step of 4 between fields matches one VLAN tag per field ("VLYR" = VLAN
   layers), not one field per output port.
 

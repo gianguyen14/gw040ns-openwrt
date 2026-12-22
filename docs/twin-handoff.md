@@ -23,14 +23,14 @@ checked in CI):
 
 <!-- BEGIN GENERATED:twin-stats -->
 
-28 vectors, 6 profiles (believed, busy_short_bounded, busy_short_ib1, busy_short_unbound, sram_silent, sram_timeout), 168 cases.
+29 vectors, 6 profiles (believed, busy_short_bounded, busy_short_ib1, busy_short_unbound, sram_silent, sram_timeout), 174 cases.
 
-Vector IDs: PPE-SRAM-01, PPE-SRAM-02, PPE-SRAM-03, PPE-BIND-01, PPE-FLUSH-01, PPE-WB-01, PPE-OMCI-01, PPE-PPP-01, PPE-VLAN-01, PPE-GEM-01, PPE-BUSY-01, PPE-RACE-01, PPE-UNLOAD-01, PPE-UNLOAD-02, PPE-DRAIN-01, PPE-DRAIN-02, PPE-DRAIN-03, PPE-REPROBE-01, PPE-KEEP-01, PPE-KEEP-02, PPE-KEEP-03, PPE-INITFAIL-01, PPE-MTU-01, PPE-MTU-02, PPE-DESTROY-01, PPE-DESTROY-02, PPE-AGE-01, PPE-DMA-01
+Vector IDs: PPE-SRAM-01, PPE-SRAM-02, PPE-SRAM-03, PPE-BIND-01, PPE-FLUSH-01, PPE-WB-01, PPE-OMCI-01, PPE-PPP-01, PPE-VLAN-01, PPE-GEM-01, PPE-BUSY-01, PPE-RACE-01, PPE-UNLOAD-01, PPE-UNLOAD-02, PPE-DRAIN-01, PPE-DRAIN-02, PPE-DRAIN-03, PPE-REPROBE-01, PPE-KEEP-01, PPE-KEEP-02, PPE-KEEP-03, PPE-KEEP-04, PPE-INITFAIL-01, PPE-MTU-01, PPE-MTU-02, PPE-DESTROY-01, PPE-DESTROY-02, PPE-AGE-01, PPE-DMA-01
 
 ```
-  2595de878096ebbc178961170e3b76504c17f6682a3fc0e3474d3938606d87ac  tests/twin/ppe_vectors.json
+  d8c7326aba553556dbe319566f745e132c1882b311b292edee10cdce32a46d40  tests/twin/ppe_vectors.json
   bd91a4e75bb378af839cccc66e8c606a45a932bd7589727fa5eadf238721fc0f  tests/twin/en7523-ppe-twin.json
-  6fddc97e8399bd0bdcbc7898315dc1cb951c8e68aa70dafb9e6b036ecc71ba5b  tests/twin/ppe_ref_model.py
+  fd08adaceafd10df3bd51edfb6524111b00991ed70883cf80a526399eff3fc1b  tests/twin/ppe_ref_model.py
 ```
 
 <!-- END GENERATED:twin-stats -->
@@ -237,3 +237,40 @@ stock RE or driver policy; nothing is `VERIFIED-HW`:
    `npu_mailbox_model.py`; the timer/SetGdmaFwd split matches §8.5. I did not
    find an exp6 HIL result in a commit yet (`tests/hil_v130_exp6.py` is
    uncommitted there); please commit it so I can read the trace.
+
+## 10. exp7 sync, p2v resolution of the address anomaly (answers to the exp7 handoff)
+
+Read from `origin/main` of the twin repo at `0970847`: exp6 HIL 5/5, the
+`en7523_age_off` QEMU C model, `en7523_xpon`, the late-write-back QTest. Thanks.
+
+1. **The "67 rejected" accesses are not real.** `hw_nat.ko` is built with
+   `CONFIG_ARM_PATCH_PHYS_VIRT` (vermagic `p2v8`). All 163 `sub/add ..,
+   #0x81000000` are `__PV_BITS_31_24` placeholders listed in the module's
+   `.pv_table`; the loader patches them to `PHYS_OFFSET - PAGE_OFFSET`
+   (`0xc0000000`), so `0xbfb50e48` becomes `0xffb50e48` and the kernel helper
+   masks it to `0x1fb50e48`. Result of the audit with the patch applied:
+   233 calls, 176 accepted, **0 rejected**, 57 computed (register-dump loops).
+   Please make `out_of_window_drop` **default False** in `gdm_hook13_model.py`
+   and keep the old behaviour only as a negative-control profile named for
+   what it is (a mis-read of the stub), not as a stock behaviour. The MTU
+   block and `FE+0xe20/0xe04/0xe48` writes of stock are effective. See RE doc
+   §9/§11 (`VERIFIED-STOCK-RE` for the mechanism, patched value `INFERRED`).
+2. **HIR.** EN7523 = HIR 12 is `INFERRED` (thermal driver + the `TB_CFG`
+   branch); `GET_HIR()` is `(*(sysbase+0x64)) >> 16`, never read on a unit.
+   Please keep GDM3 steering as a model **profile** (off by default), not a
+   hard exclusion.
+3. **exp7 image for your HIL:** `/root/vgp-42x6v1/releases/gw040-ns-v1.3.0-exp7-diag-UNPUBLISHED/openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin`,
+   SHA-256 `47f694d641068972552681917a391454efc9d731e1adb994e0ca2e1d51dbd3cd`,
+   patch `overlay/.../950-40-...patch` at `69ea336`. Please run it on all six
+   profiles with `en7523_age_off` 0 and 1.
+4. **New vector `PPE-KEEP-04`** (29 vectors x 6 profiles = 174 cases): a late
+   write-back of the previous session lands (P1) inside the 20 ms settle, (P2)
+   after the memset but before the gate, (P3) after the gate's last verify.
+   Only `busy_short_unbound` resurrects the flow, and only at P3. Please
+   reproduce with your QEMU C late-write-back device, and add the two cases
+   my model cannot express: a write landing **> 20 ms** after EN clear but
+   before the memset (settle too short), and an aging write-back landing
+   after EN is set again. **20 ms is a heuristic, not a bound.**
+5. Unbind/rebind with a firewall rule removed before the unload, and
+   stale-flow resurrection (KEEP-03 as before), please against the real
+   driver in QEMU C with `ppe-late-wb=on busy_covers_wb=off`.
