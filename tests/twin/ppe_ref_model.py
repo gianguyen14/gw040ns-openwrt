@@ -83,6 +83,7 @@ PSE_GDM2 = 2                    # FE_PSE_PORT_GDM2 (GPON)
 TABLES = 4                      # EN7523_FOE_TABLES
 RETIRE_MS = 1000                # EN7523_PPE_RETIRE_MS
 SETTLE_MS = 20                  # EN7523_PPE_SETTLE_MS
+AUDIT_MS = 1000                 # EN7523_PPE_AUDIT_MS
 BUSY_POLL_US = 100
 BUSY_TIMEOUT_MS = 20
 CANARY = 0x7523c0de
@@ -317,6 +318,10 @@ class Driver:
         self.two_tables = False             # 950-41: a ring of tables
         self.retired_at = {}
         self.c2 = dict(table_switches=0, retired_writeback=0)
+        self.sram_on = True                 # en7523_sram (driver default 0)
+        self.owners = {}                    # slot -> words a flow was bound with
+        self.just_retired = None
+        self.scan_all = True                # False: the settle check of 950-41
 
     # SRAM port helpers (airoha_ppe_foe_get_entry_locked / commit_sram_entry)
     def _poll_ack(self):
@@ -476,6 +481,7 @@ class Driver:
         self.quiesced = True
         self.engine(False)
         self.wait_idle()
+        self.owners.clear()                 # flows go back to pending
         live, flushed, switch_ok = 0, 0, True
         if self.two_tables:
             flushed = self.wipe()
@@ -489,10 +495,16 @@ class Driver:
             if not live:
                 self.h.tick(SETTLE_MS * 1000)
                 live = self.count_live()
-                if self.two_tables and self.retired_dirty(self.just_retired):
+                if self.two_tables and self.just_retired is not None and \
+                   self.retired_dirty(self.just_retired):
                     self.retire(self.just_retired)
                     live = max(live, 1)
-                if live:
+                # 950-46: older tables have had their settle time
+                older = self.retired_dirty() if self.two_tables and self.scan_all else 0
+                if older:
+                    self.c2["retired_writeback"] += older
+                    switch_ok = False
+                if live or older:
                     self.c["late_writeback"] += 1
             if not live:
                 break
@@ -540,12 +552,41 @@ class Driver:
             self.h.tick(rest)
         dirty = self.retired_dirty()
         self.c2["retired_writeback"] += dirty
+        if dirty and self.scan_all:
+            return False                    # 950-46: engine stays off
         self.h.drams[new].clear()
         self.h.wr(TB_BASE, new)
         self.retire(old)
         self.just_retired = old
         self.c2["table_switches"] += 1
         return not dirty
+
+    def bind(self, idx, words):
+        """airoha_ppe_foe_insert_entry() for a slot the engine offers."""
+        if self.quiesced or self.fault or (idx < SRAM_N and not self.sram_on):
+            return False
+        if idx < SRAM_N:
+            self.sram_write(idx, words)
+        else:
+            self.h.dma_wr(idx, words)
+        self.owners[idx] = list(words)
+        return True
+
+    def audit(self):
+        """airoha_ppe_en7523_audit_work(): a bound slot without the flow that
+        bound it latches the fault. True when it did."""
+        if self.quiesced or self.fault:
+            return False
+        for i in (list(range(self.sram_n)) if self.sram_on else []) + self.dram_idx:
+            w = self.sram_read(i) if i < SRAM_N else self.h.dma_rd(i)
+            if w is None or state_of(w) != ST_BIND:
+                continue
+            o = self.owners.get(i)
+            if o is None or o[1:] != w[1:]:
+                self.fault = self.quiesced = True
+                self.engine(False)
+                return True
+        return False
 
     def commit_bind(self, idx, words):
         """invalidate-first rewrite of a live SRAM entry (commit_entry)."""
@@ -958,6 +999,63 @@ def v_two_tables(prof, two=True, idx=SRAM_N + 5):
                 table_switches=d.c2["table_switches"])
 
 
+def v_audit(prof, idx, rounds):
+    """950-46. Like PPE-AB-01, but the write lands when the table it is aimed at
+    is in use again (rounds wipes later), or in the SRAM (en7523_sram=1). Nothing
+    can stop that; the audit must find the entry."""
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=8, dram_idx=(idx,) if idx >= SRAM_N else ())
+    d.two_tables = True
+    h.wr(GLO_CFG, GLO_EN)
+    d.bind(idx, entry(ST_BIND, gem=0x102, tcont=2))
+    h.packet(idx)
+    res = [d.flush() for _ in range(rounds)]
+    h.release_unbounded()
+    fwd = h.packet(idx)
+    caught = d.audit()
+    return dict(flushes=res, forwarded_before_audit=fwd, caught=caught,
+                forwarded_after_audit=h.packet(idx), fault=d.fault)
+
+
+def v_audit_quiet(prof):
+    """950-46: entries the driver bound itself never trip the audit."""
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=8, dram_idx=(SRAM_N + 5, SRAM_N + 6))
+    d.two_tables, d.sram_on = True, False
+    d.flush()
+    out = dict(sram_bind=d.bind(3, entry(ST_BIND, gem=0x101, tcont=1)),
+               dram_bind=d.bind(SRAM_N + 5, entry(ST_BIND, gem=0x102, tcont=2)))
+    h.packet(SRAM_N + 5)
+    h.tick(10_000)                          # its own write-back lands
+    out["caught"] = d.audit()
+    h.age(SRAM_N + 5)
+    out["caught_after_aging"] = d.audit()
+    return out
+
+
+def v_older_table(prof, fixed=True):
+    """950-46. A write lands in a table that was retired two wipes ago, while
+    the third wipe settles."""
+    h = Ppe(PROFILES[prof])
+    idx = SRAM_N + 5
+    d = Driver(h, sram_n=8, dram_idx=(idx,))
+    d.two_tables, d.scan_all = True, fixed
+    d.flush()
+    d.flush()
+    old = h.drams[(h.tb - 2) % TABLES]
+    # due inside the settle of the next wipe, whatever the wipe itself takes
+    real, seen = d.count_live, []
+
+    def count_live():
+        if not seen:
+            seen.append(1)
+            h.inflight.append([idx, entry(ST_BIND, gem=0x102, tcont=2),
+                               h.now + 5000.0, old])
+        return real()
+    d.count_live = count_live
+    return dict(third=d.flush(), fault=d.fault)
+
+
 class FlowList:
     """Which software flow a CPU-path packet can bind: the lookup of
     airoha_ppe_foe_insert_entry() on EN7523, before and after 950-42."""
@@ -1221,6 +1319,16 @@ VECTORS = [
      lambda p: v_two_tables(p, two=False)),
     ("PPE-AB-03", "950-41 RESIDUAL: the same for an SRAM entry, which cannot "
      "be switched", lambda p: v_two_tables(p, idx=3)),
+    ("PPE-AB-04", "950-46: write into a table that is in use again: the audit "
+     "latches the fault", lambda p: v_audit(p, SRAM_N + 5, TABLES)),
+    ("PPE-AB-05", "950-46: the same for an SRAM entry with en7523_sram=1",
+     lambda p: v_audit(p, 3, 1)),
+    ("PPE-AB-06", "950-46: own entries do not trip the audit; SRAM slots are "
+     "refused by default", v_audit_quiet),
+    ("PPE-AB-07", "950-46: write into an older retired table during the settle "
+     "time latches the fault", v_older_table),
+    ("PPE-AB-08", "950-46 NEGATIVE CONTROL: settle check of the last table only",
+     lambda p: v_older_table(p, fixed=False)),
     ("PPE-REBIND-01", "950-42: a flow binds to an empty or a learned slot and "
      "binds again after a wipe or aging", v_rebind),
     ("PPE-REBIND-02", "950-42 NEGATIVE CONTROL: lookup before the fix",
@@ -1354,6 +1462,23 @@ def check_safety(vecs):
             # the controls must keep showing the hazard, else AB-01 proves nothing
             if not v["expect_by_profile"]["busy_short_unbound"]["resurrected"]:
                 fails.append("%s: control no longer shows the hazard" % v["id"])
+            continue
+        if v["id"] in ("PPE-AB-04", "PPE-AB-05"):
+            for prof, r in v["expect_by_profile"].items():
+                if r["forwarded_after_audit"] not in (None, "cpu"):
+                    fails.append("%s/%s: stale entry survives the audit" % (v["id"], prof))
+            if not v["expect_by_profile"]["busy_short_unbound"]["caught"]:
+                fails.append("%s: nothing to catch" % v["id"])
+            continue
+        if v["id"] == "PPE-AB-06":
+            for prof, r in v["expect_by_profile"].items():
+                if r["sram_bind"] or r["caught"] or r["caught_after_aging"]:
+                    fails.append("%s/%s: %s" % (v["id"], prof, r))
+            continue
+        if v["id"] in ("PPE-AB-07", "PPE-AB-08"):
+            r = v["expect_by_profile"]["busy_short_unbound"]
+            if (r["third"] == "EIO" and r["fault"]) != (v["id"] == "PPE-AB-07"):
+                fails.append("%s: %s" % (v["id"], r))
             continue
         if v["id"] == "PPE-REBIND-01":
             for prof, r in v["expect_by_profile"].items():

@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The EN7523 PPE gate of the real driver (driver.inc) against a register model
+ * whose engine may write an entry back at any time after a packet used it. */
+#include "shim.h"
+static struct airoha_flow_table_entry *airoha_ppe_find_pending_flow_by_skb(struct airoha_ppe *p, struct sk_buff *s);
+#define airoha_ppe_foe_flow_stats_update(a...) do { } while (0)
+#define airoha_ppe_foe_get_entry_hash(p, h) 0
+#define airoha_ppe_get_timestamp(p) (jiffies / HZ & 0x7fff)
+#define airoha_ppe_foe_set_bridge_addrs(b, h) do { } while (0)
+#define airoha_ppe_foe_commit_subflow_entry(a...) do { } while (0)
+#define airoha_ppe_foe_remove_l2_flow(p, e) do { } while (0)
+#define airoha_ppe_en7523_xpon_dev(e) NULL
+#define eth_hdr(s) NULL
+#define rhashtable_lookup_fast(a...) NULL
+#define rhashtable_destroy(t) do { } while (0)
+#define rhashtable_lookup(t, c, p) lookup(*(c))
+#define rhashtable_remove_fast(t, n, p) do { } while (0)
+#define rhashtable_walk_enter(t, i) do { } while (0)
+#define rhashtable_walk_start(i) do { (i)->next = walk_first(); } while (0)
+#define rhashtable_walk_next(i) walk_next(i)
+#define rhashtable_walk_stop(i) do { } while (0)
+#define rhashtable_walk_exit(i) do { } while (0)
+static void *lookup(unsigned long cookie);
+static struct hlist_node *walk_first(void);
+static void *walk_next(struct rhashtable_iter *i);
+#include "driver.inc"
+
+#ifdef NO_airoha_ppe_en7523_audit_work
+#define OLD_DRIVER
+#endif
+#define N_SRAM 512
+#define SLOT 1000	/* a DRAM slot */
+#define W (64 / 4)
+
+/* ---- hardware ---- */
+static u32 reg[0x3000 / 4], sram[N_SRAM][W], port[W];
+static bool sram_timeout, busy_stuck;
+struct wb { u64 due; u32 dma; int slot; u32 w[W]; struct wb *next; } *wbs;
+static int landed;
+static void (*sleep_hook)(void);
+
+static u32 *foe_ptr(u32 dma, int slot)
+{
+	for (int i = 0; i < EN7523_FOE_TABLES; i++)
+		if (en7523_foe_buf.cpu[i] && en7523_foe_buf.dma[i] == dma)
+			return (u32 *)((char *)en7523_foe_buf.cpu[i] + slot * 64);
+	return NULL;
+}
+
+static void advance(u64 us)
+{
+	u64 end = now_us + us;
+
+	for (;;) {
+		struct wb **p, **first = NULL, *w;
+
+		for (p = &wbs; *p; p = &(*p)->next)
+			if ((*p)->due <= end && (!first || (*p)->due < (*first)->due))
+				first = p;
+		if (!first)
+			break;
+		w = *first; *first = w->next;
+		now_us = max(now_us, w->due);
+		if (w->slot < N_SRAM)
+			memcpy(sram[w->slot], w->w, 64);
+		else if (foe_ptr(w->dma, w->slot))
+			memcpy(foe_ptr(w->dma, w->slot), w->w, 64);
+		landed++;
+		free(w);
+	}
+	now_us = end;
+	if (sleep_hook) {
+		void (*h)(void) = sleep_hook;
+		sleep_hook = NULL; h();
+	}
+}
+
+static u32 airoha_fe_rr(struct airoha_eth *eth, u32 off)
+{
+	u32 v = reg[off / 4];
+
+	if (off == REG_PPE_GLO_CFG(0))
+		v = (v & ~PPE_GLO_CFG_BUSY_MASK) | (busy_stuck ? PPE_GLO_CFG_BUSY_MASK : 0);
+	if (off >= REG_PPE_RAM_ENTRY(0, 0) && off < REG_PPE_RAM_ENTRY(0, W))
+		v = port[(off - REG_PPE_RAM_ENTRY(0, 0)) / 4];
+	return v;
+}
+
+static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 v)
+{
+	if (off >= REG_PPE_RAM_ENTRY(0, 0) && off < REG_PPE_RAM_ENTRY(0, W)) {
+		port[(off - REG_PPE_RAM_ENTRY(0, 0)) / 4] = v;
+		return;
+	}
+	if (off == REG_PPE_RAM_CTRL(0) && !sram_timeout) {
+		u32 i = FIELD_GET(PPE_SRAM_CTRL_ENTRY_MASK, v);
+
+		if (v & PPE_SRAM_CTRL_WR_MASK)
+			memcpy(sram[i], port, 64);
+		else
+			memcpy(port, sram[i], 64);
+		v |= PPE_SRAM_CTRL_ACK_MASK;
+	}
+	reg[off / 4] = v;
+}
+
+/* ---- the driver around the gate ---- */
+static struct device dev;
+static const struct airoha_eth_soc_data soc = { en7523, 1, N_SRAM, 16384 };
+static struct airoha_eth eth = { .dev = &dev, .soc = &soc };
+static struct airoha_ppe *ppe;
+static struct airoha_flow_table_entry *offer;	/* flow the next packet belongs to */
+static int nflows;
+#ifdef OLD_DRIVER
+static struct airoha_flow_table_entry *all[4096]; static int nall;
+#endif
+#define TABLE_BYTES ((N_SRAM + 16384) * 64)
+#define stat(x) ((long)ppe->en7523_stats.x.v)
+
+static struct airoha_flow_table_entry *airoha_ppe_find_pending_flow_by_skb(struct airoha_ppe *p, struct sk_buff *s)
+{
+	struct airoha_flow_table_entry *e;
+
+	hlist_for_each_entry(e, &p->pending_flows, list)
+		if (e == offer)
+			return e;
+	return NULL;
+}
+static void *lookup(unsigned long cookie) { return (void *)cookie; }
+static struct hlist_node *walk_first(void)
+{
+#ifndef OLD_DRIVER
+	return ppe->flows.first;
+#else
+	return NULL;
+#endif
+}
+static void *walk_next(struct rhashtable_iter *i)
+{
+#ifndef OLD_DRIVER
+	struct airoha_flow_table_entry *e = hlist_entry_safe(i->next, struct airoha_flow_table_entry, all);
+
+	if (e)
+		i->next = e->all.next;
+	return e;
+#else
+	return NULL;
+#endif
+}
+
+static bool engine(void) { return airoha_fe_rr(&eth, REG_PPE_GLO_CFG(0)) & PPE_GLO_CFG_EN_MASK; }
+static u32 tb(void) { return airoha_fe_rr(&eth, REG_PPE_TB_BASE(0)); }
+static void works(void)
+{
+	if (ppe->en7523_flush_work.pending) {
+		ppe->en7523_flush_work.pending = false;
+		airoha_ppe_en7523_flush_work(&ppe->en7523_flush_work);
+	}
+#ifndef OLD_DRIVER
+	if (ppe->en7523_audit_work.work.pending && ppe->en7523_audit_work.due <= now_us) {
+		ppe->en7523_audit_work.work.pending = false;
+		airoha_ppe_en7523_audit_work(&ppe->en7523_audit_work.work);
+	}
+#endif
+}
+static void pass(u64 ms)	/* time passes and the work queue runs */
+{
+	works();
+	for (; ms; ms--) {
+		advance(1000);
+		works();
+	}
+}
+
+static void setup(void)
+{
+	while (wbs) { struct wb *w = wbs; wbs = w->next; free(w); }
+	for (int i = 0; i < EN7523_FOE_TABLES; i++)
+		free(en7523_foe_buf.cpu[i]);
+	memset(&en7523_foe_buf, 0, sizeof(en7523_foe_buf));
+	memset(reg, 0, sizeof(reg)); memset(sram, 0, sizeof(sram));
+	sram_timeout = busy_stuck = false; sleep_hook = NULL; dma_live = 0; max_sleep_ms = 0;
+	if (ppe) { free(ppe->foe_flow); free(ppe); }
+	ppe = calloc(1, sizeof(*ppe));
+	ppe->eth = &eth; eth.ppe = ppe; en7523_ppe = ppe;
+	ppe->foe_flow = calloc(N_SRAM + 16384, sizeof(*ppe->foe_flow));
+	ppe->foe = airoha_ppe_en7523_foe_alloc(&dev, TABLE_BYTES, &ppe->foe_dma);
+	en7523_hw_offload = true; en7523_drain = 0; en7523_age_off = 0;
+#ifndef OLD_DRIVER
+	en7523_sram = 0;
+#endif
+	mutex_lock(&flow_offload_mutex);
+	assert(!airoha_ppe_en7523_alloc_tables(ppe));
+	mutex_unlock(&flow_offload_mutex);
+	airoha_fe_wr(&eth, REG_PPE_TB_BASE(0), ppe->foe_dma + N_SRAM * 64);
+	airoha_fe_wr(&eth, REG_PPE_TB_CFG(0), EN7523_PPE_SRAM_TABLE_EN_MASK);
+	ppe->en7523_ready = true; nflows = 0;
+	ppe->en7523_flush_work.pending = true;
+	pass(0);
+	assert(engine());
+}
+
+static void engine_must_be_off(void) { assert(!engine()); }
+
+static int seq;
+static struct airoha_flow_table_entry *flow(void)
+{
+	struct airoha_flow_table_entry *e = calloc(1, sizeof(*e));
+
+	e->type = FLOW_TYPE_L4; e->hash = 0xffff;
+	e->data.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_BIND) |
+		      FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, PPE_PKT_TYPE_IPV4_HNAPT);
+	e->data.ipv4.orig_tuple.src_ip = ++seq;
+	e->data.ipv4.new_tuple.src_ip = 0x0a000000 + seq;
+	e->data.ipv4.ib2 = FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, FE_PSE_PORT_GDM1) | AIROHA_FOE_IB2_PSE_QOS;
+	hlist_add_head(&e->list, &ppe->pending_flows);
+#ifndef OLD_DRIVER
+	hlist_add_head(&e->all, &ppe->flows);
+#endif
+	return e;
+}
+static bool bind(struct airoha_flow_table_entry *e, int slot)
+{
+	struct sk_buff skb;
+
+	offer = e;
+	airoha_ppe_foe_insert_entry(ppe, &skb, slot, false);
+	return e->hash == slot;
+}
+static void destroy(struct airoha_flow_table_entry *e)
+{
+	struct flow_cls_offload f = { .cookie = (unsigned long)e };
+
+	mutex_lock(&flow_offload_mutex);
+	assert(!airoha_ppe_flow_offload_destroy(&eth, &f));
+	mutex_unlock(&flow_offload_mutex);
+}
+static u32 *hw(int slot)
+{
+	return slot < N_SRAM ? sram[slot] : foe_ptr(tb() - N_SRAM * 64, slot);
+}
+static int hw_state(int slot) { return FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw(slot)[0]); }
+static void set_state(int slot, int st)
+{
+	hw(slot)[0] = (hw(slot)[0] & ~AIROHA_FOE_IB1_BIND_STATE) | FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, st);
+}
+/* A packet: source address of the flow that forwarded it, or 0 for the CPU. The
+ * engine writes the entry back delay_ms later, where it was. */
+static u32 packet(int slot, long delay_ms)
+{
+	struct airoha_foe_entry *h;
+
+	if (!engine() || (slot < N_SRAM && !(reg[REG_PPE_TB_CFG(0) / 4] & EN7523_PPE_SRAM_TABLE_EN_MASK)))
+		return 0;
+	h = (void *)hw(slot);
+	if (hw_state(slot) != AIROHA_FOE_STATE_BIND)
+		return 0;
+	if (delay_ms >= 0) {
+		struct wb *w = calloc(1, sizeof(*w));
+
+		w->due = now_us + delay_ms * 1000ULL; w->dma = tb() - N_SRAM * 64; w->slot = slot;
+		memcpy(w->w, h, 64); w->next = wbs; wbs = w;
+	}
+	return h->ipv4.orig_tuple.src_ip;
+}
+static void wipe(void) { airoha_ppe_en7523_quiesce(ppe); pass(0); }
+
+/* ---- cases ---- */
+static int fails;
+static const char *cur;
+#define CHECK(c) do { if (!(c)) { printf("  %s: not true: %s (line %d)\n", cur, #c, __LINE__); fails++; } } while (0)
+
+static void t_normal(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	CHECK(bind(e, SLOT));
+	CHECK(packet(SLOT, 0) == e->data.ipv4.orig_tuple.src_ip);
+	pass(5000);
+	CHECK(engine() && !ppe->en7523_fault && hw_state(SLOT) == AIROHA_FOE_STATE_BIND);
+	wipe();
+	CHECK(engine() && packet(SLOT, -1) == 0);
+	CHECK(bind(e, SLOT + 1));	/* and it comes back */
+	pass(1500);
+	CHECK(!ppe->en7523_fault);
+}
+/* C3: a write into a retired table: nothing moves any more */
+static void t_error_path(void)
+{
+	u32 before, active;
+
+	bind(flow(), SLOT); packet(SLOT, 500);
+	wipe(); pass(600);
+	before = tb(); active = en7523_foe_buf.active;
+	wipe();
+	CHECK(ppe->en7523_fault && !engine());
+	CHECK(tb() == before && en7523_foe_buf.active == active);
+	CHECK(airoha_ppe_en7523_sync_flush() != 0);
+	CHECK(airoha_ppe_en7523_engine_resume() != 0 && !engine());
+}
+/* C4: a write lands during a wipe, in a table that an earlier wipe retired.
+ * Every moment of the wipe is tried: before the switch and in the settle time. */
+static void t_settle_scan(void)
+{
+	int ms, older;
+	struct wb *w;
+
+	for (ms = 0; ms < 60; ms++) {
+		setup(); wipe();
+		older = (en7523_foe_buf.active + EN7523_FOE_TABLES - 1) % EN7523_FOE_TABLES;
+		w = calloc(1, sizeof(*w));
+		w->due = now_us + 100 + ms * 1000; w->slot = SLOT; w->w[0] = 2 << 28;
+		w->dma = en7523_foe_buf.dma[older]; wbs = w;
+		wipe();
+		if (wbs)	/* the wipe was over before it */
+			break;
+		CHECK(ppe->en7523_fault && !engine());
+		if (!ppe->en7523_fault)
+			return;
+	}
+	CHECK(ms > EN7523_PPE_SETTLE_MS && ms < 60);
+}
+/* C1: longer than the whole ring can cover */
+static void t_reused_table(void)
+{
+	u32 first = tb();
+	int i;
+
+	bind(flow(), SLOT); packet(SLOT, 5000);
+	for (i = 0; i < EN7523_FOE_TABLES || tb() != first; i++)
+		wipe();
+	for (i = 0; !landed && i < 8000; i++)
+		advance(1000);
+	CHECK(landed && packet(SLOT, -1));	/* the hazard is real */
+	pass(1100);
+	CHECK(packet(SLOT, -1) == 0 && !engine() && ppe->en7523_fault);
+	CHECK(airoha_ppe_en7523_engine_resume() != 0 && !engine());
+}
+#ifndef OLD_DRIVER
+/* C5 */
+static void t_sram_unused(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	CHECK(!(reg[REG_PPE_TB_CFG(0) / 4] & EN7523_PPE_SRAM_TABLE_EN_MASK));
+	CHECK(!bind(e, 7) && hw_state(7) != AIROHA_FOE_STATE_BIND && stat(sram_slot_skipped) == 1);
+	CHECK(bind(e, SLOT));
+}
+static void t_sram_late(void)
+{
+	en7523_sram = 1; wipe();
+	CHECK(bind(flow(), 7)); packet(7, 50);
+	wipe(); pass(60);
+	CHECK(packet(7, -1));			/* no table ring for these */
+	pass(1100);
+	CHECK(packet(7, -1) == 0 && ppe->en7523_fault && stat(orphan_bind) == 1);
+}
+static void t_sram_commit_timeout(void)
+{
+	en7523_sram = 1; wipe();
+	sram_timeout = true;
+	/* reading the slot already fails: nothing is written */
+	CHECK(!bind(flow(), 7) && engine());
+	sram_timeout = false;
+	{	/* fails between the read and the write */
+		struct airoha_flow_table_entry *e = flow();
+
+		spin_lock_bh(&ppe_lock); sram_timeout = true;
+		CHECK(airoha_ppe_foe_commit_entry(ppe, &e->data, 7, false) != 0);
+		spin_unlock_bh(&ppe_lock);
+	}
+	CHECK(!engine() && ppe->en7523_flush_work.pending);
+}
+static void t_same_tuple_other_egress(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+	struct airoha_foe_entry *h;
+
+	bind(e, SLOT); pass(1100);
+	CHECK(!ppe->en7523_fault);
+	h = (void *)hw(SLOT);
+	h->ipv4.new_tuple.src_ip ^= 1;		/* an older binding of the same flow */
+	pass(1100);
+	CHECK(ppe->en7523_fault);
+}
+#endif
+/* C2: many wipes in a row */
+static void t_many_wipes(void)
+{
+	u64 t = now_us, on = 0;
+	int i;
+
+	for (i = 0; i < 20; i++) {
+		u64 s = now_us;
+
+		wipe();
+		on += now_us - s;
+		CHECK(engine());
+	}
+	printf("    20 wipes back to back: %u ms each, engine off %u%% of the time, longest sleep %u ms\n",
+	       (unsigned)((now_us - t) / 20000), (unsigned)(on * 100 / (now_us - t)), (unsigned)max_sleep_ms);
+	CHECK(max_sleep_ms <= EN7523_PPE_RETIRE_MS + 20);
+}
+static void t_closed_connections(void)
+{
+	long before = stat(table_switches);
+
+	for (int i = 0; i < 50; i++) {
+		struct airoha_flow_table_entry *e = flow();
+
+		CHECK(bind(e, SLOT + i)); packet(SLOT + i, 1);
+		set_state(SLOT + i, i % 2 ? AIROHA_FOE_STATE_FIN : AIROHA_FOE_STATE_UNBIND);
+		advance(0);
+		while (wbs) { struct wb *w = wbs; wbs = w->next; free(w); }
+		destroy(e); pass(10);
+	}
+	CHECK(engine() && stat(table_switches) == before);
+	pass(1500);
+	CHECK(!ppe->en7523_fault);
+}
+static void t_destroy_bound(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	bind(e, SLOT);
+	destroy(e);
+	CHECK(!engine());			/* at once, before any wipe */
+	pass(50);
+	CHECK(engine() && packet(SLOT, -1) == 0);
+}
+/* nftables unbinds the block and never asks for the flows to be destroyed */
+static void t_block_released(void)
+{
+	bind(flow(), SLOT); bind(flow(), SLOT + 1); flow();
+#ifdef NO_airoha_ppe_flow_block_released
+	CHECK(!"no way to drop the flows of a released block");
+#else
+	airoha_ppe_flow_block_released(&eth);
+	CHECK(!engine() && hlist_empty(&ppe->flows) && hlist_empty(&ppe->pending_flows));
+	pass(50);
+	CHECK(engine() && !packet(SLOT, -1) && !packet(SLOT + 1, -1));
+#endif
+}
+static void t_long_uptime(void)
+{
+	wipe(); wipe(); wipe(); wipe(); wipe();
+	max_sleep_ms = 0;
+	now_us += 300ULL * 86400 * 1000000;
+	wipe();
+	CHECK(max_sleep_ms <= 1100);
+	if (max_sleep_ms > 1100)
+		printf("    slept %u days\n", (unsigned)(max_sleep_ms / 86400000));
+}
+/* Switching off stops the engine at once and does not sleep under
+ * flow_offload_mutex, which is also taken under RTNL. */
+static void t_switch_off(void)
+{
+	bind(flow(), SLOT);
+	wipe(); wipe();			/* the next table has not rested */
+	max_sleep_ms = 0;
+	bind(flow(), SLOT + 1);
+	track_mutex = true; mutex_max_ms = 0;
+	en7523_hw_offload = false;
+	CHECK(!airoha_ppe_en7523_sync_flush());
+	track_mutex = false;
+#ifdef OLD_DRIVER
+	printf("    under flow_offload_mutex: %u ms\n", (unsigned)mutex_max_ms);
+#endif
+	CHECK(!engine() && !packet(SLOT + 1, -1));
+	CHECK(max_sleep_ms > 500);	/* it did have to wait */
+	CHECK(mutex_max_ms < 100);
+	printf("    longest sleep under flow_offload_mutex: %u ms\n", (unsigned)mutex_max_ms);
+	pass(2000);
+	CHECK(!engine() && !ppe->en7523_fault);
+}
+static void hook_deinit(void)
+{
+	bool flushing = ppe->en7523_flush_mutex.held;
+
+	assert(flushing);
+	airoha_ppe_deinit(&eth);
+	CHECK(!engine());
+}
+static void t_remove_during_flush(void)
+{
+	airoha_ppe_en7523_quiesce(ppe);
+	sleep_hook = hook_deinit;
+	pass(0);
+	CHECK(!engine());
+	pass(2000);
+	CHECK(!engine());
+}
+static void t_busy_stuck(void)
+{
+	bind(flow(), SLOT);
+	busy_stuck = true;
+	wipe();
+	CHECK(ppe->en7523_fault && !engine());	/* a timeout is not quiescence */
+	busy_stuck = false;
+	CHECK(airoha_ppe_en7523_engine_resume() != 0 && !engine());
+}
+static void t_no_memory(void)
+{
+	for (int i = 0; i < EN7523_FOE_TABLES; i++)
+		free(en7523_foe_buf.cpu[i]);
+	memset(&en7523_foe_buf, 0, sizeof(en7523_foe_buf));
+	dma_live = 0;
+	ppe->foe = airoha_ppe_en7523_foe_alloc(&dev, TABLE_BYTES, &ppe->foe_dma);
+	fail_dma_at = 1;
+	CHECK(airoha_ppe_en7523_alloc_tables(ppe) == -ENOMEM && ppe->en7523_fault);
+	CHECK(dma_live == 1);
+	wipe();
+	CHECK(!engine());
+	fail_dma_at = -1;
+}
+
+/* Random operations; hold_ms: how late the engine may write back. Returns the
+ * longest time in ms that an entry forwarded which no flow owned. */
+static long fuzz(unsigned seed, int hold_ms, bool use_sram, int *faults)
+{
+	struct { struct airoha_flow_table_entry *e; u64 stale; } s[4] = { };
+	static const int slots[4] = { SLOT, SLOT + 1, 7, 8 };
+	int n = use_sram ? 4 : 2, i, k;
+	long worst = 0;
+
+	srand(seed); setup();
+#ifndef OLD_DRIVER
+	en7523_sram = use_sram;
+#endif
+	wipe();
+	for (k = 0; k < 120; k++) {
+		i = rand() % n;
+		switch (rand() % 8) {
+		case 0: case 1:
+			if (!s[i].e && engine() && hw_state(slots[i]) == 0) {
+				s[i].e = flow();
+				bind(s[i].e, slots[i]);
+			}
+			break;
+		case 2:
+			if (s[i].e) { destroy(s[i].e); s[i].e = NULL; }
+			break;
+		case 3:
+			wipe();
+			break;
+		case 4:
+			pass(rand() % 2 ? 5 : 300);
+			break;
+		default: {
+			u32 g = packet(slots[i], rand() % 4 ? rand() % 30 : rand() % (hold_ms + 1));
+
+			if (g && (!s[i].e || s[i].e->hash != slots[i] ||
+				  g != s[i].e->data.ipv4.orig_tuple.src_ip)) {
+				if (!s[i].stale)
+					s[i].stale = now_us;
+				worst = max(worst, (long)((now_us - s[i].stale) / 1000) + 1);
+			} else {
+				s[i].stale = 0;
+			}
+			pass(1);
+		} }
+	}
+	*faults += ppe->en7523_fault;
+	return worst;
+}
+
+int main(int argc, char **argv)
+{
+	static const struct { const char *name; void (*fn)(void); } t[] = {
+		{ "bind, wipe, bind again", t_normal },
+		{ "C1 write into a table that is in use again", t_reused_table },
+		{ "C2 many wipes in a row", t_many_wipes },
+		{ "C3 no state change after a dirty retired table", t_error_path },
+		{ "C4 settle check covers all retired tables", t_settle_scan },
+#ifndef OLD_DRIVER
+		{ "C5 SRAM entries are not used by default", t_sram_unused },
+		{ "C5 late write into the SRAM with en7523_sram=1", t_sram_late },
+		{ "SRAM port fails during a bind", t_sram_commit_timeout },
+		{ "older binding of the same connection", t_same_tuple_other_egress },
+#endif
+		{ "closed connections do not cause wipes", t_closed_connections },
+		{ "removed flow stops the engine at once", t_destroy_bound },
+		{ "flows of a released flow block", t_block_released },
+		{ "switching off", t_switch_off },
+		{ "wipe after 300 days", t_long_uptime },
+		{ "driver removed during a flush", t_remove_during_flush },
+		{ "BUSY never clears", t_busy_stuck },
+		{ "no memory for all tables", t_no_memory },
+	};
+	int runs = argc > 1 ? atoi(argv[1]) : 300, bad = 0, faults;
+	long w, worst;
+
+	quiet = !getenv("VERBOSE");
+	setbuf(stdout, NULL);
+	for (unsigned i = 0; i < ARRAY_SIZE(t); i++) {
+		fails = landed = 0; cur = t[i].name;
+		setup(); t[i].fn();
+		printf("%s %s\n", fails ? "FAIL" : "ok  ", t[i].name);
+		bad += fails;
+	}
+	for (int m = 0; m < 3; m++) {
+		static const char *const name[] = { "writes up to 0.9 s late", "writes up to 6 s late",
+						    "with SRAM entries, up to 6 s late" };
+		long limit = m ? EN7523_PPE_SETTLE_MS + 1100 : 0;
+
+		worst = faults = 0;
+		for (int i = 0; i < runs; i++) {
+			w = fuzz(i, m ? 6000 : 900, m == 2, &faults);
+			worst = max(worst, w);
+		}
+		printf("%s fuzz, %s: %d sequences, stale entry forwarded for at most %ld ms (limit %ld), %d latched off\n",
+		       worst > limit ? "FAIL" : "ok  ", name[m], runs, worst, limit, faults);
+		bad += worst > limit;
+	}
+	return !!bad;
+}

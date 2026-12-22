@@ -1356,7 +1356,7 @@
      "resurrected": false,
      "retired_dirty_entries": 1,
      "second": "EIO",
-     "table_switches": 2
+     "table_switches": 1
     },
     "busy_short_unbound": {
      "fault": true,
@@ -1365,7 +1365,7 @@
      "resurrected": false,
      "retired_dirty_entries": 1,
      "second": "EIO",
-     "table_switches": 2
+     "table_switches": 1
     },
     "sram_silent": {
      "fault": true,
@@ -1508,6 +1508,246 @@
    },
    "id": "PPE-AB-03",
    "title": "950-41 RESIDUAL: the same for an SRAM entry, which cannot be switched"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "caught": false,
+     "fault": false,
+     "flushes": [
+      "restarted",
+      "restarted",
+      "restarted",
+      "restarted"
+     ],
+     "forwarded_after_audit": "cpu",
+     "forwarded_before_audit": "cpu"
+    },
+    "busy_short_bounded": {
+     "caught": false,
+     "fault": false,
+     "flushes": [
+      "restarted",
+      "restarted",
+      "restarted",
+      "restarted"
+     ],
+     "forwarded_after_audit": "cpu",
+     "forwarded_before_audit": "cpu"
+    },
+    "busy_short_ib1": {
+     "caught": true,
+     "fault": true,
+     "flushes": [
+      "restarted",
+      "restarted",
+      "restarted",
+      "restarted"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": "cpu"
+    },
+    "busy_short_unbound": {
+     "caught": true,
+     "fault": true,
+     "flushes": [
+      "restarted",
+      "restarted",
+      "restarted",
+      "restarted"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": 258
+    },
+    "sram_silent": {
+     "caught": false,
+     "fault": true,
+     "flushes": [
+      "EIO",
+      "EIO",
+      "EIO",
+      "EIO"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": null
+    },
+    "sram_timeout": {
+     "caught": false,
+     "fault": true,
+     "flushes": [
+      "EIO",
+      "EIO",
+      "EIO",
+      "EIO"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": null
+    }
+   },
+   "id": "PPE-AB-04",
+   "title": "950-46: write into a table that is in use again: the audit latches the fault"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "caught": false,
+     "fault": false,
+     "flushes": [
+      "restarted"
+     ],
+     "forwarded_after_audit": "cpu",
+     "forwarded_before_audit": "cpu"
+    },
+    "busy_short_bounded": {
+     "caught": false,
+     "fault": false,
+     "flushes": [
+      "restarted"
+     ],
+     "forwarded_after_audit": "cpu",
+     "forwarded_before_audit": "cpu"
+    },
+    "busy_short_ib1": {
+     "caught": true,
+     "fault": true,
+     "flushes": [
+      "restarted"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": "cpu"
+    },
+    "busy_short_unbound": {
+     "caught": true,
+     "fault": true,
+     "flushes": [
+      "restarted"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": 258
+    },
+    "sram_silent": {
+     "caught": false,
+     "fault": true,
+     "flushes": [
+      "EIO"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": null
+    },
+    "sram_timeout": {
+     "caught": false,
+     "fault": true,
+     "flushes": [
+      "EIO"
+     ],
+     "forwarded_after_audit": null,
+     "forwarded_before_audit": null
+    }
+   },
+   "id": "PPE-AB-05",
+   "title": "950-46: the same for an SRAM entry with en7523_sram=1"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "caught": false,
+     "caught_after_aging": false,
+     "dram_bind": true,
+     "sram_bind": false
+    },
+    "busy_short_bounded": {
+     "caught": false,
+     "caught_after_aging": false,
+     "dram_bind": true,
+     "sram_bind": false
+    },
+    "busy_short_ib1": {
+     "caught": false,
+     "caught_after_aging": false,
+     "dram_bind": true,
+     "sram_bind": false
+    },
+    "busy_short_unbound": {
+     "caught": false,
+     "caught_after_aging": false,
+     "dram_bind": true,
+     "sram_bind": false
+    },
+    "sram_silent": {
+     "caught": false,
+     "caught_after_aging": false,
+     "dram_bind": false,
+     "sram_bind": false
+    },
+    "sram_timeout": {
+     "caught": false,
+     "caught_after_aging": false,
+     "dram_bind": false,
+     "sram_bind": false
+    }
+   },
+   "id": "PPE-AB-06",
+   "title": "950-46: own entries do not trip the audit; SRAM slots are refused by default"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "fault": true,
+     "third": "EIO"
+    },
+    "busy_short_bounded": {
+     "fault": true,
+     "third": "EIO"
+    },
+    "busy_short_ib1": {
+     "fault": true,
+     "third": "EIO"
+    },
+    "busy_short_unbound": {
+     "fault": true,
+     "third": "EIO"
+    },
+    "sram_silent": {
+     "fault": true,
+     "third": "EIO"
+    },
+    "sram_timeout": {
+     "fault": true,
+     "third": "EIO"
+    }
+   },
+   "id": "PPE-AB-07",
+   "title": "950-46: write into an older retired table during the settle time latches the fault"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "fault": false,
+     "third": "restarted"
+    },
+    "busy_short_bounded": {
+     "fault": false,
+     "third": "restarted"
+    },
+    "busy_short_ib1": {
+     "fault": false,
+     "third": "restarted"
+    },
+    "busy_short_unbound": {
+     "fault": false,
+     "third": "restarted"
+    },
+    "sram_silent": {
+     "fault": true,
+     "third": "EIO"
+    },
+    "sram_timeout": {
+     "fault": true,
+     "third": "EIO"
+    }
+   },
+   "id": "PPE-AB-08",
+   "title": "950-46 NEGATIVE CONTROL: settle check of the last table only"
   },
   {
    "expect_by_profile": {

@@ -1,0 +1,225 @@
+Subject: hw/misc/en7523_eth: learn flows (ppe-learn), late write-back of real entries, FOE word 13
+
+ppe-learn=on: a TCP/UDP packet without a bound entry leaves an UNBIND entry in
+the slot its hash selects, and the RX descriptor carries the slot and CPU
+reason 0x0f, so the Linux driver can bind the flow. A FIN or RST on a bound
+entry sets state FIN and goes to the CPU. A source MAC 02:00:00:xx:xx:0N is
+received on switch port N. ppe-wb-real-ms=N: a copy of an entry that forwarded a
+packet is written back N ms later to the address it had then.
+
+FOE word 13 holds vlan2 in bits 15:0 and the low DMAC half in 31:16 (stock
+module: vlan2 at byte 52). The model had them the other way round, so frames it
+forwarded had a wrong DMAC and a stray VLAN tag.
+
+The hash, the choice between SRAM and DRAM and the FIN handling are choices of the
+model. Applies to the QEMU tree of the twin at 0837e98.
+
+--- a/hw/misc/en7523_eth.c
++++ b/hw/misc/en7523_eth.c
+@@ -89,7 +89,7 @@
+ #define FOE_W_DATA                10
+ #define FOE_W_L2C                 11 /* [31:16]=gem/etype, [15:0]=vlan1 */
+ #define FOE_W_DMAC_HI             12
+-#define FOE_W_VLAN2_DMAC_LO       13 /* [31:16]=vlan2, [15:0]=dmac[4:5] */
++#define FOE_W_VLAN2_DMAC_LO       13 /* [31:16]=dmac[4:5], [15:0]=vlan2 (+52) */
+ #define FOE_W_SMAC_HI             14
+ #define FOE_W_PPP_SMAC_LO         15 /* [31:16]=smac[4:5], [15:0]=pppoe_sid */
+ 
+@@ -392,9 +392,31 @@
+     return reg & 0x3fffU;
+ }
+ 
++/* ppe-learn=on: one slot per hash. The SRAM slot is used while the SRAM table
++ * is enabled (TB_CFG bit 31) and free, the DRAM slot otherwise. Both the order
++ * and the hash are choices of this model, not known hardware behaviour. */
++static void en7523_ppe_store(EN7523EthState *s, bool sram, uint32_t slot,
++                             const uint32_t *w)
++{
++    uint32_t le[16];
++    if (sram) {
++        memcpy(s->ppe_sram[0][slot], w, 64);
++        return;
++    }
++    for (int k = 0; k < 16; k++) {
++        le[k] = cpu_to_le32(w[k]);
++    }
++    cpu_physical_memory_write((hwaddr)s->fe_regs[(PPE1_BASE + PPE_OFF_TB_BASE) >> 2] +
++                              (hwaddr)slot * 64, le, 64);
++}
++
+ static bool en7523_ppe_try_forward(EN7523EthState *s, const uint8_t *buf,
+                                    size_t size)
+ {
++    bool in_sram = false;
++    uint32_t slot = 0;
++
++    s->ppe_rx_msg1 = (0x10U << 20) | 0x7fffU;
+     if (!s->ppe_datapath) {
+         return false;
+     }
+@@ -439,6 +461,8 @@
+             s->ppe_sram[0][i][FOE_W_ING_DIP] == dip &&
+             s->ppe_sram[0][i][FOE_W_ING_PORTS] == ports) {
+             memcpy(found, s->ppe_sram[0][i], sizeof(found));
++            in_sram = true;
++            slot = i;
+             hit = true;
+             break;
+         }
+@@ -457,6 +481,7 @@
+             if (w[FOE_W_ING_SIP] == sip && w[FOE_W_ING_DIP] == dip &&
+                 w[FOE_W_ING_PORTS] == ports) {
+                 memcpy(found, w, sizeof(found));
++                slot = i;
+                 hit = true;
+                 break;
+             }
+@@ -464,12 +489,60 @@
+     }
+     if (!hit) {
+         s->ppe_pkt_misses++;
++        if (s->ppe_learn && tb_base) {
++            uint32_t w[16] = {0}, cur = 0;
++            slot = (sip * 2654435761u ^ dip * 40503u ^ ports * 2246822519u) >> 23;
++            in_sram = s->fe_regs[(PPE1_BASE + PPE_OFF_TB_CFG) >> 2] >> 31;
++            if (in_sram) {
++                cur = s->ppe_sram[0][slot][FOE_W_IB1];
++                in_sram = ((cur >> FOE_IB1_STATE_SHIFT) & 3U) < FOE_STATE_BIND;
++            }
++            if (!in_sram) {
++                cpu_physical_memory_read((hwaddr)tb_base + (hwaddr)slot * 64, &cur, 4);
++                cur = le32_to_cpu(cur);
++                if (((cur >> FOE_IB1_STATE_SHIFT) & 3U) >= FOE_STATE_BIND) {
++                    return false;       /* collision: CPU path, no offer */
++                }
++            }
++            w[FOE_W_IB1] = (1u << FOE_IB1_STATE_SHIFT) | (proto == 17 ? 1u << 30 : 0);
++            w[FOE_W_ING_SIP] = sip;
++            w[FOE_W_ING_DIP] = dip;
++            w[FOE_W_ING_PORTS] = ports;
++            en7523_ppe_store(s, in_sram, slot, w);
++            s->ppe_rx_msg1 = (0x10U << 20) | (0x0fU << 15) | (in_sram ? slot : 16384 + slot);
++            if (s->ppe_trace) {
++                fprintf(stderr, "PPE_TRACE learn slot=%u sram=%d ports=%08x\n",
++                        slot, in_sram, ports);
++            }
++        }
+         return false;
+     }
++    if (s->ppe_learn) {
++        if (proto == 6 && size >= l3 + ihl + 14 && (l4[13] & 5)) {
++            found[FOE_W_IB1] |= 3u << FOE_IB1_STATE_SHIFT;      /* FIN */
++            en7523_ppe_store(s, in_sram, slot, found);
++            s->ppe_rx_msg1 = (0x10U << 20) | (0x10U << 15) | (in_sram ? slot : 16384 + slot);
++            if (s->ppe_trace) {
++                fprintf(stderr, "PPE_TRACE fin slot=%u\n", slot);
++            }
++            return false;
++        }
++        en7523_ppe_store(s, in_sram, slot, found);
++        if (s->ppe_wb_real_ms > 0 && !timer_pending(s->ppe_real_wb_timer)) {
++            /* hold a copy of this write back and let it land later, at the
++             * address that was valid now */
++            s->ppe_real_wb_dst = in_sram ? 0 : (hwaddr)tb_base + (hwaddr)slot * 64;
++            s->ppe_real_wb_slot = slot;
++            memcpy(s->ppe_real_wb, found, 64);
++            timer_mod(s->ppe_real_wb_timer,
++                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                      (int64_t)s->ppe_wb_real_ms * SCALE_MS);
++        }
++    }
+ 
+     /* Build rewritten frame: L2 + optional VLAN + optional PPPoE + IPv4 + L4 */
+     uint16_t vlan1 = found[FOE_W_L2C] & 0xffffU;
+-    uint16_t vlan2 = (found[FOE_W_VLAN2_DMAC_LO] >> 16) & 0xffffU;
++    uint16_t vlan2 = found[FOE_W_VLAN2_DMAC_LO] & 0xffffU;
+     uint16_t ppp_sid = found[FOE_W_PPP_SMAC_LO] & 0xffffU;
+     uint16_t gem = (found[FOE_W_L2C] >> 16) & 0xffffU;
+     uint32_t fport = (found[FOE_W_IB2] >> 5) & 0xfU;
+@@ -498,8 +571,8 @@
+     out[p++] = (found[FOE_W_DMAC_HI] >> 16) & 0xffU;
+     out[p++] = (found[FOE_W_DMAC_HI] >> 8) & 0xffU;
+     out[p++] = found[FOE_W_DMAC_HI] & 0xffU;
+-    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 8) & 0xffU;
+-    out[p++] = found[FOE_W_VLAN2_DMAC_LO] & 0xffU;
++    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 24) & 0xffU;
++    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 16) & 0xffU;
+     /* SMAC */
+     out[p++] = (found[FOE_W_SMAC_HI] >> 24) & 0xffU;
+     out[p++] = (found[FOE_W_SMAC_HI] >> 16) & 0xffU;
+@@ -801,8 +874,12 @@
+     cpu_physical_memory_write(buf_addr, buf, size);
+     d.ctrl = cpu_to_le32(QDMA_DESC_DONE | ((uint32_t)size & QDMA_DESC_LEN_MASK));
+     uint32_t sptag = (s->rx_port >= 1 && s->rx_port <= 4) ? s->rx_port : 1U;
++    if (s->ppe_learn && size > 12 && buf[6] == 2 && buf[7] == 0 && buf[8] == 0 &&
++        buf[11] >= 1 && buf[11] <= 4) {
++        sptag = buf[11];        /* 02:00:00:xx:xx:0N sits behind lanN */
++    }
+     d.msg0 = cpu_to_le32(sptag << 14);
+-    d.msg1 = cpu_to_le32((0x10U << 20) | 0x7fffU);
++    d.msg1 = cpu_to_le32(s->ppe_rx_msg1);
+     cpu_physical_memory_write(daddr, &d, sizeof(d));
+ 
+     q->rx_dma_idx[0] = next;
+@@ -848,6 +925,27 @@
+     }
+ }
+ 
++static void en7523_ppe_real_wb_cb(void *opaque)
++{
++    EN7523EthState *s = opaque;
++    uint32_t le[16];
++
++    if (!s->ppe_real_wb_dst) {
++        memcpy(s->ppe_sram[0][s->ppe_real_wb_slot], s->ppe_real_wb, 64);
++    } else {
++        for (int k = 0; k < 16; k++) {
++            le[k] = cpu_to_le32(s->ppe_real_wb[k]);
++        }
++        cpu_physical_memory_write(s->ppe_real_wb_dst, le, 64);
++    }
++    if (s->ppe_trace) {
++        fprintf(stderr, "PPE_TRACE real-wb landed slot=%u dst=0x%lx live=%d\n",
++                s->ppe_real_wb_slot, (unsigned long)s->ppe_real_wb_dst,
++                (s->ppe_real_wb_dst & ~0xfffffUL) ==
++                (s->fe_regs[(PPE1_BASE + PPE_OFF_TB_BASE) >> 2] & ~0xfffffUL));
++    }
++}
++
+ static void en7523_ppe_wb_timer_cb(void *opaque)
+ {
+     EN7523PpeWbCtx *ctx = opaque;
+@@ -1250,6 +1348,8 @@
+                                           en7523_ppe_wb_timer_cb,
+                                           &s->ppe_wb_ctx[i]);
+     }
++    s->ppe_real_wb_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
++                                        en7523_ppe_real_wb_cb, s);
+ 
+     en7523_eth_connect_wan(s);
+     qemu_macaddr_default_if_unset(&s->conf.macaddr);
+@@ -1287,6 +1387,8 @@
+     DEFINE_PROP_BOOL("ppe-aging-wb", EN7523EthState, ppe_aging_wb, false),
+     DEFINE_PROP_BOOL("ppe-datapath", EN7523EthState, ppe_datapath, true),
+     DEFINE_PROP_BOOL("ppe-trace", EN7523EthState, ppe_trace, false),
++    DEFINE_PROP_BOOL("ppe-learn", EN7523EthState, ppe_learn, false),
++    DEFINE_PROP_UINT32("ppe-wb-real-ms", EN7523EthState, ppe_wb_real_ms, 0),
+     DEFINE_PROP_INT32("ppe-wb-delay-ms", EN7523EthState, ppe_wb_delay_ms, -1),
+     DEFINE_PROP_UINT32("ppe-wb-word0", EN7523EthState, ppe_wb_word0, 0x20000000U),
+     DEFINE_PROP_UINT32("ppe-wb-repeat", EN7523EthState, ppe_wb_repeat, 1),
+--- a/include/hw/misc/en7523_eth.h
++++ b/include/hw/misc/en7523_eth.h
+@@ -62,6 +62,13 @@
+     bool ppe_force_busy_stuck;
+     bool ppe_late_wb;       /* adverse: delayed DRAM WB */
+     bool ppe_aging_wb;      /* exp7: TB_CFG[11:6] aging WB without packet */
++    bool ppe_learn;         /* offer slots to the driver (UNBIND + FOE index) */
++    uint32_t ppe_rx_msg1;
++    uint32_t ppe_wb_real_ms;    /* land a real bound write-back this late */
++    QEMUTimer *ppe_real_wb_timer;
++    hwaddr ppe_real_wb_dst;
++    uint32_t ppe_real_wb_slot;
++    uint32_t ppe_real_wb[16];
+     bool ppe_datapath;      /* enable packet-level 64B FOE lookup/rewrite */
+     bool ppe_trace;
+     int32_t ppe_wb_delay_ms;/* -1 = sync on EN 0->1; >=0 = QEMUTimer delay */

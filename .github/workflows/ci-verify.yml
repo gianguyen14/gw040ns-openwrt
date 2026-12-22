@@ -57,6 +57,9 @@ jobs:
       - name: EN7523 HW NAT fail-closed preflight/disable sandbox (fake omcictl, sysfs, debugfs)
         run: bash tests/test_accel_preflight.sh
 
+      - name: EN7523 FOE table life cycle (real driver code, late write-backs, ASan)
+        run: bash tests/test_ppe_gate_source.sh
+
       - name: Overlay fallback guard (RAM overlay is reported, flash untouched)
         run: bash tests/test_overlay_guard.sh
 
