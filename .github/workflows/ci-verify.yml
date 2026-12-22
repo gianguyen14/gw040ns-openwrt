@@ -66,6 +66,9 @@ jobs:
           git -C /tmp/fstools checkout -q 2aa16407fdedb3f1e1b915879f4d6772c5fe896c
           sh scripts/test-overlay-recovery.sh /tmp/fstools
 
+      - name: PLOAM Popup handling after a signal loss (real filter code)
+        run: bash tests/test_ploam_popup.sh
+
       - name: Silicon evidence run sandbox (refusals, masking, stop conditions)
         run: bash tests/test_silicon_session.sh
 

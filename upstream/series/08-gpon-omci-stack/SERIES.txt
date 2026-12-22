@@ -46,3 +46,4 @@
 950-32-airoha-xpon-en7523-gpon-s1-sleep-window.patch
 950-37-airoha-eth-rcu-indexed-gpon-service-lookup.patch
 950-38-airoha-eth-percpu-xpon-dataplane-stats.patch
+950-45-airoha-xpon-ploam-forget-duplicates-in-o6.patch
