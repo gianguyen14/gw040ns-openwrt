@@ -44,9 +44,9 @@ evidence of S1 is already saved.
 All of S0 is read-only. Do not write these values to any public place if they
 include MAC, serial or credentials (they should not).
 
-## Stage S1 — RAM-boot diagnostic image (exp7), no GPON, no flow
+## Stage S1 — RAM-boot diagnostic image (rc1), no GPON, no flow
 
-Image: `gw040-ns-v1.3.0-exp7-diag-UNPUBLISHED` (SHA in `HW-NAT-OPEN-ISSUES.md`).
+Image: the rc1 RAM-boot image (SHA-256 in `RELEASE-v1.3.0-rc1.md`).
 Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
 
 | # | Command | Settles |
@@ -55,7 +55,7 @@ Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
 | S1.2 | `gw040ns-ppe-diag busy` | `BUSY` on an idle engine and how long it takes to clear after `EN=0` |
 | S1.3 | read `ppe_mtu_regs` (debugfs) after first offload init | MTU words the driver wrote; compare with S0.4 |
 | S1.4 | `devmem` readback of every register the driver writes in `hw_init` (list in `HW-NAT-OPEN-ISSUES.md`) | MMIO write-then-read for each, which register bits are read-only/ignored |
-| S1.5 | unbind / bind `airoha-eth` 3 times; `dmesg` | "FOE table kept for reuse" each time, no oops; `TB_BASE` readback equal across probes (same DMA address) |
+| S1.5 | unbind / bind `airoha-eth` 3 times; `dmesg` | "FOE table kept for reuse" each time, no oops; `TB_BASE` takes one of four addresses |
 | S1.6 | `echo 1 > .../en7523_age_off`, repeat S1.5 | A3 does not change the stop sequence's outcome with an empty table |
 
 ## Stage S2 — lab measurement (GPON in O5 on a test VLAN, UDP sender)

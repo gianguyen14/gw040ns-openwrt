@@ -298,3 +298,6 @@ on reprobe. SHA-256 `47f694d641068972552681917a391454efc9d731e1adb994e0ca2e1d51d
 read-only in the embedded DTB. H-01 stays BLOCKED for silicon.
 
 The single combined device procedure (S0 stock read-only, S1 RAM-boot, S2 lab arms A0..A3) is `docs/SILICON-SESSION-RUNBOOK.md`.
+
+rc1 (unpublished, full and RAM-boot image from a clean checkout): hashes in
+`docs/RELEASE-v1.3.0-rc1.md`. Supersedes exp7 for every measurement.

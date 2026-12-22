@@ -53,24 +53,19 @@ KSRC="${LINUX_SRC:-}"
 if [ -n "$KSRC" ] && [ -d "$KSRC/drivers/net/ethernet/airoha" ]; then
 	TMP_RT="$(mktemp -d /tmp/gw040ns-patch-rt.XXXXXX)"
 	trap 'rm -rf "$TMP_RT"' EXIT
-	mkdir -p "$TMP_RT/drivers/net/ethernet"
-	cp -a "$KSRC/drivers/net/ethernet/airoha" "$TMP_RT/drivers/net/ethernet/"
-
-	STACK=(
-		950-35-airoha-eth-en7523-xpon-wan-bql-minimum.patch
-		950-36-airoha-eth-per-subqueue-tx-completion-batching.patch
-		950-37-airoha-eth-rcu-indexed-gpon-service-lookup.patch
-		950-38-airoha-eth-percpu-xpon-dataplane-stats.patch
-		950-39-airoha-eth-qdma-rx-sync-len-optimization.patch
-	)
+	# everything from 950-35 to the top of the series: a patch can only be
+	# taken off when all later ones are off
+	mapfile -t STACK < <(cd "$PATCH_DIR" && ls 950-3[5-9]-*.patch 950-[4-9][0-9]-*.patch)
+	mapfile -t FILES < <(cd "$PATCH_DIR" && sed -nE 's#^\+\+\+ b/([^[:space:]]+).*#\1#p' "${STACK[@]}" | sort -u)
+	(cd "$KSRC" && tar cf - "${FILES[@]}") | tar xf - -C "$TMP_RT"
 	for ((i=${#STACK[@]}-1; i>=0; i--)); do
 		patch -d "$TMP_RT" -p1 -R --fuzz=0 -s < "$PATCH_DIR/${STACK[$i]}"
 	done
 	for p in "${STACK[@]}"; do
 		patch -d "$TMP_RT" -p1 --fuzz=0 -s < "$PATCH_DIR/$p"
 	done
-	diff -rq "$KSRC/drivers/net/ethernet/airoha" "$TMP_RT/drivers/net/ethernet/airoha"
-	echo "[PASS] Zero-fuzz (--fuzz=0) reverse + forward round-trip verified byte-identical for 950-35..950-39"
+	for f in "${FILES[@]}"; do cmp "$KSRC/$f" "$TMP_RT/$f"; done
+	echo "[PASS] Zero-fuzz (--fuzz=0) reverse + forward round-trip byte-identical for ${#STACK[@]} patches (${STACK[0]%%-airoha*} to ${STACK[-1]%%-airoha*}), ${#FILES[@]} files"
 else
 	echo "[INFO] Local Linux 6.18.54 build_dir not present; skipped live-tree --fuzz=0 round-trip check"
 fi
