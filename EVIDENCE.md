@@ -23,6 +23,8 @@ v1.3.0 has this label.
 | `VFS: Busy inodes after unmount of jffs2` at the end of a sysupgrade | console of a sysupgrade in the twin | v1.2.0 and rc2 commit `6ce260d` show it | kernel 962 |
 | NPU receive: a buffer kept after an error or a part goes back without a DMA sync | found by the twin side for the case without memory; `tests/test_npu_driver.sh` checks the ownership of every buffer | driver before the fix fails 4 tests | NPU driver |
 | A block marked bad at run time reads back as reserved, which counts as good, until the next boot (64 of 1024 blocks, 32-bit only) | UBSAN at boot; `tests/test_nand_bbt.sh` | the kernel's own mask gives 192 wrong entries of 5120 | kernel 963, after rc2 |
+| After the GPON driver is loaded again the ONU is device 1, user space asks for 0: no identity, no O5 | `hil_lifecycle.py`, from O5 | rc2 fails the first step | 950-50, after rc2 |
+| A PLOAM FIFO that ran full leaves a part of a message, all later ones are read shifted: O2 for good | `hil_omci_fuzz.py --ploam` | rc2 does not come back | 950-51, after rc2. The depth and the overflow of the real FIFO are not known |
 
 ## Experimental drivers
 
@@ -43,7 +45,7 @@ PROVE_LOCKING, DEBUG_ATOMIC_SLEEP, DMA_API_DEBUG, DEBUG_OBJECTS, SLUB_DEBUG_ON a
 DEBUG_LIST on the full image. `hil_flow.py`, `hil_gpon_flow.py`, `hil_wed.py`,
 `hil_overlay.py`, `hil_sysupgrade.py` and `hil_lifecycle.py` (drivers unloaded and
 loaded while the WAN interface goes up and down) end without a report about a driver of
-this port. Two reports about unmodified code are left:
+this port. Two reports about unmodified code are left (`hil_lifecycle.py` was run again after rc2, with the ONU in O5):
 
 - JFFS2: the mutex of a directory and of a file share a lockdep class, so `readdir` and
   a page fault look like a cycle. A directory is never mapped, so it cannot happen, but
@@ -52,9 +54,12 @@ this port. Two reports about unmodified code are left:
   32-bit kernel. Nothing here offloads HTB by default.
 
 KASAN and UBSAN (bounds, shift, bool, enum) on the full image, after rc2: the same tests
-and `hil_omci_fuzz.py` with 20,000 broken or hostile OMCI messages, of which 19,671 reached
-the driver. The ONU goes on answering, the kernel reports nothing. The first run found
-the bad block table (963).
+with `hil_lifecycle.py` starting from O5, and `hil_omci_fuzz.py` with 20,000 broken or hostile OMCI messages, of which 19,671 reached
+the driver. The ONU goes on answering, the kernel reports nothing. The same with random PLOAM
+(`--ploam`), on this kernel and on the lockdep one: after every 50 messages the ONU gets back to O5 and
+answers OMCI, also after the 60 s it stays dark when it is deactivated repeatedly. The first run found
+the bad block table (963). (`hil_lifecycle.py` on rc2 and on the lockdep kernel above
+still ran without optics data: there the GPON driver was loaded but did not find its device.)
 
 ## Regression runs
 

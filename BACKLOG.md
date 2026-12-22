@@ -5,10 +5,16 @@ Open work that needs no hardware, most important first. Done items move to
 
 | Pri | Task | Done when |
 |---|---|---|
-| 1 | Run the firmware workflow on GitHub without image upload, compare the hashes | same SHA-256 as the local builds, or every difference explained |
 | 1 | Read the twin side's answer to rc2, fix what it finds | issues closed |
-| 3 | Fewer wipes when many bound flows are removed at once | measured in the source harness, invariants still hold |
-| 3 | Boot time: NAND read, probe order, services | table before and after |
-| 2 | Backport of the overlay and upgrade fixes (960 to 962, guard, first-boot script, fstools 901) to a v1.2.x branch for the owner to approve | branch builds, `hil_overlay.py` passes |
-| 3 | GPON to LAN in the PPE (H-08): ingress GEM check | only after upload works on hardware |
-| 3 | Hardware LRO on EN7523 | after the baseline measurement |
+| 1 | Next candidate with the fixes made after rc2 (`CHANGELOG.md`), once that answer is in | clean build, full regression on the images |
+
+Waiting for a result from hardware or for the owner, not for work here:
+
+| Task | Waits for |
+|---|---|
+| Fewer wipes when many bound flows are removed at once | what the PPE does with a FIN: `destroy_not_bound` against `flush_runs` in step S1f. The twin's answer is a choice of the model |
+| Boot time: NAND read, probe order, services | a boot log of the board, times in the emulator mean nothing |
+| v1.2.1 with the fixes for lost settings and upgrades | the owner's decision to publish; the backport is ready |
+| GPON to LAN in the PPE (H-08): ingress GEM check | upload working on hardware |
+| Hardware LRO on EN7523 | the baseline measurement |
+| UBI for the settings | `docs/NAND-LAYOUT-DECISION.md` |

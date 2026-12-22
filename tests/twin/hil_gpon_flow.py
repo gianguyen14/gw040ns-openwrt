@@ -67,6 +67,27 @@ class Wan(threading.Thread):
                         b.sendall(whole)
 
 
+class Pon(threading.Thread):
+    """The same for the PON side (lines of JSON), to send PLOAM as the OLT"""
+
+    def __init__(self, path, olt):
+        super().__init__(daemon=True)
+        self.srv = socket.socket(socket.AF_UNIX); self.srv.bind(path); self.srv.listen(1)
+        self.olt, self.twin = olt, None
+
+    def run(self):
+        a, _ = self.srv.accept()
+        b = socket.socket(socket.AF_UNIX); b.connect(self.olt)
+        self.twin = a
+        while True:
+            for x, y in ((a, b), (b, a)):
+                if select.select([x], [], [], 0.01)[0]:
+                    d = x.recv(65536)
+                    if not d:
+                        return
+                    y.sendall(d)
+
+
 def ctrl(path, cmd):
     s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(path)
     s.sendall((json.dumps({"cmd": cmd}) + "\n").encode())
@@ -87,7 +108,7 @@ class Full(hf.Guest):
 def bring_up(a):
     """boot, identity, light: returns when the ONU is in O5 with its services"""
     td = tempfile.mkdtemp()
-    p = {n: os.path.join(td, n) for n in ("olt", "wan", "ctrl", "proxy", "cow", "bob")}
+    p = {n: os.path.join(td, n) for n in ("olt", "wan", "ctrl", "proxy", "pon", "cow", "bob")}
     bob = bytearray(512); bob[0x15c] = bob[0x170] = 3          # synthetic optics ID
     open(p["bob"], "wb").write(bob)
     olt = subprocess.Popen([sys.executable, "-u", a.olt, "--full-gpon", "--keep-los", "--serve", p["olt"],
@@ -96,8 +117,9 @@ def bring_up(a):
     while not all(os.path.exists(p[n]) for n in ("olt", "wan", "ctrl")):
         time.sleep(0.1)
     wan = Wan(p["proxy"], p["wan"]); wan.start()
+    wan.pon = Pon(p["pon"], p["olt"]); wan.pon.start()
     a.machine = "en7523-gw040ns,pdidr=2,hir=12,nand-image=%s,cow-file=%s,bob-file=%s" % (a.nand, p["cow"], p["bob"])
-    g = Full(a, ["-global", "en7523-xpon.olt-sock=" + p["olt"], "-global", "en7523-eth.wan-sock=" + p["proxy"]])
+    g = Full(a, ["-global", "en7523-xpon.olt-sock=" + p["pon"], "-global", "en7523-eth.wan-sock=" + p["proxy"]])
 
     def o5(secs=60):
         """O5 with the services provisioned"""

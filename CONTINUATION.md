@@ -5,7 +5,9 @@ Branch `feat/v1.3.0-hw-accel`. Read `GOAL.md` (target), `BACKLOG.md` (what is ne
 
 Images are not in the repository: `releases/gw040-ns-v1.3.0-rc*-UNPUBLISHED` next to
 it. rc1 is commit `c9d4f96`; its HW NAT must not be used (see `EVIDENCE.md`). rc2:
-`docs/RELEASE-v1.3.0-rc2.md`.
+`docs/RELEASE-v1.3.0-rc2.md` (commit `d11b870`). Fixes made since then are in
+`CHANGELOG.md` under "after v1.3.0-rc2" and have run in the twin on debug kernels, not yet
+in a candidate.
 
 ## Reproduce
 
@@ -18,6 +20,7 @@ python3 tests/twin/hil_late_wb.py --qemu QEMU --kernel Image --dtb DTB --expect 
 python3 tests/twin/hil_flow.py --qemu QEMU --kernel Image --dtb DTB          # needs qemu-ppe-learn.patch
 python3 tests/twin/hil_gpon_flow.py ... --olt olt_sim.py --nand NAND          # full image in slot B
 python3 tests/twin/hil_sysupgrade.py --qemu QEMU --nand NAND --old A.bin --new B.bin
+python3 tests/twin/hil_lifecycle.py, hil_omci_fuzz.py [--ploam]                # best on a KASAN or lockdep kernel
 python3 -I scripts/re/emu-whnat.py mt_whnat.ko             # own stock firmware
 ```
 

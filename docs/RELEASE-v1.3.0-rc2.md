@@ -47,20 +47,33 @@ No row here is a hardware result.
 | `hil_sysupgrade.py`: v1.2.0 to rc2, rc2 to rc2 | sysupgrade | settings kept over two boots, nothing written outside slot B |
 | `hil_sysupgrade.py`: rc2 to rc2 with `-n`; rc2 back to v1.2.0 | sysupgrade | defaults back; v1.2.0 comes up (it resets some settings, see the changelog) |
 | `hil_wed.py`: 200 rounds of the WED driver in the kernel, stand-in for mt7915e | sysupgrade | pass, no memory lost |
-| `hil_lifecycle.py`: drivers unloaded and loaded, network restarted | sysupgrade | pass |
+| `hil_lifecycle.py` as of that commit: Wi-Fi driver unloaded and loaded, network restarted | sysupgrade | pass. With the ONU in O5 the GPON driver does not come back after it was unloaded (fixed after rc2, `950-50`); nothing unloads it in normal use |
 | `hil_flow.py`, GPON, overlay, rc2 to rc2, WED and life cycle with lockdep, DMA and object debugging | debug build of the same source | no report about a driver of this port (`EVIDENCE.md`) |
 | Source tests, fuzzers, patch round trip | commit | pass |
 
 ## Reproducibility
 
-Commit `6ce260d`, built here and on a GitHub runner in different directories: same
-kernel configuration, and 1166 of 1174 files of the root file system are identical,
-all kernel modules included. The other eight: the signing key of the build, the two
-package database files, `iperf3`, `libiperf`, `libelf` and two prplMesh libraries. The three
-`iperf` and `elfutils` files are the same as well once both builds use the same directory. The prplMesh generator
-reads its input in the order of the host's file system. `hostapd_cli` can differ too: two
-variants of hostapd made the same package, and the last one won. The configuration after rc2
-builds only one.
+The same source was built on a second machine, a GitHub runner, in a directory of the same
+name (commit `0c35dfc`, which differs from rc2 in tests and the workflow only).
+
+| | Identical |
+|---|---|
+| Root file system of the sysupgrade image | 1168 of 1174 files, all kernel modules included |
+| Root file system of the RAM-boot image | 962 of 965 files |
+| OpenWrt and feed revisions, build configuration, manifest | yes |
+| Kernel configuration | all but the version of the Rust compiler found on the host (not used) and the user ID of the builder |
+
+The files that differ:
+
+- `public-key.pem` and the two files of the package database: OpenWrt makes a signing key for
+  each build tree.
+- `hostapd_cli`: two variants of hostapd made the same package, and the last one won. The
+  configuration after rc2 builds only one.
+- `libtlvf`, `libbtlvf` (prplMesh): the same in every build on one machine. Their
+  generator reads its input in the order of the host's file system, which is the likely
+  reason.
+
+`iperf3`, `libiperf` and `libelf` also depend on the name of the build directory.
 
 ## Before anyone calls this stable
 

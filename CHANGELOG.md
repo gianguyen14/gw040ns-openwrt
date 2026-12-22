@@ -4,6 +4,8 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 
 ## [after v1.3.0-rc2]
 
+- **GPON down until the next reboot after the driver was loaded again (`950-50`):** the ONU got a new device number, and `omcictl` and the web interface went on asking for the old one. The serial number was not applied.
+- **GPON stuck in O2 after a burst of PLOAM messages during a restart (`950-51`):** a partly filled FIFO shifted every later message. Seen in the twin; whether the hardware can get there is not known.
 - **Bad blocks found at run time (`963`):** one block in sixteen that was marked bad while the system ran was still taken for good until the next boot, because the old status was not cleared where an entry crosses a 32-bit word. The mark on the flash itself was always written. The code is from mainline; rc2 and v1.2.0 have it.
 - Build: `wpad-mbedtls` is no longer built next to `wpad-openssl`. Both made a `hostapd-utils` package and it was chance which one got into the image.
 

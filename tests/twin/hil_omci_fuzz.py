@@ -7,14 +7,18 @@ must have nothing to say. Meant for a kernel with KASAN and UBSAN.
 
 "Reboot" is left out: the ONU does what it is told there.
 
+With --ploam the same with PLOAM: every message type, for this ONU, for all and for
+others, with random contents. The ONU may leave O5 at any time, as it is told; afterwards
+the driver is loaded again and has to come back to O5.
+
 usage: hil_omci_fuzz.py --qemu QEMU --olt olt_sim.py --kernel Image --dtb DTB --nand NAND
                         [--count N] [--seed N]
 MODEL-TESTED only."""
-import argparse, os, random, struct, sys, time
+import argparse, json, os, random, struct, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hil_flow as hf, hil_gpon_flow as gp
 
-OMCC = 87
+ONU = OMCC = 87
 CREATE, DELETE, SET, GET, UPLOAD, UPLOAD_NEXT, RESET = 4, 6, 8, 9, 13, 14, 15
 REBOOT = 25
 ACTIONS = [a for a in range(32) if a != REBOOT]
@@ -77,15 +81,16 @@ def main():
     ap = argparse.ArgumentParser()
     for o in ("qemu", "olt", "kernel", "dtb", "nand"):
         ap.add_argument("--" + o, required=True)
+    ap.add_argument("--ploam", action="store_true")
     ap.add_argument("--count", type=int, default=20000); ap.add_argument("--seed", type=int, default=7523)
     a = ap.parse_args()
     a.one_port, errs = True, []
     ok = lambda c, w: hf.expect(errs, c, w)
     g, wan, olt, p, o5 = gp.bring_up(a)
-    gen = Gen(a.seed)
+    gen, gem = Gen(a.seed), OMCC
 
     def put(m):
-        wan.twin.sendall(struct.pack("<III", len(m), 1 << 30 | 1 << 8 | OMCC << 14, 2 << 20 | 0x7fff) + m)
+        wan.twin.sendall(struct.pack("<III", len(m), 1 << 30 | 1 << 8 | gem << 14, 2 << 20 | 0x7fff) + m)
 
     def alive(tries=10):
         """does it answer a Get of ONT-G?"""
@@ -97,9 +102,47 @@ def main():
                 return True
         return False
     done = 0
-    try:
-        ok(alive(), "no answer before the test")
-        while done < a.count and not errs:
+
+    def ploam():
+        """a random message; the types a G.984 OLT sends are 1 to 24"""
+        r = gen.r
+        body = r.choice((r.randbytes(10), bytes(10), b"\xff" * 10, bytes([r.getrandbits(8)]) + bytes(9)))
+        m = bytes([r.choice((ONU, ONU, 0xff, r.getrandbits(8))), r.randrange(1, 25) if r.random() < .95 else r.getrandbits(8)]) + body
+        for _ in range(r.choice((1, 1, 3))):
+            wan.pon.twin.sendall((json.dumps({"type": "ploamd", "words": list(struct.unpack("!3I", m))}) + "\n").encode())
+
+    def fuzz_ploam():
+        """a.count messages, 50 at a time from O5 on; then activate again"""
+        nonlocal gem
+        states, n = {}, 0
+        while n < a.count and not errs:
+            for i in range(50):
+                ploam(); n += 1
+                if i % 5 == 4:
+                    g.pump(0.02)
+            g.pump(1)
+            m = hf.re.search(r"state:\s*(\d+)", g.sh("omcictl status"))
+            k = "O" + m[1] if m else "?"
+            states[k] = states.get(k, 0) + 1
+            ok(g.val("dmesg | grep -cE '%s'" % hf.COMPLAINT) == "0", "kernel complaint within 50 messages before %d, seed %d" % (n, a.seed))
+            gp.ctrl(p["ctrl"], "los"); g.pump(3); gp.ctrl(p["ctrl"], "restore")
+            if not o5(100):              # 60 s dark after repeated deactivation
+                # a disabled serial number stays disabled
+                states["driver loaded again"] = states.get("driver loaded again", 0) + 1
+                gp.ctrl(p["ctrl"], "los"); g.pump(2)
+                g.sh("rmmod airoha_xpon; modprobe airoha-xpon; sleep 2; /etc/init.d/rpcd restart; sleep 4; omcictl apply; sleep 4; ip link set eth1 up; sleep 6", 120)
+                gp.ctrl(p["ctrl"], "restore")
+                ok(o5(90), "not back in O5 after %d messages, seed %d: %s" % (n, a.seed, g.sh("omcictl status | head -20; dmesg | tail -15")))
+            # the simulated OLT takes over the OMCC port the ONU has, also from our messages
+            m = hf.re.search(r"gem-port:\s*(\d+)", g.sh("omcictl status"))
+            gem = int(m[1]) if m else OMCC
+            ok(errs or alive(), "in O5, but no answer on the OMCC, within 50 messages before %d, seed %d: %s" % (
+                n, a.seed, "" if errs else g.sh("omcictl status | head -45; dmesg | grep -vE 'phy:|OAM|M12|SCU' | tail -40")))
+        print("  %d PLOAM messages; after 50 each: %s" % (n, ", ".join("%s %d" % x for x in sorted(states.items()))))
+
+    def fuzz_omci():
+        nonlocal done
+        while done < a.count:
             for _ in range(500):
                 put(gen.one()); done += 1
                 if done % 5 == 0:
@@ -107,14 +150,20 @@ def main():
             ok(alive(), "no answer after %d messages, seed %d" % (done, a.seed))
             n = g.val("dmesg | grep -cE '%s'" % hf.COMPLAINT)
             ok(n == "0", "kernel complaint within 500 messages before %d, seed %d" % (done, a.seed))
+            if errs:
+                return
         t = g.sh("omcictl status")
         print("  %d messages; %s" % (done, ", ".join(" ".join(l.split()) for l in t.splitlines() if "rx" in l.lower() or "error" in l.lower())[:300]))
         put(gen.base(RESET, 2, 0, b""))
         ok(alive(), "no answer after a MIB reset")
         ok("RC=0" in g.sh("omcictl apply; echo RC=$?"), "omcictl apply")
+    try:
+        ok(alive(), "no answer before the test")
+        if not errs:
+            (fuzz_ploam if a.ploam else fuzz_omci)()
     finally:
         g.close(); olt.kill(); errs += hf.KLOG
-    print("%s OMCI fuzz%s\nRESULT %s (MODEL-TESTED)" % (("FAIL", "".join("\n  - " + e for e in errs), "FAIL") if errs else ("PASS", "", "PASS")))
+    print("%s fuzz%s\nRESULT %s (MODEL-TESTED)" % (("FAIL", "".join("\n  - " + e for e in errs), "FAIL") if errs else ("PASS", "", "PASS")))
     return 1 if errs else 0
 
 

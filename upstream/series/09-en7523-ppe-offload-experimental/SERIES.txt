@@ -9,3 +9,5 @@
 950-47-net-airoha-en7523-npu-kconfig.patch
 950-48-net-airoha-ppe-rcu-flow-lookup.patch
 950-49-airoha-eth-xpon-locking.patch
+950-50-net-xpon-omci-reuse-device-number.patch
+950-51-airoha-xpon-realign-ploam-fifo.patch
