@@ -20,5 +20,15 @@ run "tmpfs /overlay tmpfs rw 0 0" 1; [ -e "$f" ] && [ ! -s "$T/calls" ] && grep 
 echo "ok fstools recovery: reported, not mounted twice"
 run "/dev/root / squashfs ro 0 0" 0; [ -e "$f" ] && grep -q ramoverlay "$T/calls"
 echo "ok no overlay at all: RAM fallback"
+P=overlay/target/linux/airoha/base-files/lib/upgrade/platform.sh
+sed "s#/tmp/\.#$T/tmp/.#g" "$P" >"$T/platform.sh"
+check() { sh -c ". '$T/platform.sh'; board_name() { echo vnpt,gw040-ns; }; gw040ns_check_hdr2_image() { return 0; }
+	platform_check_image x" 2>"$T/err"; }
+rm -f "$T"/tmp/.??*; check
+echo "ok upgrade allowed with a persistent overlay"
+for m in .gw040ns-overlay-fallback .fstools-overlay-recovery; do
+	: >"$T/tmp/$m"; ! check; grep -q "in RAM" "$T/err"; rm "$T/tmp/$m"
+done
+echo "ok upgrade refused while the overlay is in RAM"
 ! grep -vE '^#' "$G" | grep -qE 'erase|firstboot|jffs2reset|mtd '
 echo "[PASS] overlay guard"
