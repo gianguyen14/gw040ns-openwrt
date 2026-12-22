@@ -502,3 +502,16 @@ dmesg | grep -m5 'get reg error'       # which addresses (reg=0x%08X)
 ```
 Expected: count 0 (§9). A non-zero count would mean the load-time patch value
 is not what §9 infers.
+
+## 12. Other-SoC source search (exp7)
+
+No vendor `hw_nat` / `ra_hwnat_*` GPL source was found by web search (two
+rounds, including EN7512/EN7521/EN7523 and `TCSUPPORT_RA_HWNAT` terms).
+The only public EcoNet-side code that mentions the PPE is the net-next
+EN751221/EN7528 Ethernet series (Sep 2026): its patch 2/2 says "PPE is not
+supported at this time" and only maps the windows `0x1fb50c00-0x1fb51000`
+(PPE), `0x1fb52000-0x1fb52400` (PPE accounting) and `0x1fb52400-0x1fb54000`
+(unused), with RX descriptor `ppe_entry` bits 13..0 and `ETX_FPORT_PPE = 4`.
+Those match our PPE offsets (`FE+0xe00..` falls in the first window) and the
+port number 4 used by the stock steering; they give no register fields. The
+series' later review replies and patch 1/2 were not read (`UNVERIFIED`).
