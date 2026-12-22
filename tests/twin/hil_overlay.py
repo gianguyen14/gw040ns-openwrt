@@ -121,8 +121,8 @@ def main():
     # --- first block erased
     p = fl.pages()
     empty = lambda b: all(d[:PAGE] == b"\xff" * PAGE for _, d in fl.block(b, p))
-    if empty(first):
-        errs.append("the first block is empty already, nothing to show")
+    if all(d == b"\xff" * RAW for _, d in fl.block(first, p)):
+        errs.append("the first block had no clean marker already, nothing to show")
     free = [b for b in range(first + 1, first + nblk) if empty(b)]
     if not free:
         errs.append("no free block")

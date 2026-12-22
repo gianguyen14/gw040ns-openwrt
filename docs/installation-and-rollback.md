@@ -129,6 +129,17 @@ Nếu mất điện đột ngột làm phân vùng JFFS2 (`rootfs_data`, `mtd6`)
 - Hook preinit `/lib/preinit/81_gw040ns_overlay_guard` **tuyệt đối không tự động xóa (`firstboot`) cấu hình người dùng**.
 - Thay vào đó, hệ thống tự chuyển sang `ramoverlay` tạm (tạo cờ `/tmp/.gw040ns-overlay-fallback`) để LAN `192.168.1.1`, DHCP, SSH và LuCI vẫn truy cập được, đồng thời đưa `gw040ns-gpon-guard` vào GPON Safe Mode (đèn Power nhấp nháy chậm `500ms`, đèn LOS nhấp nháy nhanh `150ms`) để bạn kiểm tra log hoặc sao lưu/sửa lỗi chủ động.
 
+**Biết overlay đang nằm trong RAM hay trên NAND (từ v1.3.0-rc2):**
+```sh
+grep ' /overlay ' /proc/mounts                 # /dev/mtdblockN ... jffs2 = trên NAND
+ls /tmp/.gw040ns-overlay-fallback 2>/dev/null  # có file này = đang chạy trong RAM
+```
+Khi overlay nằm trong RAM, mọi thay đổi mất sau khi khởi động lại, và `sysupgrade` sẽ từ chối: nâng cấp lúc này sẽ ghi đè cấu hình thật trên NAND bằng cấu hình tạm trong RAM. Sao lưu phân vùng trước, chép file ra ngoài, rồi mới dùng `sysupgrade -F`:
+```sh
+N=$(sed -n 's/^mtd\([0-9]*\):.*"rootfs_data".*/\1/p' /proc/mtd)
+dd if=/dev/mtdblock$N of=/tmp/rootfs_data.bin
+```
+
 ### 6.2. Vào OpenWrt Failsafe Thủ công (Đã xác minh trên phần cứng thật)
 Nếu bạn cấu hình sai mạng/firewall dẫn đến mất kết nối LAN/Wi-Fi:
 1. Cắm dây mạng trực tiếp từ máy tính vào **cổng LAN 1** của GW040-NS *(Failsafe chỉ lắng nghe trên **LAN 1**, không dùng LAN 2–4)*.

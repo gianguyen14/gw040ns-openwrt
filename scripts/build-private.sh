@@ -13,12 +13,14 @@
 #       checks the hash of every file it takes from there
 #   -c  results of an earlier build: compare afterwards
 #   -k  keep the build directory (about 20 GB)
+#   -p  version: also make the package for hand-over in OUT_DIR/package. COMMIT
+#       must be HEAD and the work tree clean
 set -euo pipefail
-usage() { sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-R=HEAD W= OUT= DL= CMP= KEEP=
-while getopts r:w:o:d:c:kh f; do case $f in
+usage() { sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+R=HEAD W= OUT= DL= CMP= KEEP= VER=
+while getopts r:w:o:d:c:p:kh f; do case $f in
 	r) R=$OPTARG;; w) W=$OPTARG;; o) OUT=$OPTARG;; d) DL=$(realpath "$OPTARG");;
-	c) CMP=$(realpath "$OPTARG");; k) KEEP=1;; *) usage;; esac; done
+	c) CMP=$(realpath "$OPTARG");; k) KEEP=1;; p) VER=$OPTARG;; *) usage;; esac; done
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 REV=$(git -C "$REPO" rev-parse --verify "$R^{commit}")
 W=${W:-$PWD/build-${REV:0:12}}; OUT=${OUT:-$W-out}
@@ -56,6 +58,7 @@ step "patches on the built kernel" env LINUX_SRC="$K" bash "$W/src/tests/test_pa
 step "driver tests on the built kernel" env LINUX_SRC="$K" bash "$W/src/tests/test_ppe_gate_source.sh"
 cp "$W"/images/* "$OUT/"
 bash "$W/src/scripts/build-evidence.sh" "$W/openwrt" "$W/images" "$OUT/evidence"
+[ -z "$VER" ] || step "package $VER" bash "$REPO/scripts/package-rc.sh" "$W/openwrt" "$W/images" "$OUT/package" "$VER"
 date -u +"end %FT%TZ" >>"$OUT/build.txt"
 chmod -R go-rwx "$OUT"
 [ -n "$KEEP" ] || rm -rf "$W"
