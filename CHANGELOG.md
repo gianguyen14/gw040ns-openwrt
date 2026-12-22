@@ -2,6 +2,10 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [after v1.3.0-rc2]
+
+- Build: `wpad-mbedtls` is no longer built next to `wpad-openssl`. Both made a `hostapd-utils` package and it was chance which one got into the image.
+
 ## [v1.3.0-rc2] - not released, not run on hardware
 
 HW NAT of rc1 must not be used: see the first two entries.

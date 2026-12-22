@@ -57,7 +57,10 @@ Commit `6ce260d`, built here and on a GitHub runner in different directories: sa
 kernel configuration, and 1166 of 1174 files of the root file system are identical,
 all kernel modules included. The other eight: the signing key of the build, the two
 package database files, `iperf3`, `libiperf`, `libelf` and two prplMesh libraries. The three
-`iperf` and `elfutils` files are the same as well once both builds use the same directory.
+`iperf` and `elfutils` files are the same as well once both builds use the same directory. The prplMesh generator
+reads its input in the order of the host's file system. `hostapd_cli` can differ too: two
+variants of hostapd made the same package, and the last one won. The configuration after rc2
+builds only one.
 
 ## Before anyone calls this stable
 
