@@ -17,6 +17,14 @@ v1.3.0 has this label.
 | Overlay taken for empty after a power cut, defaults written over the settings | `scripts/test-overlay-recovery.sh` | source without 901 fails | fstools 901 |
 | The first boot's settings are lost: the guard stacks a second RAM overlay | `hil_overlay.py` on the image; found by the twin side as well | rc1 image loses them | overlay guard |
 | JFFS2 clean marker breaks the ECC of the first page: `-74` at the next mount | `hil_overlay.py`; seen on a GW040-NS with v1.2.0 (`HW`); datasheet W25N01KVxxxE rev. A, 7.2.4 | rc1 image loses the settings | kernel 960, 961 |
+| The diagnostics of the silicon session refused to run, once they could see the GPON port | `hil_late_wb.py` on a first rc2 build (not handed out) | that build fails | 950-46 |
+
+## Experimental drivers
+
+| Driver | Shown by |
+|---|---|
+| WED | `tests/test_wed_driver.sh` (user space, error paths); `hil_wed.py`: 52 rounds of attach, rings, start, station flush, chip reset, detach in the real kernel, no warning, memory constant |
+| NPU host side | `tests/test_npu_driver.sh` only: a stand-in NPU, not the vendor firmware |
 
 ## Runs on hardware that explain a defect
 

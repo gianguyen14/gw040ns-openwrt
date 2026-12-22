@@ -58,6 +58,14 @@ struct mutex { int held; };
 #define mutex_init(m) ((m)->held = 0)
 #define mutex_lock(m) (assert(!(m)->held), (m)->held = 1)
 #define mutex_unlock(m) (assert((m)->held), (m)->held = 0)
+typedef struct mutex spinlock_t;
+#define spin_lock_init mutex_init
+#define spin_lock_bh mutex_lock
+#define spin_unlock_bh mutex_unlock
+struct work_struct { bool pending; void (*fn)(struct work_struct *); };
+#define INIT_WORK(w, f) ((w)->pending = false, (w)->fn = (f))
+#define schedule_work(w) ((w)->pending = true)
+#define cancel_work_sync(w) ((w)->pending = false)
 #define lockdep_assert_held(m) assert((m)->held)
 
 /* memory: count what is alive */

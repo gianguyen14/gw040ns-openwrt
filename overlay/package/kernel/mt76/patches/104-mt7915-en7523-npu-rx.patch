@@ -5,11 +5,35 @@ Optional (npu_enable=1, default 0) and only built with the EN7523 NPU driver.
 The NPU gets the two RX data rings of a MT7916 and returns the frames through
 rings of its own; it is told about stations and block ack sessions. The rings
 of this driver stay allocated. Any reset of the DMA stops the NPU and uses them
-again. BAR frames are not passed on yet: a hole in a session that a BAR would
-close is closed by the timeout of the firmware.
+again.
 
 Not verified on hardware.
 
+--- a/agg-rx.c
++++ b/agg-rx.c
+@@ -137,6 +137,9 @@
+ 	if (!tid)
+ 		return;
+ 
++	if (tid->dev->drv->rx_bar)
++		tid->dev->drv->rx_bar(tid->dev, wcid, tidno, seqno);
++
+ 	spin_lock_bh(&tid->lock);
+ 	if (!tid->stopped) {
+ 		mt76_rx_aggr_release_frames(tid, frames, seqno);
+--- a/mt76.h
++++ b/mt76.h
+@@ -577,6 +577,10 @@
+ 
+ 	void (*rx_poll_complete)(struct mt76_dev *dev, enum mt76_rxq_id q);
+ 
++	/* optional: BAR for a running session, softirq context */
++	void (*rx_bar)(struct mt76_dev *dev, struct mt76_wcid *wcid, u8 tid,
++		       u16 ssn);
++
+ 	void (*rx_rro_ind_process)(struct mt76_dev *dev, void *data);
+ 	int (*rx_rro_add_msdu_page)(struct mt76_dev *dev, struct mt76_queue *q,
+ 				    dma_addr_t p, void *data);
 --- a/mt7915/dma.c
 +++ b/mt7915/dma.c
 @@ -306,6 +306,10 @@
@@ -102,6 +126,16 @@ Not verified on hardware.
  
  mt7915e-$(CONFIG_NL80211_TESTMODE) += testmode.o
  mt7915e-$(CONFIG_MT798X_WMAC) += soc.o
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -930,6 +930,7 @@
+ 		.tx_prepare_skb = mt7915_tx_prepare_skb,
+ 		.tx_complete_skb = mt76_connac_tx_complete_skb,
+ 		.rx_skb = mt7915_queue_rx_skb,
++		.rx_bar = mt7915_npu_rx_bar,
+ 		.rx_check = mt7915_rx_check,
+ 		.rx_poll_complete = mt7915_rx_poll_complete,
+ 		.sta_add = mt7915_mac_sta_add,
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
 @@ -262,6 +262,7 @@
@@ -112,7 +146,7 @@ Not verified on hardware.
  	struct mt7915_reg_desc reg;
  	u8 q_id[MT7915_MAX_QUEUE];
  	u32 q_int_mask[MT7915_MAX_QUEUE];
-@@ -478,6 +479,23 @@
+@@ -478,6 +479,26 @@
  void mt7915_dma_prefetch(struct mt7915_dev *dev);
  void mt7915_dma_cleanup(struct mt7915_dev *dev);
  int mt7915_dma_reset(struct mt7915_dev *dev, bool force);
@@ -123,8 +157,11 @@ Not verified on hardware.
 +void mt7915_npu_sta(struct mt7915_dev *dev, struct mt7915_sta *msta);
 +void mt7915_npu_rx_ba(struct mt7915_dev *dev, struct mt7915_sta *msta, u16 tid,
 +		      u16 ssn, u16 size);
++void mt7915_npu_rx_bar(struct mt76_dev *mdev, struct mt76_wcid *wcid, u8 tid,
++		       u16 ssn);
 +#else
 +#define MT7915_NPU_MAX_WCID	MT7915_WTBL_STA
++#define mt7915_npu_rx_bar	NULL
 +static inline void mt7915_npu_init(struct mt7915_dev *dev) { }
 +static inline void mt7915_npu_stop(struct mt7915_dev *dev) { }
 +static inline void mt7915_npu_sta(struct mt7915_dev *dev,
@@ -138,7 +175,7 @@ Not verified on hardware.
  void mt7915_init_txpower(struct mt7915_phy *phy);
 --- /dev/null
 +++ b/mt7915/npu.c
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,141 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/* RX data rings through the NPU of the EN7523. Experimental, not verified on
 + * hardware, off unless npu_enable=1. The driver's own rings stay as they are and
@@ -267,5 +304,16 @@ Not verified on hardware.
 +	if (npu)
 +		en7523_npu_rx_ba(npu, msta->vif->phy->mt76->band_idx,
 +				 msta->wcid.idx, tid, ssn, size);
++}
++
++void mt7915_npu_rx_bar(struct mt76_dev *mdev, struct mt76_wcid *wcid, u8 tid,
++		       u16 ssn)
++{
++	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
++	struct en7523_npu *npu = READ_ONCE(dev->npu);
++
++	/* the NPU object outlives dev->npu, see en7523_npu_stop() */
++	if (npu)
++		en7523_npu_rx_bar(npu, wcid->phy_idx, wcid->idx, tid, ssn);
 +}
 +#endif

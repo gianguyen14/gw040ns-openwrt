@@ -14,8 +14,41 @@ module: vlan2 at byte 52). The model had them the other way round.
 W25N01KV: User Data I, the spare bytes in the ECC codeword, is 804h-80Fh; 802h and
 803h have no ECC (datasheet W25N01KVxxxE rev. A, 7.2.4).
 
+hw/arm: wed-base=0x1fa02000 brings both WEDs and WDMAs at the addresses of the stock
+device tree, above the generic stub, and memory behind the first 2 MiB of both PCIe
+windows.
+
 Applies to the QEMU tree of the twin at 7f1664b.
 
+--- a/hw/arm/en7523.c
++++ b/hw/arm/en7523.c
+@@ -434,8 +434,24 @@
+     if (s->wed_base) {
+         s->wed = qdev_new(TYPE_EN7523_WED);
+         sysbus_realize_and_unref(SYS_BUS_DEVICE(s->wed), &error_fatal);
+-        sysbus_mmio_map(SYS_BUS_DEVICE(s->wed), 0, s->wed_base);
+-        sysbus_mmio_map(SYS_BUS_DEVICE(s->wed), 1, s->wed_base + EN7523_WED_SIZE);
++        /* above the generic stub of this bus */
++        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(s->wed), 0, s->wed_base, 1);
++        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(s->wed), 1,
++                                s->wed_base == 0x1fa02000U ? 0x1fa06000U : s->wed_base + EN7523_WED_SIZE, 1);
++        if (s->wed_base == 0x1fa02000U) {
++            /* real addresses: second WED, and memory behind the first 2 MiB of
++             * both PCIe windows, so that a driver can use a BAR there */
++            static MemoryRegion win[2];
++            DeviceState *w1 = qdev_new(TYPE_EN7523_WED);
++            MemoryRegion *sysmem = get_system_memory();
++            sysbus_realize_and_unref(SYS_BUS_DEVICE(w1), &error_fatal);
++            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(w1), 0, 0x1fa03000U, 1);
++            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(w1), 1, 0x1fa06400U, 2);
++            for (int i = 0; i < 2; i++) {
++                memory_region_init_ram(&win[i], NULL, i ? "pcie-win1" : "pcie-win0", 2 * MiB, &error_fatal);
++                memory_region_add_subregion_overlap(sysmem, i ? 0x22000000U : 0x20000000U, &win[i], 1);
++            }
++        }
+     }
+ 
+     /* EN7523 FE + PPE1/2 (64B/80B) + QDMA0/QDMA1 + NIC backend */
 --- a/hw/misc/en7523_eth.c
 +++ b/hw/misc/en7523_eth.c
 @@ -89,7 +89,7 @@

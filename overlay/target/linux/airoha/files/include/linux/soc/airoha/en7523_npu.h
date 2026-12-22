@@ -39,6 +39,8 @@ int en7523_npu_rx_enable(struct en7523_npu *npu);
 int en7523_npu_sta_flush(struct en7523_npu *npu, int band, u16 wcid);
 int en7523_npu_rx_ba(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
 		     u16 ssn, u16 size);
+void en7523_npu_rx_bar(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
+		       u16 ssn);
 void en7523_npu_stop(struct en7523_npu *npu);
 #else
 static inline struct en7523_npu *
@@ -68,6 +70,11 @@ static inline int en7523_npu_rx_ba(struct en7523_npu *npu, int band, u16 wcid,
 				   u8 tid, u16 ssn, u16 size)
 {
 	return -ENODEV;
+}
+
+static inline void en7523_npu_rx_bar(struct en7523_npu *npu, int band, u16 wcid,
+				     u8 tid, u16 ssn)
+{
 }
 
 static inline void en7523_npu_stop(struct en7523_npu *npu)

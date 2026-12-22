@@ -41,6 +41,8 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/soc/airoha/en7523_npu.h>
+#include <linux/spinlock.h>
+#include <linux/workqueue.h>
 #include <net/page_pool/helpers.h>
 
 #define NPU_FW_RV32		"airoha/en7523_npu_rv32.bin"
@@ -86,6 +88,7 @@
 #define NPU_SET_DEL_STA		6
 #define NPU_SET_PKT_BUF_ADDR	8
 #define NPU_SET_FORCE_TO_CPU	12
+#define NPU_SET_BAR		14	/* 16 in the enum of airoha_offload.h */
 /* "get" commands */
 #define NPU_GET_RXDESC_BASE	4
 
@@ -93,6 +96,7 @@
 #define NPU_BA_WCID		GENMASK(10, 3)
 #define NPU_BA_SIZE		GENMASK(19, 11)
 #define NPU_BA_SSN		GENMASK(31, 20)
+#define NPU_BAR_SSN		GENMASK(22, 11)
 
 struct npu_mbox_msg {
 	__le32 op;
@@ -138,6 +142,13 @@ struct npu_rx_ring {
 	u32 drops;
 };
 
+/* BAR frames arrive in NAPI context, the mailbox sleeps */
+#define NPU_BAR_QUEUE		32
+struct npu_bar {
+	u8 band;
+	u32 arg;
+};
+
 struct en7523_npu {
 	struct device *dev;
 	void __iomem *base;
@@ -148,6 +159,11 @@ struct en7523_npu {
 	struct mutex lock;	/* mailbox and state */
 	struct npu_mbox_msg *msg;
 	dma_addr_t msg_dma;
+
+	struct work_struct bar_work;
+	spinlock_t bar_lock;	/* the queue below */
+	struct npu_bar bar[NPU_BAR_QUEUE];
+	unsigned int bar_head, bar_tail;
 
 	struct net_device *napi_dev;
 	struct npu_rx_ring ring[EN7523_NPU_BANDS];
@@ -674,6 +690,50 @@ int en7523_npu_rx_ba(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
 }
 EXPORT_SYMBOL_GPL(en7523_npu_rx_ba);
 
+static void npu_bar_work(struct work_struct *work)
+{
+	struct en7523_npu *npu = container_of(work, struct en7523_npu, bar_work);
+	struct npu_bar b;
+
+	for (;;) {
+		spin_lock_bh(&npu->bar_lock);
+		if (npu->bar_tail == npu->bar_head) {
+			spin_unlock_bh(&npu->bar_lock);
+			return;
+		}
+		b = npu->bar[npu->bar_tail++ % NPU_BAR_QUEUE];
+		spin_unlock_bh(&npu->bar_lock);
+
+		mutex_lock(&npu->lock);
+		npu_set(npu, b.band, NPU_SET_BAR, b.arg);
+		mutex_unlock(&npu->lock);
+	}
+}
+
+/* Any context. A BAR that does not fit is dropped: the session then waits for
+ * the timeout of the firmware, as after a BAR lost on the air.
+ */
+void en7523_npu_rx_bar(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
+		       u16 ssn)
+{
+	if (band < 0 || band >= EN7523_NPU_BANDS ||
+	    wcid >= EN7523_NPU_MAX_WCID || tid > 7 || READ_ONCE(npu->dead))
+		return;
+
+	spin_lock_bh(&npu->bar_lock);
+	if (npu->bar_head - npu->bar_tail < NPU_BAR_QUEUE) {
+		npu->bar[npu->bar_head++ % NPU_BAR_QUEUE] = (struct npu_bar) {
+			.band = band,
+			.arg = FIELD_PREP(NPU_BA_TID, tid) |
+			       FIELD_PREP(NPU_BA_WCID, wcid) |
+			       FIELD_PREP(NPU_BAR_SSN, ssn),
+		};
+		schedule_work(&npu->bar_work);
+	}
+	spin_unlock_bh(&npu->bar_lock);
+}
+EXPORT_SYMBOL_GPL(en7523_npu_rx_bar);
+
 /* The Wi-Fi driver takes its rings back. There is no known way to ask the
  * firmware to stop, so the cores are switched off. That this ends every access
  * to memory is not proven: the rings and buffers stay allocated.
@@ -707,6 +767,7 @@ void en7523_npu_stop(struct en7523_npu *npu)
 	npu->running = false;
 	WRITE_ONCE(npu->dead, true);
 	mutex_unlock(&npu->lock);
+	cancel_work_sync(&npu->bar_work);	/* not under the lock it takes */
 
 	dev_info(npu->dev, "stopped, not started again before a reboot\n");
 	put_device(npu->dev);
@@ -725,6 +786,8 @@ static int en7523_npu_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	npu->dev = dev;
 	mutex_init(&npu->lock);
+	spin_lock_init(&npu->bar_lock);
+	INIT_WORK(&npu->bar_work, npu_bar_work);
 
 	npu->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(npu->base))

@@ -294,6 +294,26 @@ static void t_mailbox_errors(void)
 			en7523_npu_stop(npu); CHECK(deaths == !refuse);
 		}
 }
+static void t_bar(void)
+{
+	int n;
+
+	up(); n = fw.cmds;
+	en7523_npu_rx_bar(npu, 1, 200, 5, 0xabc);
+	CHECK(fw.cmds == n);			/* nothing from atomic context */
+	npu->bar_work.pending = false; npu->bar_work.fn(&npu->bar_work);
+	CHECK(fw.cmds == n + 1 && fw.log[n][0] == (0x1100 | 14) && fw.log[n][1] == (5 | 200 << 3 | 0xabc << 11));
+	en7523_npu_rx_bar(npu, 0, 256, 0, 0); en7523_npu_rx_bar(npu, 0, 1, 8, 0); en7523_npu_rx_bar(npu, 2, 1, 0, 0);
+	CHECK(!npu->bar_work.pending);
+	for (int k = 0; k < 100; k++) en7523_npu_rx_bar(npu, 0, 1, 0, k);
+	npu->bar_work.fn(&npu->bar_work);
+	CHECK(fw.cmds == n + 1 + 32);
+	en7523_npu_rx_bar(npu, 0, 1, 0, 1);
+	en7523_npu_stop(npu);
+	CHECK(!npu->bar_work.pending);
+	en7523_npu_rx_bar(npu, 0, 1, 0, 1);
+	CHECK(!npu->bar_work.pending);
+}
 static void t_stop(void)
 {
 	up(); head[0] = 0; deliver(0, 3500, 8000, 1, false, 0); irq();
@@ -312,7 +332,7 @@ int main(int argc, char **argv)
 		{ "start: commands and arguments as decoded", t_start }, { "receive: one buffer, several, ring wrap", t_rx },
 		{ "receive: bad lengths, missing parts, no memory", t_rx_bad }, { "receive: 200000 random descriptors", t_rx_fuzz },
 		{ "no firmware installed", t_no_firmware }, { "firmware does not come up", t_boot_timeout },
-		{ "silence or refusal at every command", t_mailbox_errors }, { "stop, no second start", t_stop } };
+		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop } };
 	int bad = 0;
 
 	verbose = argc > 1; setbuf(stdout, NULL);

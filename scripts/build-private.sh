@@ -53,7 +53,7 @@ while read -r _ name url; do
 		{ echo "feed $name is not at the pinned commit" >&2; exit 1; }
 done < <(grep '^src-git' "$W/src/configs/feeds.conf")
 step "both images" bash "$W/src/scripts/build.sh" "$W/openwrt" "$W/images"
-K=$(echo "$W"/openwrt/build_dir/target-arm_cortex-a7_musl_eabi/linux-airoha_en7523/linux-6.18.*)
+K=$(ls -d "$W"/openwrt/build_dir/target-arm_cortex-a7_musl_eabi/linux-airoha_en7523/linux-6.*/ | head -1); K=${K%/}
 step "patches on the built kernel" env LINUX_SRC="$K" bash "$W/src/tests/test_patch_series.sh"
 step "driver tests on the built kernel" env LINUX_SRC="$K" bash "$W/src/tests/test_ppe_gate_source.sh"
 cp "$W"/images/* "$OUT/"

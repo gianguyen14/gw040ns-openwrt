@@ -59,7 +59,7 @@ does the same; nothing is stored.
 |---|---|
 | Everything above on silicon | BLOCKED |
 | MT7916 passes station index `0x3ff` ("look it up by address"); the vendor path is 8 bits wide in the code read | INFERRED to fit; step 2 only |
-| `mt7915e` with WED on a 32-bit ARM kernel | builds; not run |
+| `mt7915e` with WED on a 32-bit ARM kernel | builds; the WED driver runs in the twin with a stand-in for mt7915e (`hil_wed.py`) |
 | GPON to Wi-Fi flows (the case that matters most) | not offered: the PPE accepts LAN ingress only (H-08) |
 | Receive path (NPU) | see section 6; never run on hardware, the firmware is proprietary |
 
@@ -77,8 +77,8 @@ device tree (`disabled`), the firmware files from the owner's own unit as
 
 - `airoha_npu_en7523.c` boots the four cores, sends the decoded Wi-Fi commands
   (`NPU-PROTOCOL-SPEC.md` §2.3) and drains the two host rings with NAPI.
-- mt76 patch 104: the NPU gets the RX data rings of both bands of a MT7916. Stations
-  and block ack sessions are passed on; station numbers stay below 256 because the
+- mt76 patch 104: the NPU gets the RX data rings of both bands of a MT7916. Stations,
+  block ack sessions and BAR frames are passed on; station numbers stay below 256 because the
   block ack command has 8 bits for them. The rings of mt76 stay allocated: any reset
   of the DMA stops the NPU and goes back to them.
 - Every frame goes to the host (`IS_FORCE_TO_CPU`). The PPE takes LAN ingress only
@@ -87,6 +87,6 @@ device tree (`disabled`), the firmware files from the owner's own unit as
 - A mailbox timeout means the NPU is out of control: it is not used again before a
   reboot, nothing it has seen is freed, and mt76 does a full reset.
 
-Open: BAR frames are not passed on; that clearing the core enable bits ends every
+Open: that clearing the core enable bits ends every
 access to memory is `UNVERIFIED` (hence nothing is freed); the frame format in the
 host ring (MT7916 RX descriptor first) is `INFERRED`.

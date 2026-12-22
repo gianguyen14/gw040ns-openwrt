@@ -8,7 +8,7 @@ F=overlay/target/linux/airoha/files
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/i/linux/soc/airoha" "$T/i/linux/mfd" "$T/i/net/page_pool"
 for h in bitfield delay dma-mapping etherdevice firmware interrupt io iopoll mfd/syscon module mutex netdevice of \
-	of_platform of_reserved_mem platform_device regmap err types; do echo '#include "shim.h"' >"$T/i/linux/$h.h"; done
+	of_platform of_reserved_mem platform_device regmap err types spinlock workqueue; do echo '#include "shim.h"' >"$T/i/linux/$h.h"; done
 echo '#include "shim.h"' >"$T/i/net/page_pool/helpers.h"
 cp "$F/include/linux/soc/airoha/en7523_npu.h" "$T/i/linux/soc/airoha/"
 gcc -std=gnu11 -g -O1 -Wall -Wno-unused -fsanitize=address,undefined -fno-sanitize-recover=undefined \

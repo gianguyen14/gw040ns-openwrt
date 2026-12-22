@@ -815,7 +815,42 @@ Subject: [PATCH] net: airoha: ppe: en7523: fixes from a review of the table ring
  static int airoha_ppe_offload_setup(struct airoha_eth *eth);
  
  /* RAM-boot diagnostics, not part of the datapath. Measures two things the
-@@ -3908,7 +4178,10 @@
+@@ -3464,6 +3734,25 @@
+ static char en7523_diag_out[1536];
+ static DEFINE_MUTEX(en7523_diag_lock);
+ 
++static bool airoha_ppe_en7523_gpon_in_use(struct airoha_eth *eth)
++{
++	struct airoha_gdm_dev *dev = airoha_ppe_en7523_xpon_dev(eth);
++	bool used;
++	int i;
++
++	if (!dev)
++		return false;
++
++	/* the netdev is always there: ask for O5 or an OMCI service */
++	used = netif_carrier_ok(netdev_from_priv(dev));
++	spin_lock_bh(&dev->xpon_service_lock);
++	for (i = 0; i < AIROHA_XPON_MAX_SERVICES; i++)
++		used |= dev->xpon_services[i].valid;
++	spin_unlock_bh(&dev->xpon_service_lock);
++
++	return used;
++}
++
+ static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
+ {
+ 	struct airoha_eth *eth = ppe->eth;
+@@ -3475,7 +3764,7 @@
+ 
+ 	if (READ_ONCE(en7523_hw_offload))
+ 		return -EBUSY;
+-	if (airoha_ppe_en7523_xpon_dev(eth))
++	if (airoha_ppe_en7523_gpon_in_use(eth))
+ 		return -EPERM;
+ 
+ 	mutex_lock(&flow_offload_mutex);
+@@ -3908,7 +4197,10 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
@@ -826,7 +861,7 @@ Subject: [PATCH] net: airoha: ppe: en7523: fixes from a review of the table ring
  	spin_lock_init(&ppe->en7523_gate_lock);
  	mutex_init(&ppe->en7523_flush_mutex);
  	eth->ppe = ppe;
-@@ -4040,10 +4313,13 @@
+@@ -4040,10 +4332,13 @@
  
  	if (READ_ONCE(en7523_ppe) == eth->ppe) {
  		/* notifier first (RTNL serialises it against running
@@ -841,7 +876,7 @@ Subject: [PATCH] net: airoha: ppe: en7523: fixes from a review of the table ring
  	}
  	spin_lock_irq(&eth->ppe->en7523_gate_lock);
  	eth->ppe->en7523_dead = true;
-@@ -4066,6 +4342,7 @@
+@@ -4066,6 +4361,7 @@
  		spin_unlock_irq(&eth->ppe->en7523_gate_lock);
  	}
  	cancel_work_sync(&eth->ppe->en7523_flush_work);
