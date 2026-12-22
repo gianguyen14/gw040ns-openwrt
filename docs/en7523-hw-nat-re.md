@@ -335,18 +335,164 @@ No stock binary is shipped. Labels: `VERIFIED-STOCK-RE` for instructions,
    drops. (This corrects the earlier note "GDM idx 0..3": the 0..3 loop is
    over classes, and the timer covers two GDMs, one each.) `SetGdmaFwd` in
    `hw_nat` uses the same op with ports 4/5.
-4. **Not found:** what arms the timer and its period (the function does not
-   re-arm itself; `del_timer_sync` at module exit and `init_timer_key` at
-   init only). Whether the field order matches upstream class names on EN7523
+4. **Timer arming:** superseded by §9 (it is never armed in the module set). Whether the field order matches upstream class names on EN7523
    is `INFERRED` (arithmetic equal, names are upstream's).
 
 Consequences for H-01:
 - Stock **does not drain by steering in step with EN**: the timer is
   asynchronous to EN and leaves class 3 alone. It is not a proven drain
   sequence; H-01 stays open.
-- The CPU-side target stock uses is CDM2 (port 5) for both GDM1 and GDM2.
-  Our `en7523_drain` default (the CPU port held in `PPE_DFT_CPORT`: CDM1 for
-  GDM1, CDM2 for GDM2) differs for GDM1. `en7523_drain_port=5` reproduces the
-  stock choice. The A/B plan therefore has three arms: EN only, drain all
-  classes to the DFT_CPORT, drain all classes to CDM2.
+- The CPU-side target is settled in §9: stock's static disable steering is
+  GDM1 -> CDM1, GDM2 -> CDM2, which equals the AUTO drain. (An earlier
+  reading of this section, "CDM2 for both", came from the dormant timer.)
 - No part of this is verified on silicon.
+
+## 9. Stock steering is static, not timer-driven (exp5c)
+
+Method as §8, plus `scripts/re/emu-setgdmafwd.py` (Unicorn emulation of the
+real `SetGdmaFwd` instructions with recording stubs). Emulation of stock code
+is `MODEL-TESTED`; the code itself is `VERIFIED-STOCK-RE`.
+
+**The fwd-cfg timer is never armed.** In both `qdma_lan.ko` and `qdma_wan.ko`
+the timer sits at `gpQdmaPriv+0x5a8`. Its only references are
+`init_timer_key` (in `qdma_reset` and one init function; sets `function =
+qdma_fwd_cfg_timer_expires`, `data = qdma_*_fwd_timer`) and `del_timer_sync`
+at exit. No `mod_timer`/`add_timer` takes that address (the other
+`mod_timer` sites are the debug timers `qdma_dma_busy_timer`,
+`qdma_trigger_timer`, `qdma_reg_polling_timer`, `qdma_dump_dbg_cntr_value`),
+and no other module references `gpQdmaPriv`. So in this module set the
+callback is dormant (`VERIFIED-STOCK-RE` for the absence of arming sites;
+"dormant at run time" is `INFERRED`, it assumes nothing in the kernel image
+arms it). The exported `qdma_lan_fwd_timer` / `qdma_wan_fwd_timer` words are
+only the timer's `data` argument and are also written by xpon's
+`xmcs_set_storm_ctrl_config` as a storm-control threshold: a reused name, not
+a period.
+
+**What stock really does** is `hw_nat::SetGdmaFwd(enable)`: called with 1 at
+the end of `init_module` (after `ecnt_register_hook`) and with 0 in
+`cleanup_module` **before** `PpeSetCacheEbl(0)` and before EN is cleared. For
+each GDM it issues the op-10 hook for **all four classes (0..3)**:
+
+| input | GDM1 | GDM2 | GDM3 (only `GET_HIR()==10`) | `FE+0xe48` |
+|---|---|---|---|---|
+| enable, XSI=0, AE_SEL=0 | 4 (PPE1) | 4 | 4 | 0x00000500 |
+| enable, XSI=1 or AE_SEL=1 | 4 | 3 | 4 | 0x500 / 0x55500 (XSI) |
+| disable, XSI=0 | **0 (CDM1)** | **5 (CDM2)** | 0 | 0x00000500 |
+| disable, XSI=1 | 0 | 5 | 5 | 0x00055500 |
+
+`g_wan_mode == 1` skips the GDM2 block entirely. `FE+0xe48` is upstream's
+`PPE_DFT_CPORT0` (GLO_CFG+0x48); the value has fport 2 -> CDM2 (5), and
+`XSI` adds fports 3 and 4. `TCSUPPORT_WAN_XSI_VAL`, `TCSUPPORT_AE_WAN_SEL_VAL`
+and `g_wan_mode` are kernel variables in `.bss` (zero in the image); their
+run-time values on the GW040 are not known (`UNVERIFIED`; XSI=0 is the
+expectation for a GPON board with no 10G port).
+
+Consequences:
+1. The stock disable steering is **GDM1 -> CDM1, GDM2 -> CDM2, all four
+   classes**. That is exactly what `en7523_drain=1` with the AUTO port does
+   (CPU port from `PPE_DFT_CPORT`). The "CDM2 for both" in §8 was wrong; it
+   came from the dormant timer. `en7523_drain_port=5` is **not** a stock
+   configuration for GDM1.
+2. Stock steers away **before** clearing EN, for all classes including 3. Our
+   `en7523_drain` order must stay: steer, wait for `drain_us`, clear EN, poll
+   BUSY. Stock has no EN-following asynchronous steering at all.
+3. Enable-side steering at stock init is also all four classes. Our
+   `gdm_redirect` should therefore restore **all four** classes, not only a
+   subset (the driver already treats the register as one unit).
+4. Hardware ID: `GET_HIR()==10` is the EN7523 branch in stock (it adds GDM3
+   and uses the 0xf0c.. MTU block, §7/HW-NAT-MTU-AUDIT). `GET_HIR()==12` is a
+   different chip variant.
+
+**Address anomaly (resolved as far as the code goes, effect unknown).** The
+kernel helpers `get_frame_engine_data` / `set_frame_engine_data` (kernel image,
+decompressed from the stock FIT; `0xc00a54a0` / `0xc00a5158`) do this
+(`VERIFIED-STOCK-RE`): if `addr > 0xa0000000` the physical address is
+`addr & 0x1fffffff`, otherwise it is taken as is; it must be 4-byte aligned
+and fall in one of three windows (`0x1fb50000`+0x2600, `0x1fb54000`+0x4000,
+`0x1fb58000`+0x8000); anything else prints `Datapath(%s) get reg error,
+reg=0x%08X`, a read returns 0 and a write is dropped.
+`fe_core` (op 10) and `RegModifyBits` pass plain `0xbfb5xxxx`, which lands in
+the first window. But `hw_nat` has 163 sites (including `PpeSetMtu`,
+`PpeSetLargePktSupport`, the `FE+0xe48` and `FE+0xf18` writes in
+`SetGdmaFwd`/`init_module`, and `PpeCleanUsedFoeCnt`) that compute
+`0xbfb5xxxx - 0x81000000 = 0x3eb5xxxx`. Read literally that is outside every
+window, so those accesses would be **rejected with the printk above**. The
+same offsets also appear in plain form elsewhere (e.g. 0xe48 plain x2, sub x1),
+so it is not one uniform convention. We do not know whether stock really loses
+those writes (a vendor bug that nobody noticed) or the `sub` is compensated by
+code we did not trace. No stock log in hand shows the printk. Consequence: the
+register meanings in §9/§10 that come from `sub`-form sites (`FE+0xe48`
+DFT_CPORT0 value, the 0xf0c.. MTU block) describe what stock **tries** to
+write, not necessarily what the hardware ever received. The op-10 steering
+(`fe_core`) uses plain addresses and is not affected. `UNVERIFIED` on silicon;
+a stock-device `dmesg | grep 'get reg error'` would settle it.
+
+## 10. `PPE_MTU_*` and the 0xf0c block
+
+`PpeSetMtu(mtu)` and `PpeSetLargePktSupport` write, for non-HIR-12 chips,
+`FE+0xf0c = mtu | (mtu+4)<<16`, `+0xf10 = (mtu+8) | (mtu+12)<<16`,
+`+0xf14 = mtu+16` (large-packet profile: 2000, 2004, ..., 2016). HIR 12 writes
+nine such fields from `+0xf04`. So the block is "N fields, value = mtu + 4k"
+and stock names the first `PPE_MTU_DRP` and the rest `PPE_MTU_VLYR_0..3`.
+
+Two readings fit, and the stock code alone cannot separate them:
+
+- **H-A (VLAN layers):** field k limits packets carrying k VLAN tags; +4 per
+  tag. Fits the names and the +4 step.
+- **H-B (egress fport index):** upstream indexes the same array by egress
+  port (fields 1, 2, 7 for GDM1/GDM2/GDM4). Stock's EN7523 fields 4..8 would
+  then be PPE1, CDM2, CDM3, ... and stock never sets the GDM1/GDM2 fields
+  (they stay at reset default). The +4 step would be a vendor convenience.
+
+Our driver follows upstream (H-B) and dumps all five words in `ppe_mtu_regs`.
+- **H-C (stock never effectively writes them):** if the `sub`-form addresses
+  are rejected (§9 address anomaly), the stock MTU block stays at its reset
+  value and stock offload works without an MTU limit. Then neither H-A nor
+  H-B is a constraint stock relied on, and the driver's MTU programming is
+  our own addition whose meaning the hardware has to confirm.
+
+A distinguishing test on silicon: write distinct values to each field and
+send a frame of known length with 0, 1 and 2 VLAN tags through a bound flow
+from GDM1 to GDM2; the field that changes the drop point identifies the
+reading. Not run (no device I/O). `UNVERIFIED`.
+
+## 11. Address audit of all accessor calls (exp6)
+
+`scripts/re/fe-addr-audit.py hw_nat.ko [--list]` tracks the constant passed in
+`r0` at every `get_frame_engine_data` / `set_frame_engine_data` call (movw,
+movt, mov, add/sub/orr/bic immediates, register copies; straight-line only)
+and applies the kernel helper's rules from §9. Result for the stock
+`hw_nat.ko`: **233 accessor calls: 109 accepted, 67 rejected, 57 not constant
+in the straight-line trace** (`VERIFIED-STOCK-RE` for the instruction
+arithmetic; tracker limits make the 57 a lower bound of ignorance, not a
+class).
+
+The 67 rejected are all `0x3eb5xxxx` (the `- 0x81000000` form). They include
+`init_module` `FE+0xe20` (the FOE table base register, two sites), `FE+0xe04`
+in `PpeSetFoeEbl`, `SetGdmaFwd`'s `FE+0xe48`, the whole `PpeSetMtu` /
+`PpeSetLargePktSupport` block, `PpeSetCacheEbl`, `ppeCacheClearOne/All` and
+`setup_ip_chk`. Accepted ones are the plain `0xbfb5xxxx` sites (hash mode,
+shrink fields, `nptv6`, entry add, the `RegModifyBits` users).
+
+How to read this. Taken literally, the stock module would never write its own
+FOE table base, and stock HW NAT would not work, yet the firmware ships
+`hw_nat` userspace commands and scripts that use it. It is therefore more
+likely that the literal reading is wrong (a compensation we have not found:
+another helper, a kernel patch at run time, or a rotated-immediate decode we
+mis-model) than that stock HW NAT is dead. Both are `UNVERIFIED`. What it
+changes for us: nothing in our driver (plain offsets, upstream layout); it
+only lowers our confidence in using any `sub`-form site as proof of what the
+hardware accepted, in particular the MTU block and `FE+0xe48`.
+
+Read-only diagnostics to run on a stock unit (no register is written; run only
+when a device is available and authorised):
+
+```sh
+dmesg | grep -c 'get reg error'        # >0 means the helper rejected addresses
+dmesg | grep -m5 'get reg error'       # which addresses (reg=0x%08X)
+# the same registers through the vendor's own tool, to compare with the driver:
+# FOE table base (phys 0x1fb50e20), GLO_CFG (0x1fb50e00), DFT_CPORT (0x1fb50e48),
+# GDM1/GDM2 forward config (0x1fb50500 / 0x1fb51500), MTU block (0x1fb50f0c..14)
+```
+A non-zero FOE base while `get reg error` is non-zero would prove a
+compensation exists.

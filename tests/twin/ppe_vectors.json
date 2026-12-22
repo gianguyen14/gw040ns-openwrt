@@ -1014,6 +1014,216 @@
   {
    "expect_by_profile": {
     "believed": {
+     "clean": {
+      "reprobe_allowed": true,
+      "reuse_zeroed": true,
+      "table_freed": false,
+      "table_kept": true
+     },
+     "late_write_target": "driver-owned",
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_freed": false,
+      "table_leaked": true
+     }
+    },
+    "busy_short_bounded": {
+     "clean": {
+      "reprobe_allowed": true,
+      "reuse_zeroed": true,
+      "table_freed": false,
+      "table_kept": true
+     },
+     "late_write_target": "driver-owned",
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_freed": false,
+      "table_leaked": true
+     }
+    },
+    "busy_short_ib1": {
+     "clean": {
+      "reprobe_allowed": true,
+      "reuse_zeroed": true,
+      "table_freed": false,
+      "table_kept": true
+     },
+     "late_write_target": "driver-owned",
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_freed": false,
+      "table_leaked": true
+     }
+    },
+    "busy_short_unbound": {
+     "clean": {
+      "reprobe_allowed": true,
+      "reuse_zeroed": true,
+      "table_freed": false,
+      "table_kept": true
+     },
+     "late_write_target": "driver-owned",
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_freed": false,
+      "table_leaked": true
+     }
+    },
+    "sram_silent": {
+     "clean": {
+      "reprobe_allowed": true,
+      "reuse_zeroed": true,
+      "table_freed": false,
+      "table_kept": true
+     },
+     "late_write_target": "driver-owned",
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_freed": false,
+      "table_leaked": true
+     }
+    },
+    "sram_timeout": {
+     "clean": {
+      "reprobe_allowed": true,
+      "reuse_zeroed": true,
+      "table_freed": false,
+      "table_kept": true
+     },
+     "late_write_target": "driver-owned",
+     "stuck": {
+      "reprobe_allowed": false,
+      "table_freed": false,
+      "table_leaked": true
+     }
+    }
+   },
+   "id": "PPE-KEEP-01",
+   "title": "exp6: FOE table never freed; proven stop keeps and reuses it zeroed, unproven stop leaks and refuses re-probe"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "forwarded_A": "cpu",
+     "forwarded_B": "cpu",
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "busy_short_bounded": {
+     "forwarded_A": "cpu",
+     "forwarded_B": "cpu",
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "busy_short_ib1": {
+     "forwarded_A": "cpu",
+     "forwarded_B": "cpu",
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "busy_short_unbound": {
+     "forwarded_A": "cpu",
+     "forwarded_B": 258,
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": true,
+     "stale_entry_live_after_gate_A": false
+    },
+    "sram_silent": {
+     "forwarded_A": null,
+     "forwarded_B": null,
+     "gate_result_A": "EIO",
+     "gate_result_B": "EIO",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "sram_timeout": {
+     "forwarded_A": null,
+     "forwarded_B": null,
+     "gate_result_A": "EIO",
+     "gate_result_B": "EIO",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    }
+   },
+   "id": "PPE-KEEP-02",
+   "title": "NEGATIVE CONTROL: stale write-back after unbind/bind into the kept, zeroed table (before / after the gate)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "forwarded_A": "cpu",
+     "forwarded_B": "cpu",
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "busy_short_bounded": {
+     "forwarded_A": "cpu",
+     "forwarded_B": "cpu",
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "busy_short_ib1": {
+     "forwarded_A": "cpu",
+     "forwarded_B": "cpu",
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "busy_short_unbound": {
+     "forwarded_A": "cpu",
+     "forwarded_B": 258,
+     "gate_result_A": "restarted",
+     "gate_result_B": "restarted",
+     "policy_violation_B": true,
+     "resurrected_B": true,
+     "stale_entry_live_after_gate_A": false
+    },
+    "sram_silent": {
+     "forwarded_A": null,
+     "forwarded_B": null,
+     "gate_result_A": "EIO",
+     "gate_result_B": "EIO",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    },
+    "sram_timeout": {
+     "forwarded_A": null,
+     "forwarded_B": null,
+     "gate_result_A": "EIO",
+     "gate_result_B": "EIO",
+     "policy_violation_B": false,
+     "resurrected_B": false,
+     "stale_entry_live_after_gate_A": false
+    }
+   },
+   "id": "PPE-KEEP-03",
+   "title": "NEGATIVE CONTROL: same with the firewall rule removed before the unload (policy violation if the flow returns)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
      "busy_stuck": {
       "fault": false,
       "probe_ok": false,

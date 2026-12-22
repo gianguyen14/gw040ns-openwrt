@@ -43,6 +43,8 @@ modem), `DEFERRED`.
 
 ### H-01 FOE synchronisation (the blocker)
 
+exp6 (image SHA-256 `b4ad98a44a1fdcf85fbf4b7b1d8e1495478be0b0b824364dbf5c7a3daf6d3ef1`, unpublished): the FOE table is never freed (kept and reused zeroed). That removes the write-into-freed-memory risk only; stale forwarding after a late write-back is still open (`PPE-KEEP-02/03`, `HW-NAT-H01-AB-PLAN.md`).
+
 What the code does (VERIFIED-SRC, `950-40`): to stop all hardware flows it
 clears `PPE_GLO_CFG_EN`, waits for `BUSY`, zeroes the whole table (SRAM read
 back through the SRAM port and rewritten, DRAM in the coherent table), reads
@@ -250,7 +252,7 @@ packet capture on the modem.
 
 | Condition | State |
 |---|---|
-| ARM build of the patched driver | `airoha_ppe.o` builds with `W=1`, no warnings. RAM-boot diagnostic image built from this tree (exp5, not published): 9,899,875 B, SHA-256 `24521a53fd51170fbb4e0cb5a445a0b0594585ebd5c1c438b1b9f19cb9b5caf0` (the earlier exp4 image `7e6cab18...` is superseded: it lacks the PPE-init isolation, the MTU fix and the drain knob); HDR2/FIT/RAM-bound checks pass (+3.42 MiB margin), no GPON/Wi-Fi modules, DTB MTD read-only. The full sysupgrade image was **not** rebuilt. Neither image has been booted on the modem. |
+| ARM build of the patched driver | `airoha_ppe.o` builds with `W=1`, no warnings. RAM-boot diagnostic image built from this tree (exp5, not published): 9,899,875 B, SHA-256 `24521a53fd51170fbb4e0cb5a445a0b0594585ebd5c1c438b1b9f19cb9b5caf0` (the earlier exp4 image `7e6cab18...` is superseded: it lacks the PPE-init isolation, the MTU fix and the drain knob); HDR2/FIT/RAM-bound checks pass (+3.42 MiB margin), no GPON/Wi-Fi modules, DTB MTD read-only. The full sysupgrade image was **not** rebuilt. Neither image has been booted on the modem. exp6 (FOE table kept, not freed; unpublished): 9,900,663 B, SHA-256 `b4ad98a44a1fdcf85fbf4b7b1d8e1495478be0b0b824364dbf5c7a3daf6d3ef1`, `airoha_ppe.o` and `airoha_eth.o` build with `W=1` and no warnings, HDR2/FIT/RAM checks pass (+3.42 MiB), no GPON/Wi-Fi modules, MTD read-only; supersedes exp5. |
 | checkpatch | Not applicable to an OpenWrt overlay patch; the upstream kernel PRs are checked separately |
 | Automated regression tests | `tests/test_accel_preflight.sh` (48), `test_accel_safety.sh`, `test_twin_ppe.sh`, model vectors (25 x 6 profiles) |
 | Stock-RE vs implementation table | H-09 |

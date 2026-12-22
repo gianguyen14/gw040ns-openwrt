@@ -94,3 +94,11 @@ added by the xPON MAC after QDMA and is not part of the PPE limit
 `PPE-MTU-02` (`MODEL-TESTED`) replays: init with eth1 down, UP, MTU change,
 down + change (no write), reopen, PPPoE frame fit. They model the driver
 lifecycle only, not what the hardware does with the value.
+
+## 4. Two readings of the register block (exp5c)
+
+See `docs/en7523-hw-nat-re.md` §10. H-A (per VLAN layer, +4 per tag) and H-B
+(per egress fport, upstream indexing) both fit what stock writes; the code
+does not separate them. The driver follows H-B. A silicon test that writes
+distinct values per field and sends 0/1/2-tag frames through a bound flow
+would decide. `UNVERIFIED`.

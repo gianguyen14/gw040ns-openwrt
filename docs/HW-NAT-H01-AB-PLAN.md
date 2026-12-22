@@ -97,22 +97,71 @@ Abort conditions: `fault 1`, `engine_busy_timeout` > 0, `sram_selftest_fail`
 
 | Case | Behaviour | Label |
 |---|---|---|
-| clean unload | EN cleared, BUSY clear twice, table freed by a devres action after `remove()` | `VERIFIED-SRC`, `MODEL-TESTED` (`PPE-UNLOAD-01`) |
+| clean unload | EN cleared, BUSY clear twice, table **kept** (not freed) and reused zeroed at the next probe (exp6) | `VERIFIED-SRC`, `MODEL-TESTED` (`PPE-UNLOAD-01`) |
 | BUSY stuck at unload | table leaked on purpose, `dev_crit`; `leak` flag is static and survives the module's own re-probe within the same load | `VERIFIED-SRC`, `MODEL-TESTED` (`PPE-UNLOAD-02`) |
 | reprobe after a leak | `foe_alloc` sees the old pointer and refuses (`-ENOMEM`, `dev_crit`): the old region is never handed out again, no second table is allocated, `TB_BASE` is not rewritten | `VERIFIED-SRC`, `MODEL-TESTED` (`PPE-REPROBE-01`) |
 | rmmod + insmod | not possible: `CONFIG_NET_AIROHA=y` in this kernel, the driver is built in; only a sysfs unbind/bind exists, and the static `leak` state persists across it, so the refusal above applies. A kernel built with `=m` would lose the flag on rmmod, but then the module's pages stay allocated (leaked, never reused) and a new probe takes a new table: set `=y` or reboot after a leak | `VERIFIED-SRC` (config), `INFERRED` for the `=m` case |
 | probe failure after the table is allocated | devres frees the table; the engine was never enabled; `TB_BASE` still points at it until the next probe | `INFERRED` (relies on EN=0 stopping DMA) |
 
-## Arms after the stock hook trace (exp5b)
+## Arms after the stock hook trace (exp5b, corrected in exp5c)
 
-`en7523-hw-nat-re.md` §8 shows stock moves only three of the four GDM classes
-to CDM2 (port 5), from an asynchronous timer, never UCFQ. Arms to measure:
+`en7523-hw-nat-re.md` §9: the stock timer that follows EN is never armed. The
+real stock sequence is static, in `hw_nat` unload: steer **all four** classes
+(GDM1 -> CDM1, GDM2 -> CDM2) first, then `PpeSetCacheEbl(0)`, then clear EN.
+There is no runtime stop in stock at all. Arms to measure:
 
-| Arm | Setting |
-|---|---|
-| A0 | EN only (`en7523_drain=0`) |
-| A1 | drain all classes to the CPU port in `PPE_DFT_CPORT` (`en7523_drain=1`) |
-| A2 | drain all classes to CDM2 (`en7523_drain=1 en7523_drain_port=5`) |
+| Arm | Setting | Relation to stock |
+|---|---|---|
+| A0 | EN only (`en7523_drain=0`) | not stock; baseline for what BUSY shows |
+| A1 | drain all classes to the CPU port in `PPE_DFT_CPORT` (`en7523_drain=1`) | **same as stock unload** (GDM1 -> CDM1, GDM2 -> CDM2) |
+| A2 | drain all classes to CDM2 (`en7523_drain=1 en7523_drain_port=5`) | not stock for GDM1; tests whether the target port matters |
 
 Which class carries the flow that matters is not known; the measurement
 (`tests/hw/h01-measure.sh`) must record `gdm1_fwd`/`gdm2_fwd` from debugfs per cycle.
+
+## When BUSY does not cover write-back
+
+If silicon shows BUSY=0 can still be followed by a table write-back, no
+register sequence can be proven sufficient, so the safe design is to make
+the late write harmless rather than to prove it cannot happen:
+
+1. Never return the FOE table to the allocator once the engine has been
+   enabled: keep the buffer for the life of the kernel and reuse it at the
+   next probe (about 1.08 MiB retained). A late write then lands in memory
+   we still own.
+2. Re-initialise the table only after EN=0 and a settle time of at least the
+   measured late-write window (H-01 measurement), and zero it at reuse.
+3. Keep the current rule for unproven isolation (leak, refuse re-probe).
+
+Rule 1 is implemented unconditionally in the exp6 patch (no knob: a freed
+table is never the safer choice). It changes memory ownership only, not
+the packet path, and is `MODEL-TESTED` at best until measured.
+
+## DMA lifetime of the kept table (exp6)
+
+`VERIFIED-SRC` (patch 950-40, `airoha_ppe_en7523_foe_alloc`):
+- The table is one `dma_alloc_coherent()` against the Ethernet platform
+  device, remembered in a static (`en7523_foe_buf`). `CONFIG_NET_AIROHA=y`, so
+  the only unbind/bind is sysfs; the `struct device` is the same across it and
+  EN7523 has no IOMMU, so the bus address stays valid and equal across probes
+  (`TB_BASE` is rewritten with the same value).
+- The devres action no longer frees. A proven stop keeps the table; the next
+  probe zeroes it (`memset`) before `TB_BASE` is written and before any
+  engine enable. A size mismatch or the `leak` flag refuses the probe.
+- Ownership: only the driver ever frees or reuses it; nothing else holds the
+  pointer. A device removal path that really destroys the `struct device`
+  (not reachable here) would invalidate the static: out of scope while the
+  driver is built in.
+
+What this does **not** do (negative controls, `MODEL-TESTED`, vectors
+`PPE-KEEP-02/03`): zeroing the kept table at reprobe does not make a late
+write-back harmless. In profile `busy_short_unbound` a write-back that lands
+after the probe's flush gate has verified resurrects the bound flow (forward
+on GEM 0x102 after the table was zeroed) and, when the firewall rule had been
+removed first, forwards traffic the policy dropped. Landing before the gate is
+wiped by the gate in every profile. So the allocation policy removes the
+memory-corruption risk, not the stale-forwarding risk; H-01 for the second
+stays open and needs the silicon measurement (late-write window and whether
+EN=0 plus a settle time before re-enable is enough). A longer settle at
+reprobe is the only software lever, and its length is a measured value, not
+something to guess.

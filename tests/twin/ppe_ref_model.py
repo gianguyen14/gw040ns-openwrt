@@ -778,6 +778,76 @@ def v_reprobe(prof):
                 clean=dict(table_freed=clean_freed, reprobe_allowed=clean_freed))
 
 
+def v_keep(prof):
+    """exp6 policy (H-01 mitigation): the FOE table is never returned to the
+    allocator once handed out. A proven stop keeps it and the next probe
+    reuses it zeroed; an unproven stop marks it leaked and refuses a
+    re-probe. Either way a late write-back lands in memory the driver still
+    owns. Driver-policy model only: it says nothing about whether a late
+    write-back exists on silicon."""
+    p = copy.copy(PROFILES[prof])
+    p.busy_covers_wb, p.late_wb, p.wb_delay_ms = True, "unbounded", None
+    h = Ppe(p)
+    d = Driver(h, sram_n=8)
+    h.wr(GLO_CFG, GLO_EN)
+    d.sram_write(3, entry(ST_BIND, gem=0x101, tcont=1))
+    h.packet(3)
+    leaked = not d.deinit()
+    stuck = dict(table_freed=False, table_leaked=leaked,
+                 reprobe_allowed=not leaked)
+    h2 = Ppe(PROFILES[prof])
+    d2 = Driver(h2, sram_n=8)
+    h2.wr(GLO_CFG, GLO_EN)
+    proven = d2.deinit()
+    clean = dict(table_freed=False, table_kept=proven,
+                 reprobe_allowed=proven, reuse_zeroed=proven)
+    return dict(clean=clean, stuck=stuck, late_write_target="driver-owned")
+
+
+def _kept_world(prof, policy_drop=False):
+    """Unload with a write-back in flight, then the kept table is zeroed at
+    the next probe (the exp6 policy). Returns (h, d_new, idx)."""
+    h = Ppe(PROFILES[prof])
+    idx = SRAM_N + 5
+    d = Driver(h, sram_n=8, dram_idx=(idx,))
+    h.wr(GLO_CFG, GLO_EN)
+    h.dma_wr(idx, entry(ST_BIND, gem=0x102, tcont=2))
+    h.packet(idx)                     # write-back of the bound entry in flight
+    if policy_drop:                   # firewall rule removed just before
+        d.quiesce()
+        h.dma_wr(idx, [0] * WORDS)    # in-place invalidate
+    d.deinit()
+    h.dma_wr(idx, [0] * WORDS)        # memset at the next probe
+    return h, Driver(h, sram_n=8, dram_idx=(idx,)), idx
+
+
+def v_keep_stale(prof, policy_drop=False):
+    """NEGATIVE CONTROL: keeping the allocation does not remove stale
+    write-back. Late write lands (A) before the probe's flush gate or (B)
+    after the gate's last verify. (A) must be cleaned by the gate; (B) is the
+    residual only silicon can close: the flow comes back although the table
+    was zeroed, and for policy_drop although the firewall rule was removed."""
+    h, d, idx = _kept_world(prof, policy_drop)
+    h.release_unbounded()
+    h.tick(10_000)                    # bounded profiles land here
+    resA = d.flush()
+    liveA = state_of(h.dma_rd(idx)) == ST_BIND
+    fwdA = h.packet(idx)
+    h2, d2, idx = _kept_world(prof, policy_drop)
+    resB = d2.flush()
+    h2.release_unbounded()
+    h2.tick(10_000)
+    fwdB = h2.packet(idx)
+    return dict(gate_result_A=resA, stale_entry_live_after_gate_A=liveA,
+                forwarded_A=fwdA, gate_result_B=resB, forwarded_B=fwdB,
+                resurrected_B=fwdB not in (None, "cpu"),
+                policy_violation_B=(policy_drop and fwdB not in (None, "cpu")))
+
+
+def v_keep_policy(prof):
+    return v_keep_stale(prof, policy_drop=True)
+
+
 def v_initfail(prof):
     """Probe-time SRAM wipe fails. Ethernet (the probe) must survive only
     when the engine is proven stopped; otherwise the probe fails and the
@@ -951,6 +1021,13 @@ VECTORS = [
     ("PPE-DRAIN-03", "drain=1, engine left off: ingress back to PPE1; a "
      "port reconfigured meanwhile is kept", v_drain_left_off),
     ("PPE-REPROBE-01", "reprobe: leaked FOE table is never reused", v_reprobe),
+    ("PPE-KEEP-01", "exp6: FOE table never freed; proven stop keeps and "
+     "reuses it zeroed, unproven stop leaks and refuses re-probe", v_keep),
+    ("PPE-KEEP-02", "NEGATIVE CONTROL: stale write-back after unbind/bind "
+     "into the kept, zeroed table (before / after the gate)", v_keep_stale),
+    ("PPE-KEEP-03", "NEGATIVE CONTROL: same with the firewall rule removed "
+     "before the unload (policy violation if the flow returns)",
+     v_keep_policy),
     ("PPE-INITFAIL-01", "probe-time SRAM wipe fails: Ethernet survives only "
      "when the engine is proven stopped, else the probe fails and the table "
      "is leaked", v_initfail),
@@ -1034,6 +1111,18 @@ def check_safety(vecs):
                     fails.append("%s/%s: stale/early MTU after down+change+reopen" % (v["id"], prof))
                 if not r["pppoe_frame_fits"] or not r["no_write_on_ppp_gpon"]:
                     fails.append("%s/%s: PPPoE frame does not fit" % (v["id"], prof))
+            continue
+        if v["id"] == "PPE-KEEP-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["clean"]["table_freed"] or r["stuck"]["table_freed"]:
+                    fails.append("%s/%s: table freed" % (v["id"], prof))
+                if r["stuck"]["reprobe_allowed"] or not r["stuck"]["table_leaked"]:
+                    fails.append("%s/%s: unproven stop reusable" % (v["id"], prof))
+            continue
+        if v["id"] in ("PPE-KEEP-02", "PPE-KEEP-03"):
+            for prof, r in v["expect_by_profile"].items():
+                if r["stale_entry_live_after_gate_A"] or r["forwarded_A"] not in (None, "cpu"):
+                    fails.append("%s/%s: gate left a stale entry live" % (v["id"], prof))
             continue
         if v["id"] == "PPE-REPROBE-01":
             for prof, r in v["expect_by_profile"].items():

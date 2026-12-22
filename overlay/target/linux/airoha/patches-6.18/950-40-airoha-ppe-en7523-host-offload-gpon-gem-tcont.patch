@@ -895,7 +895,7 @@ nftables flowtable, so they are never offloaded.
  	airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
  	rhashtable_remove_fast(&eth->flow_table, &e->node,
  			       airoha_flow_table_params);
-@@ -1984,6 +2380,783 @@
+@@ -1984,6 +2380,793 @@
  	return err;
  }
  
@@ -1445,10 +1445,13 @@ nftables flowtable, so they are never offloaded.
 +
 +/* The EN7523 FOE table is DMA memory the PPE reads and writes by itself.
 + * A device-managed buffer would be freed right after remove() whether or
-+ * not the engine has stopped. This one is released by a devres action that
-+ * runs after remove(), and only if airoha_ppe_deinit() proved the engine
-+ * stopped; otherwise it is deliberately leaked (about 1 MiB) because a DMA
-+ * write into freed memory is worse. A timeout is not quiescence.
++ * not the engine has stopped, and BUSY=0 may not cover a late write-back
++ * of a cached entry (H-01). So the table is never returned to the
++ * allocator once it has been handed out: remove() keeps it (about 1 MiB)
++ * and the next probe reuses it, zeroed. A late write then lands in memory
++ * we still own. If the engine was not proven stopped the table is
++ * additionally marked leaked and never handed out again (a reboot is the
++ * only way to a known state): a timeout is not quiescence.
 + */
 +static struct {
 +	void *cpu;
@@ -1463,14 +1466,12 @@ nftables flowtable, so they are never offloaded.
 +
 +	if (!en7523_foe_buf.cpu)
 +		return;
-+	if (en7523_foe_buf.leak) {
++	if (en7523_foe_buf.leak)
 +		dev_crit(dev, "EN7523 PPE not proven stopped: FOE table (%zu bytes) leaked on purpose\n",
 +			 en7523_foe_buf.size);
-+		return;
-+	}
-+	dma_free_coherent(dev, en7523_foe_buf.size, en7523_foe_buf.cpu,
-+			  en7523_foe_buf.dma);
-+	en7523_foe_buf.cpu = NULL;
++	else
++		dev_info(dev, "EN7523 PPE: FOE table (%zu bytes) kept for reuse, not freed\n",
++			 en7523_foe_buf.size);
 +}
 +
 +static void *airoha_ppe_en7523_foe_alloc(struct device *dev, size_t size,
@@ -1484,8 +1485,17 @@ nftables flowtable, so they are never offloaded.
 +		 * hand it out again and do not allocate a second one; a
 +		 * reboot is the only way to a known state.
 +		 */
-+		dev_crit(dev, "EN7523 PPE: previous FOE table was leaked (engine not proven stopped); refusing to probe again, reboot needed\n");
-+		return NULL;
++		if (en7523_foe_buf.leak || en7523_foe_buf.size != size) {
++			dev_crit(dev, "EN7523 PPE: previous FOE table was leaked (engine not proven stopped); refusing to probe again, reboot needed\n");
++			return NULL;
++		}
++		/* kept after a proven stop: reuse, starting from zero */
++		memset(en7523_foe_buf.cpu, 0, size);
++		*dma = en7523_foe_buf.dma;
++		if (devm_add_action_or_reset(dev, airoha_ppe_en7523_foe_release,
++					     dev))
++			return NULL;
++		return en7523_foe_buf.cpu;
 +	}
 +	p = dma_alloc_coherent(dev, size, dma, GFP_KERNEL);
 +	if (!p)
@@ -1679,7 +1689,7 @@ nftables flowtable, so they are never offloaded.
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -2032,10 +3205,31 @@
+@@ -2032,10 +3215,31 @@
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -1712,7 +1722,7 @@ nftables flowtable, so they are never offloaded.
  	dev_info(eth->dev, "Setting up PPE offload\n");
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
-@@ -2092,7 +3286,20 @@
+@@ -2092,7 +3296,20 @@
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -1734,7 +1744,7 @@ nftables flowtable, so they are never offloaded.
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
  	}
-@@ -2203,6 +3410,36 @@
+@@ -2203,6 +3420,36 @@
  }
  EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
  
@@ -1771,7 +1781,7 @@ nftables flowtable, so they are never offloaded.
  int airoha_ppe_init(struct airoha_eth *eth)
  {
  	int foe_size, err, ppe_num_stats_entries;
-@@ -2221,12 +3458,19 @@
+@@ -2221,12 +3468,19 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
@@ -1793,7 +1803,7 @@ nftables flowtable, so they are never offloaded.
  	if (!ppe->foe) {
  		dev_err(eth->dev, "Failed to allocate DMA coherent memory for FOE entries (%d bytes)\n", foe_size);
  		return -ENOMEM;
-@@ -2260,6 +3504,22 @@
+@@ -2260,6 +3514,22 @@
  	}
  
  	err = airoha_ppe_flush_sram_entries(ppe);
@@ -1816,7 +1826,7 @@ nftables flowtable, so they are never offloaded.
  	if (err) {
  		dev_err(eth->dev, "Failed to flush SRAM entries during init (err: %d)\n", err);
  		return err;
-@@ -2283,6 +3543,24 @@
+@@ -2283,6 +3553,24 @@
  		goto error_l2_flow_table_destroy;
  	}
  
@@ -1841,7 +1851,7 @@ nftables flowtable, so they are never offloaded.
  	dev_info(eth->dev, "PPE Initialization completed successfully\n");
  	return 0;
  
-@@ -2310,6 +3588,34 @@
+@@ -2310,6 +3598,35 @@
  
  	mutex_unlock(&flow_offload_mutex);
  
@@ -1854,8 +1864,9 @@ nftables flowtable, so they are never offloaded.
 +	}
 +	spin_lock_irq(&eth->ppe->en7523_gate_lock);
 +	eth->ppe->en7523_dead = true;
-+	/* The FOE table is coherent devm memory that is freed after remove.
-+	 * The engine must not keep looking up / writing back into it.
++	/* The FOE table is kept after remove (never freed, see
++	 * en7523_foe_buf). The engine must still not keep looking up /
++	 * writing back into it.
 +	 */
 +	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready))
 +		airoha_ppe_en7523_engine_write(eth->ppe, false);

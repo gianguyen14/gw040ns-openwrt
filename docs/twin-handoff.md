@@ -23,14 +23,14 @@ checked in CI):
 
 <!-- BEGIN GENERATED:twin-stats -->
 
-25 vectors, 6 profiles (believed, busy_short_bounded, busy_short_ib1, busy_short_unbound, sram_silent, sram_timeout), 150 cases.
+28 vectors, 6 profiles (believed, busy_short_bounded, busy_short_ib1, busy_short_unbound, sram_silent, sram_timeout), 168 cases.
 
-Vector IDs: PPE-SRAM-01, PPE-SRAM-02, PPE-SRAM-03, PPE-BIND-01, PPE-FLUSH-01, PPE-WB-01, PPE-OMCI-01, PPE-PPP-01, PPE-VLAN-01, PPE-GEM-01, PPE-BUSY-01, PPE-RACE-01, PPE-UNLOAD-01, PPE-UNLOAD-02, PPE-DRAIN-01, PPE-DRAIN-02, PPE-DRAIN-03, PPE-REPROBE-01, PPE-INITFAIL-01, PPE-MTU-01, PPE-MTU-02, PPE-DESTROY-01, PPE-DESTROY-02, PPE-AGE-01, PPE-DMA-01
+Vector IDs: PPE-SRAM-01, PPE-SRAM-02, PPE-SRAM-03, PPE-BIND-01, PPE-FLUSH-01, PPE-WB-01, PPE-OMCI-01, PPE-PPP-01, PPE-VLAN-01, PPE-GEM-01, PPE-BUSY-01, PPE-RACE-01, PPE-UNLOAD-01, PPE-UNLOAD-02, PPE-DRAIN-01, PPE-DRAIN-02, PPE-DRAIN-03, PPE-REPROBE-01, PPE-KEEP-01, PPE-KEEP-02, PPE-KEEP-03, PPE-INITFAIL-01, PPE-MTU-01, PPE-MTU-02, PPE-DESTROY-01, PPE-DESTROY-02, PPE-AGE-01, PPE-DMA-01
 
 ```
-  bb65fbd6704b023a8e51b3c27ead2431f61f6e1a6987eb30febe404279cc5f76  tests/twin/ppe_vectors.json
+  2595de878096ebbc178961170e3b76504c17f6682a3fc0e3474d3938606d87ac  tests/twin/ppe_vectors.json
   bd91a4e75bb378af839cccc66e8c606a45a932bd7589727fa5eadf238721fc0f  tests/twin/en7523-ppe-twin.json
-  a11be8f94c7a7b28d4e64a22b609b4a96c76f05ef8180be612479e30e48e1ba6  tests/twin/ppe_ref_model.py
+  6fddc97e8399bd0bdcbc7898315dc1cb951c8e68aa70dafb9e6b036ecc71ba5b  tests/twin/ppe_ref_model.py
 ```
 
 <!-- END GENERATED:twin-stats -->
@@ -161,3 +161,63 @@ stopped and how BUSY behaves on an idle engine, and nothing about write-back).
 - New debugfs lines on `en7523_accel`: `init_err`, `ppe_mtu_regs` (five
   words), `gdm_redirected ...`. Please capture `ppe_mtu_regs` for each
   profile; the reset value is a model parameter on your side.
+
+## 8. exp6: stock steering is static; the FOE table is kept
+
+Thanks for the exp5 run (5/5, including `sram_timeout` still pinging and
+`isolation_unproven` failing the probe as intended). New since then, all from
+stock RE or driver policy; nothing is `VERIFIED-HW`:
+
+1. **Stock never follows EN with a timer.** `qdma_fwd_cfg_timer_expires` is
+   initialised but nothing arms it (`docs/en7523-hw-nat-re.md` §9). The real
+   stock sequence is `hw_nat::SetGdmaFwd`: at module init all four classes of
+   GDM1/GDM2 (and GDM3 on HIR 10) go to PPE1 (4); at unload, **before** EN is
+   cleared, GDM1 goes to CDM1 (0) and GDM2 to CDM2 (5). If the twin models
+   stock `hw_nat` load/unload, that is the register traffic to expect.
+   `en7523_drain=1` with the AUTO port is the same steering.
+2. **Reset value of the CPU-port register** (`FE+0xe48`, upstream
+   `PPE_DFT_CPORT0`): stock writes `0x500` (fport 2 -> CDM2) at both load and
+   unload; `0x55500` when its XSI flag is set. `UNVERIFIED` for the GW040
+   (the flag lives in a kernel variable).
+3. **New driver policy (exp6, `PPE-KEEP-01`):** the FOE table is never freed.
+   After a proven stop it is kept and re-used zeroed at the next probe
+   (`dmesg`: `FOE table (... bytes) kept for reuse, not freed`); after an
+   unproven stop it is leaked and a re-probe is refused as before. Vector
+   count is now 28 x 6 = 168 cases (the stats block is regenerated), with two
+   negative controls: `PPE-KEEP-02` (stale write-back after unbind/bind into
+   the kept zeroed table) and `PPE-KEEP-03` (same after a firewall rule was
+   removed). Expected: a write-back that lands before the probe's flush gate is
+   wiped in every profile; one that lands after the gate's last verify
+   resurrects the flow in `busy_short_unbound` only, and then it is a policy
+   violation in `PPE-KEEP-03`. That residual is the point: keeping the
+   allocation is not a fix for H-01. Please make the QEMU twin able to land a
+   delayed full-entry write-back after the second probe (profile
+   `busy_short_unbound`) so the real driver can be driven into it.
+   **Image for the real-driver run:**
+   `/root/vgp-42x6v1/releases/gw040-ns-v1.3.0-exp6-diag-UNPUBLISHED/openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin`,
+   SHA-256 `b4ad98a44a1fdcf85fbf4b7b1d8e1495478be0b0b824364dbf5c7a3daf6d3ef1`.
+   Expected dmesg on a clean unbind: `FOE table (... bytes) kept for reuse,
+   not freed`; second bind: probe succeeds, `Configuring PPE` again, same
+   `TB_BASE` value.
+   Please add to the harness: sysfs unbind then bind of the Ethernet
+   platform device on the `works` profile (expect the second probe to
+   succeed, same `TB_BASE`, table zeroed), and on `busy_stuck` (expect the
+   second probe to be refused). Whether the model should inject a
+   write-back **after** the unbind to a "freed" page is your call; with the
+   kept table it can no longer corrupt reallocated memory.
+4. **MTU block** (`FE+0xf0c`..): two readings fit the stock arithmetic (per
+   VLAN layer vs per egress fport, `en7523-hw-nat-re.md` §10). If the twin
+   enforces egress MTU, a profile for each reading would show which of our
+   assumptions the tests depend on. We follow the per-fport reading.
+5. **Please change the hook-0x13 model** so it separates two things that the
+   earlier handoff blurred: (a) `qdma_fwd_cfg_timer_expires`, a callback that
+   nothing arms (do not model it as a periodic EN follower), and (b) the
+   synchronous `SetGdmaFwd` steering at `hw_nat` load/unload: GDM1 -> CDM1,
+   GDM2 -> CDM2 (all four classes) before EN is cleared.
+6. **Open question to keep in the model as a parameter, not a fact:** the
+   stock address spelling `0xbfb50e48 - 0x81000000` in `hw_nat` (§9). Read
+   literally the stock kernel helper rejects it (`Datapath(%s) get reg
+   error`, write dropped). If the twin models the stock helper, make
+   "out-of-window register access is dropped and logged" a profile so
+   stock-style `sub` accesses can be run both ways. Our own driver uses
+   plain offsets and is unaffected.

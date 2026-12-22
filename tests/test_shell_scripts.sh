@@ -147,3 +147,9 @@ for psh in \
 	! sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/nofit.bin\"" 2>/dev/null
 done
 echo "[PASS] platform.sh HDR2+FIT+CRC32 verification (accepts valid, rejects bad CRC & missing FIT)"
+
+# research helpers (scripts/re) must at least compile
+for pyf in "$REPO_DIR"/scripts/re/*.py "$REPO_DIR"/scripts/gen-twin-stats.py; do
+	python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$pyf"
+done
+echo "[PASS] scripts/re python helpers compile"
