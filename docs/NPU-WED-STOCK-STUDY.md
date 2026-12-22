@@ -126,3 +126,47 @@ against the mainline MediaTek `mtk_ppe` driver, which is what our 64-byte
 entry and field offsets already follow. Sources: [OpenWrt forum: EcoNet
 Hardware NAT+QoS](https://forum.openwrt.org/t/econet-hardware-nat-qos/244162),
 [OpenWrt forum: EN751221 support thread](https://forum.openwrt.org/t/openwrt-support-for-zyxel-pmg5617ga-and-econet-socs-first-gpon-support/144231?page=21).
+
+## Host mailbox message: who sends what (exp7 decode)
+
+`VERIFIED-STOCK-RE` (call sites of `host_notify_npuMbox(msg)` in `hw_nat.ko`
+and `mt7916_ap.ko`, the stack frame each caller builds). Words are 32 bit
+unless noted; offsets are from the message pointer.
+
+| off | meaning | seen |
+|---|---|---|
+| +0 | NPU core | 0 (Wi-Fi), 3 (hw_nat VXLAN) |
+| +4 | mailbox index | 0 (Wi-Fi), 1 (hw_nat VXLAN) |
+| +8 | payload, kernel virtual address | |
+| +12 | payload, physical address (`virt_to_phys` p2v stub) | |
+| +16 | payload length (halfword) | 0x38 (56 B) for the VXLAN header |
+| +20 | flags byte, bit0 set by callers | |
+| +24 | timeout | always 1000 |
+| +32 | byte, caller specific | |
+| +36 | command id (Wi-Fi callers) | below |
+| +40 | argument word | |
+
+The hw_nat frame is the same layout shifted by one word (its message pointer is
+four bytes earlier), and carries the VXLAN outer header it keeps in its list
+(`ecnt_hwnat_npu_store_vxlan_hdr`, `..._check_vxlan_hdr_list`).
+
+Wi-Fi command ids at `+36` (all to core 0, mailbox 0):
+
+| id | caller (`mt7916_ap.ko`) | likely meaning |
+|---|---|---|
+| 3 | `Set_isForceToCpu_Proc` | force a station's traffic to the CPU path |
+| 4 | `ba_resrc_rec_add` / `ba_resrc_rec_del` | Block-Ack session add/remove |
+| 6 | `MacTableInsertEntry` / `MacTableDeleteEntry` | station table sync |
+| 10 | `Set_NPU_forTestNoBaFlag` | test flag |
+| 13 | `Set_NPU_error_retry_times` | retry count |
+| 14 | `bar_process` | Block-Ack Request handling |
+
+What this says about the NPU's role (`INFERRED` from the call graph, not from
+the firmware): the NPU runs the Wi-Fi fast path (it is told every associated
+station, every BA session and BAR), and `hw_nat` is also its host for VXLAN
+tunnel offload (`TCSUPPORT_NPU_TUNNEL_OFFLOAD`, `foe_ext_export`,
+`ra_sw_nat_restore_npu_pingpong_info`). So the NPU is **coupled to the PPE
+driver** even though the RV32 firmware contains no direct access to the PPE
+register block (`en7523-hw-nat-re.md`, firmware scan): the coupling is
+through the mailbox and the shared FOE/DRAM state, not the registers. The
+reply format and the DRAM ring layout are still undecoded.
