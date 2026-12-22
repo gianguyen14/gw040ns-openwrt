@@ -69,6 +69,9 @@ jobs:
       - name: PLOAM Popup handling after a signal loss (real filter code)
         run: bash tests/test_ploam_popup.sh
 
+      - name: EN7523 WED driver lifecycle (real driver code, register model, ASan)
+        run: bash tests/test_wed_driver.sh
+
       - name: Silicon evidence run sandbox (refusals, masking, stop conditions)
         run: bash tests/test_silicon_session.sh
 
