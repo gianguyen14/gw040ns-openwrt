@@ -46,6 +46,8 @@ reset_dev() {
 	bound 0
 	bound_gpon_upstream 0
 	flush_verify_fail 0
+	retired_writeback 0
+	retired_dirty_words 0
 	EOF
 	mknet pon0 7 1 ''
 	mknet eth0 2 1 ''
@@ -213,6 +215,8 @@ vcheck() {	# name dbgsed want_rc pattern
 	bound_gpon_upstream 2
 	gpon_revalidate_drop 0
 	flush_verify_fail 0
+	retired_writeback 0
+	retired_dirty_words 0
 	EOF
 	[ -z "$2" ] || sed -i "$2" "$D/dbg"
 	printf '#!/bin/sh\necho "flowtable ft { flags offload; }"\n' > "$D/bin/nft"; chmod +x "$D/bin/nft"
@@ -227,6 +231,9 @@ vcheck() {	# name dbgsed want_rc pattern
 vcheck "complete counters, no FAIL line" "" 0 ""
 vcheck "flush_verify_fail missing is a FAIL" '/^flush_verify_fail/d' 1 "flush_verify_fail counter missing"
 vcheck "flush_verify_fail > 0 is a FAIL" 's/^flush_verify_fail 0/flush_verify_fail 2/' 1 "flush_verify_fail=2"
+vcheck "late write-back into the retired table is a FAIL" 's/^\(.*\)retired_dirty_words 0/\1retired_dirty_words 4/' 1 "late PPE write-back seen"
+vcheck "retired_writeback > 0 is a FAIL" 's/^\(.*\)retired_writeback 0/\1retired_writeback 1/' 1 "late PPE write-back seen"
+vcheck "retired table counters missing is a FAIL" '/retired_/d' 1 "retired table counters missing"
 vcheck "gpon_revalidate_drop missing is a FAIL" '/^gpon_revalidate_drop/d' 1 "gpon_revalidate_drop counter missing"
 vcheck "bound missing is a FAIL" '/^bound /d' 1 "bound"
 

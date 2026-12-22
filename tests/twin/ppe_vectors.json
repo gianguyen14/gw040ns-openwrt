@@ -1332,6 +1332,270 @@
   {
    "expect_by_profile": {
     "believed": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "restarted",
+     "table_switches": 2
+    },
+    "busy_short_bounded": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "restarted",
+     "table_switches": 2
+    },
+    "busy_short_ib1": {
+     "fault": true,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 1,
+     "second": "EIO",
+     "table_switches": 2
+    },
+    "busy_short_unbound": {
+     "fault": true,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 4,
+     "second": "EIO",
+     "table_switches": 2
+    },
+    "sram_silent": {
+     "fault": true,
+     "first": "EIO",
+     "forwarded_after": null,
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "EIO",
+     "table_switches": 2
+    },
+    "sram_timeout": {
+     "fault": true,
+     "first": "EIO",
+     "forwarded_after": null,
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "EIO",
+     "table_switches": 2
+    }
+   },
+   "id": "PPE-AB-01",
+   "title": "950-41: write-back lands after the restart, DRAM entry: hits the retired table, found at the next wipe"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": null,
+     "second": "restarted",
+     "table_switches": 0
+    },
+    "busy_short_bounded": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": null,
+     "second": "restarted",
+     "table_switches": 0
+    },
+    "busy_short_ib1": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": null,
+     "second": "restarted",
+     "table_switches": 0
+    },
+    "busy_short_unbound": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": 258,
+     "resurrected": true,
+     "retired_dirty_words": null,
+     "second": "restarted",
+     "table_switches": 0
+    },
+    "sram_silent": {
+     "fault": true,
+     "first": "EIO",
+     "forwarded_after": null,
+     "resurrected": false,
+     "retired_dirty_words": null,
+     "second": "EIO",
+     "table_switches": 0
+    },
+    "sram_timeout": {
+     "fault": true,
+     "first": "EIO",
+     "forwarded_after": null,
+     "resurrected": false,
+     "retired_dirty_words": null,
+     "second": "EIO",
+     "table_switches": 0
+    }
+   },
+   "id": "PPE-AB-02",
+   "title": "950-41 NEGATIVE CONTROL: the same with one table"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "restarted",
+     "table_switches": 2
+    },
+    "busy_short_bounded": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "restarted",
+     "table_switches": 2
+    },
+    "busy_short_ib1": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": "cpu",
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "restarted",
+     "table_switches": 2
+    },
+    "busy_short_unbound": {
+     "fault": false,
+     "first": "restarted",
+     "forwarded_after": 258,
+     "resurrected": true,
+     "retired_dirty_words": 0,
+     "second": "restarted",
+     "table_switches": 2
+    },
+    "sram_silent": {
+     "fault": true,
+     "first": "EIO",
+     "forwarded_after": null,
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "EIO",
+     "table_switches": 2
+    },
+    "sram_timeout": {
+     "fault": true,
+     "first": "EIO",
+     "forwarded_after": null,
+     "resurrected": false,
+     "retired_dirty_words": 0,
+     "second": "EIO",
+     "table_switches": 2
+    }
+   },
+   "id": "PPE-AB-03",
+   "title": "950-41 RESIDUAL: the same for an SRAM entry, which cannot be switched"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "after_aging_same_slot": "bound",
+     "after_wipe_other_slot": "bound",
+     "empty_slot": "bound",
+     "learned_slot": "bound"
+    },
+    "busy_short_bounded": {
+     "after_aging_same_slot": "bound",
+     "after_wipe_other_slot": "bound",
+     "empty_slot": "bound",
+     "learned_slot": "bound"
+    },
+    "busy_short_ib1": {
+     "after_aging_same_slot": "bound",
+     "after_wipe_other_slot": "bound",
+     "empty_slot": "bound",
+     "learned_slot": "bound"
+    },
+    "busy_short_unbound": {
+     "after_aging_same_slot": "bound",
+     "after_wipe_other_slot": "bound",
+     "empty_slot": "bound",
+     "learned_slot": "bound"
+    },
+    "sram_silent": {
+     "after_aging_same_slot": "bound",
+     "after_wipe_other_slot": "bound",
+     "empty_slot": "bound",
+     "learned_slot": "bound"
+    },
+    "sram_timeout": {
+     "after_aging_same_slot": "bound",
+     "after_wipe_other_slot": "bound",
+     "empty_slot": "bound",
+     "learned_slot": "bound"
+    }
+   },
+   "id": "PPE-REBIND-01",
+   "title": "950-42: a flow binds to an empty or a learned slot and binds again after a wipe or aging"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "after_aging_same_slot": "cpu",
+     "after_wipe_other_slot": "cpu",
+     "empty_slot": "bound",
+     "learned_slot": "cpu"
+    },
+    "busy_short_bounded": {
+     "after_aging_same_slot": "cpu",
+     "after_wipe_other_slot": "cpu",
+     "empty_slot": "bound",
+     "learned_slot": "cpu"
+    },
+    "busy_short_ib1": {
+     "after_aging_same_slot": "cpu",
+     "after_wipe_other_slot": "cpu",
+     "empty_slot": "bound",
+     "learned_slot": "cpu"
+    },
+    "busy_short_unbound": {
+     "after_aging_same_slot": "cpu",
+     "after_wipe_other_slot": "cpu",
+     "empty_slot": "bound",
+     "learned_slot": "cpu"
+    },
+    "sram_silent": {
+     "after_aging_same_slot": "cpu",
+     "after_wipe_other_slot": "cpu",
+     "empty_slot": "bound",
+     "learned_slot": "cpu"
+    },
+    "sram_timeout": {
+     "after_aging_same_slot": "cpu",
+     "after_wipe_other_slot": "cpu",
+     "empty_slot": "bound",
+     "learned_slot": "cpu"
+    }
+   },
+   "id": "PPE-REBIND-02",
+   "title": "950-42 NEGATIVE CONTROL: lookup before the fix"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
      "busy_stuck": {
       "fault": false,
       "probe_ok": false,
@@ -1580,6 +1844,138 @@
    },
    "id": "PPE-MTU-02",
    "title": "egress MTU lifecycle, fixed: init with eth1 DOWN, UP, change MTU, down+change, reopen, PPPoE/GPON events"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "H-A": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "busy_short_bounded": {
+     "H-A": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "busy_short_ib1": {
+     "H-A": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "busy_short_unbound": {
+     "H-A": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "sram_silent": {
+     "H-A": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "sram_timeout": {
+     "H-A": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    }
+   },
+   "id": "PPE-MTU-03",
+   "title": "950-44: egress limits hold whether the fields mean VLAN layers or egress ports"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "H-A": {
+      "full_frame_forwarded": false,
+      "oversize_forwarded": true
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "busy_short_bounded": {
+     "H-A": {
+      "full_frame_forwarded": false,
+      "oversize_forwarded": true
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "busy_short_ib1": {
+     "H-A": {
+      "full_frame_forwarded": false,
+      "oversize_forwarded": true
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "busy_short_unbound": {
+     "H-A": {
+      "full_frame_forwarded": false,
+      "oversize_forwarded": true
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "sram_silent": {
+     "H-A": {
+      "full_frame_forwarded": false,
+      "oversize_forwarded": true
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    },
+    "sram_timeout": {
+     "H-A": {
+      "full_frame_forwarded": false,
+      "oversize_forwarded": true
+     },
+     "H-B": {
+      "full_frame_forwarded": true,
+      "oversize_forwarded": false
+     }
+    }
+   },
+   "id": "PPE-MTU-04",
+   "title": "950-44 NEGATIVE CONTROL: only fields 1 and 2 written"
   },
   {
    "expect_by_profile": {

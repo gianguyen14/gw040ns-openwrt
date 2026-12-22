@@ -172,10 +172,15 @@ class Ppe:
         self.ram_ctrl = 0
         self.ram_entry = [0] * WORDS
         self.sram = [[0] * WORDS for _ in range(SRAM_N)]
-        self.dram = {}                    # sw_idx -> words (coherent table)
-        self.inflight = []                # [idx, words, due_us or None]
+        self.drams = [{}, {}]             # two tables, sw_idx -> words
+        self.tb = 0                       # which one PPE_TB_BASE points at
+        self.inflight = []                # [idx, words, due_us or None, dram]
         self.trace = []
         self.forwarded = []               # (time, idx, gem)
+
+    @property
+    def dram(self):
+        return self.drams[self.tb]
 
     # -- MMIO ------------------------------------------------------------
     def rd(self, off):
@@ -204,6 +209,8 @@ class Ppe:
             self.ram_entry[(off - RAM_ENTRY0) // 4] = val
         elif off == RAM_CTRL:
             self._ram_req(val)
+        elif off == TB_BASE:
+            self.tb = val & 1               # model: table number, not an address
 
     def _ram_req(self, val):
         if self.p.ack_clear_on_req:
@@ -250,12 +257,14 @@ class Ppe:
             self.now + 1000.0 * self.p.wb_delay_ms
         latched = list(e)
         latched[0] = (latched[0] & ~IB1_TS_MASK) | (int(self.now) & IB1_TS_MASK)
-        self.inflight.append([idx, latched, due])
+        # the bus address is fixed when the write is issued
+        self.inflight.append([idx, latched, due, self.dram])
         return gem if gem is not None else "cpu"
 
     def _land(self, wb):
-        idx, words, _ = wb
-        t = self._table(idx)
+        idx, words, _, dram = wb
+        t = self.sram[idx] if idx < SRAM_N else \
+            dram.setdefault(idx, [0] * WORDS)
         if self.p.wb_scope == "full":
             t[:] = words
         else:
@@ -303,6 +312,8 @@ class Driver:
         self.drain = 0                      # en7523_drain
         self.redirected = False
         self.saved = {}
+        self.two_tables = False             # 950-41
+        self.c2 = dict(table_switches=0, retired_writeback=0)
 
     # SRAM port helpers (airoha_ppe_foe_get_entry_locked / commit_sram_entry)
     def _poll_ack(self):
@@ -462,20 +473,29 @@ class Driver:
         self.quiesced = True
         self.engine(False)
         self.wait_idle()
-        live, flushed = 0, 0
+        live, flushed, switch_ok = 0, 0, True
+        if self.two_tables:
+            flushed = self.wipe()
+            switch_ok = self.switch_table()
         for t in range(3):
             if t:
                 self.c["wipe_retry"] += 1
-            flushed += self.wipe()
+            if t or not self.two_tables:
+                flushed += self.wipe()
             live = self.count_live()
             if not live:
                 self.h.tick(SETTLE_MS * 1000)
                 live = self.count_live()
+                if self.two_tables and self.retired_dirty():
+                    self.h.drams[1 - self.h.tb].clear()
+                    live = max(live, 1)
                 if live:
                     self.c["late_writeback"] += 1
             if not live:
                 break
             self.wait_idle()
+        if not switch_ok:
+            live = max(live, 1)
         if not live and not self.selftest():
             self.c["sram_selftest_fail"] += 1
             live = 1
@@ -498,6 +518,22 @@ class Driver:
             return "restarted"
         self.gdm_redirect(False)
         return "left_off"
+
+    def retired_dirty(self):
+        return sum(1 for w in self.h.drams[1 - self.h.tb].values()
+                   for x in w if x)
+
+    def switch_table(self):
+        """airoha_ppe_en7523_switch_table(): engine stopped. False when the
+        engine wrote into the retired table since the last switch."""
+        dirty = self.retired_dirty()
+        self.c2["retired_writeback"] += dirty
+        old, new = self.h.tb, 1 - self.h.tb
+        self.h.drams[new].clear()
+        self.h.wr(TB_BASE, new)
+        self.h.drams[old].clear()
+        self.c2["table_switches"] += 1
+        return not dirty
 
     def commit_bind(self, idx, words):
         """invalidate-first rewrite of a live SRAM entry (commit_entry)."""
@@ -882,6 +918,77 @@ def v_keep_phase(prof):
     return out
 
 
+def v_two_tables(prof, two=True, idx=SRAM_N + 5):
+    """950-41. A write-back of a bound entry is still in flight when the
+    engine stops and lands after the last verify and the restart, with no
+    deadline (adversary). idx in DRAM: with two tables it hits the retired
+    one, so the flow does not come back, and the next wipe finds it and
+    latches the fault. two=False is the negative control. idx in SRAM: the
+    switch does not help (documented residual)."""
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=8, dram_idx=(idx,) if idx >= SRAM_N else ())
+    d.two_tables = two
+    h.wr(GLO_CFG, GLO_EN)
+    if idx < SRAM_N:
+        d.sram_write(idx, entry(ST_BIND, gem=0x102, tcont=2))
+    else:
+        h.dma_wr(idx, entry(ST_BIND, gem=0x102, tcont=2))
+    h.packet(idx)
+    first = d.flush()
+    h.release_unbounded()
+    h.tick(10_000)
+    fwd = h.packet(idx)
+    dirty = d.retired_dirty() if two else None
+    second = d.flush()
+    return dict(first=first, forwarded_after=fwd,
+                resurrected=fwd not in (None, "cpu"),
+                retired_dirty_words=dirty, second=second, fault=d.fault,
+                table_switches=d.c2["table_switches"])
+
+
+class FlowList:
+    """Which software flow a CPU-path packet can bind: the lookup of
+    airoha_ppe_foe_insert_entry() on EN7523, before and after 950-42."""
+
+    def __init__(self, fixed):
+        self.fixed = fixed
+        self.pending, self.slots = {"f"}, {}
+
+    def packet(self, slot, state):
+        if state == ST_BIND:
+            return "hw"
+        if self.fixed:
+            if state == ST_FIN:
+                return "cpu"
+            for f in [f for f, i in self.slots.items() if i == slot]:
+                del self.slots[f]
+                self.pending.add(f)
+        elif state != ST_INVALID:
+            return "cpu"                # software hash never equals the slot
+        if "f" not in self.pending:
+            return "cpu"
+        self.pending.discard("f")
+        self.slots["f"] = slot
+        return "bound"
+
+    def wiped(self):
+        if self.fixed:
+            self.pending |= set(self.slots)
+            self.slots.clear()
+
+
+def v_rebind(prof, fixed=True):
+    """950-42: software flow list only, the same in every profile."""
+    out = {}
+    fl = FlowList(fixed)
+    out["empty_slot"] = fl.packet(7, ST_INVALID)
+    fl.wiped()
+    out["after_wipe_other_slot"] = fl.packet(9, ST_INVALID)
+    out["after_aging_same_slot"] = fl.packet(9, ST_UNBIND)
+    out["learned_slot"] = FlowList(fixed).packet(7, ST_UNBIND)
+    return out
+
+
 def v_initfail(prof):
     """Probe-time SRAM wipe fails. Ethernet (the probe) must survive only
     when the engine is proven stopped; otherwise the probe fails and the
@@ -994,6 +1101,37 @@ def v_mtu_new(prof):
     return v_mtu(prof, True)
 
 
+def v_mtu_both(prof, fixed=True):
+    """950-44. The meaning of the eight limit fields is not established:
+    H-A = field k limits frames with k VLAN tags, H-B = field n limits frames
+    leaving through port n. The limits must be right under both: a frame that
+    fits the port is forwarded when it carries at most one tag, one that does
+    not fit is never forwarded. 950-40 wrote only fields 1 and 2."""
+    mtu = {1: 1500, 2: 1500, 3: 1400}       # GDM1 LAN, GDM2 WAN, a smaller port
+    if fixed:
+        f = [min(mtu.values()) + VLAN_ETH_HLEN] * 8
+        same = [1500 + VLAN_ETH_HLEN] * 8
+    else:
+        f = [0] * 8
+        for port, m in mtu.items():
+            f[port] = m + VLAN_ETH_HLEN
+        same = [0, 1518, 1518, 0, 0, 0, 0, 0]
+    out = {}
+    for hyp in ("H-A", "H-B"):
+        ok_fit, bad = True, False
+        for port, m in ((1, 1500), (2, 1500)):
+            for tags in (0, 1):
+                k = tags if hyp == "H-A" else port
+                ok_fit &= m + 14 + 4 * tags <= same[k]
+        for port, m in mtu.items():
+            for tags in (0, 1, 2):
+                k = tags if hyp == "H-A" else port
+                # payload over the port MTU by more than the one-tag slack
+                bad |= m + 5 + 14 + 4 * tags <= f[k]
+        out[hyp] = dict(full_frame_forwarded=ok_fit, oversize_forwarded=bad)
+    return out
+
+
 def v_destroy(prof):
     """Firewall rule removed: FLOW_CLS_DESTROY of a bound entry. In-place
     invalidate alone may be undone by a write-back; the gate stops the
@@ -1065,6 +1203,16 @@ VECTORS = [
     ("PPE-KEEP-04", "exp7 NEGATIVE CONTROL: late write-back inside the 20 ms "
      "settle / before the gate / after the last verify; 20 ms is not a bound",
      v_keep_phase),
+    ("PPE-AB-01", "950-41: write-back lands after the restart, DRAM entry: "
+     "hits the retired table, found at the next wipe", v_two_tables),
+    ("PPE-AB-02", "950-41 NEGATIVE CONTROL: the same with one table",
+     lambda p: v_two_tables(p, two=False)),
+    ("PPE-AB-03", "950-41 RESIDUAL: the same for an SRAM entry, which cannot "
+     "be switched", lambda p: v_two_tables(p, idx=3)),
+    ("PPE-REBIND-01", "950-42: a flow binds to an empty or a learned slot and "
+     "binds again after a wipe or aging", v_rebind),
+    ("PPE-REBIND-02", "950-42 NEGATIVE CONTROL: lookup before the fix",
+     lambda p: v_rebind(p, fixed=False)),
     ("PPE-INITFAIL-01", "probe-time SRAM wipe fails: Ethernet survives only "
      "when the engine is proven stopped, else the probe fails and the table "
      "is leaked", v_initfail),
@@ -1072,6 +1220,10 @@ VECTORS = [
      "programs 18 (documents the defect)", v_mtu_old),
     ("PPE-MTU-02", "egress MTU lifecycle, fixed: init with eth1 DOWN, UP, "
      "change MTU, down+change, reopen, PPPoE/GPON events", v_mtu_new),
+    ("PPE-MTU-03", "950-44: egress limits hold whether the fields mean VLAN "
+     "layers or egress ports", v_mtu_both),
+    ("PPE-MTU-04", "950-44 NEGATIVE CONTROL: only fields 1 and 2 written",
+     lambda p: v_mtu_both(p, fixed=False)),
     ("PPE-DESTROY-01", "firewall rule removed: DESTROY of a bound entry "
      "stops the engine first", v_destroy),
     ("PPE-DESTROY-02", "same event with the old in-place delete only "
@@ -1138,6 +1290,17 @@ def check_safety(vecs):
             continue
         if v["id"] == "PPE-MTU-01":
             continue            # documents the old behaviour, no claim
+        if v["id"] == "PPE-MTU-03":
+            for prof, r in v["expect_by_profile"].items():
+                for hyp, x in r.items():
+                    if not x["full_frame_forwarded"] or x["oversize_forwarded"]:
+                        fails.append("%s/%s: %s %s" % (v["id"], prof, hyp, x))
+            continue
+        if v["id"] == "PPE-MTU-04":
+            r = v["expect_by_profile"]["believed"]["H-A"]
+            if r["full_frame_forwarded"]:
+                fails.append("%s: control no longer shows the defect" % v["id"])
+            continue
         if v["id"] == "PPE-MTU-02":
             for prof, r in v["expect_by_profile"].items():
                 if r["limit_below_any_frame_at_init"] or r["limit_at_init_eth1_down"] <= VLAN_ETH_HLEN:
@@ -1166,6 +1329,29 @@ def check_safety(vecs):
                 for ph in ("P1_in_settle", "P2_before_gate"):
                     if r[ph]["resurrected"]:
                         fails.append("%s/%s: %s left a stale flow live" % (v["id"], prof, ph))
+            continue
+        if v["id"] == "PPE-AB-01":
+            for prof, r in v["expect_by_profile"].items():
+                if r["resurrected"]:
+                    fails.append("%s/%s: flow came back" % (v["id"], prof))
+                if r["retired_dirty_words"] and not r["fault"]:
+                    fails.append("%s/%s: late write-back did not latch the fault"
+                                 % (v["id"], prof))
+            continue
+        if v["id"] in ("PPE-AB-02", "PPE-AB-03"):
+            # the controls must keep showing the hazard, else AB-01 proves nothing
+            if not v["expect_by_profile"]["busy_short_unbound"]["resurrected"]:
+                fails.append("%s: control no longer shows the hazard" % v["id"])
+            continue
+        if v["id"] == "PPE-REBIND-01":
+            for prof, r in v["expect_by_profile"].items():
+                if set(r.values()) != {"bound"}:
+                    fails.append("%s/%s: flow left on the CPU path: %s" % (v["id"], prof, r))
+            continue
+        if v["id"] == "PPE-REBIND-02":
+            r = v["expect_by_profile"]["believed"]
+            if r["learned_slot"] != "cpu" or r["after_wipe_other_slot"] != "cpu":
+                fails.append("%s: control no longer shows the defect" % v["id"])
             continue
         if v["id"] == "PPE-REPROBE-01":
             for prof, r in v["expect_by_profile"].items():
