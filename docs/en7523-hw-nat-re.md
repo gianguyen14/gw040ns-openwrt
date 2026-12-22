@@ -431,8 +431,18 @@ byte at load time with `PHYS_OFFSET - PAGE_OFFSET`. With `PHYS_OFFSET`
 `0x80000000` and `PAGE_OFFSET` `0xc0000000` (the kernel text is at
 `0xc0088000`) the patched constant is `0xc0000000`, so the `sub` form is a
 `__phys_to_virt()`: `0xbfb50e48 - 0xc0000000 = 0xffb50e48`, which the helper
-masks to `0x1fb50e48`, inside the first window. (The runtime-patched constant
-is `INFERRED` from the kernel layout; the loader code was not disassembled.)
+masks to `0x1fb50e48`, inside the first window. The loader path is now read from the stock kernel image
+(`VERIFIED-STOCK-RE`): `module_finalize` (`0xc008f6xx`) looks up the module
+section named `.pv_table` (string at `0xc066bdd4`) and calls
+`fixup_pv_table(start, size)` (`0xc00896a0`), whose worker (`0xc008964c`)
+does, for each entry, `insn = (insn & ~0xff) | (__pv_offset >> 24)` when the
+instruction has a rotated immediate (`tst ip, #0xf00`). With
+`__pv_offset = PHYS_OFFSET - PAGE_OFFSET = 0x80000000 - 0xc0000000` the byte is
+`0xc0`, i.e. the immediate becomes `0xc0000000`. `PAGE_OFFSET` is visible in the
+kernel text addresses; `PHYS_OFFSET = 0x80000000` is the EN7523 DRAM base
+(`INFERRED` for this stock kernel, `VERIFIED-SRC` for the OpenWrt DTS that
+boots on this SoC). (`__pv_offset` itself is set in `head.S` at boot; that code was
+not read.)
 The vendor code simply wraps a KSEG1-style constant in `phys_to_virt()`.
 
 Consequences:
@@ -515,3 +525,30 @@ supported at this time" and only maps the windows `0x1fb50c00-0x1fb51000`
 Those match our PPE offsets (`FE+0xe00..` falls in the first window) and the
 port number 4 used by the stock steering; they give no register fields. The
 series' later review replies and patch 1/2 were not read (`UNVERIFIED`).
+
+## 13. How stock actually runs `hw_nat` (activation path)
+
+`VERIFIED-STOCK-RE` from the stock rootfs (`userfs/profile.cfg`,
+`usr/etc/init.d/rcS`, `usr/script/lib_modules`, `usr/script/wlan_load.sh`):
+
+- Profile for this firmware: `TCSUPPORT_CPU_EN7523=y`, `TCSUPPORT_RA_HWNAT=y`,
+  `TCSUPPORT_HWNAT_V3=y`, `TCSUPPORT_RA_HWNAT_ENHANCE_HOOK=y`,
+  `TCSUPPORT_NPU=y`, `TCSUPPORT_NPU_WIFI_OFFLOAD=y`,
+  `TCSUPPORT_WLAN_MT7916_TXOFFLOAD=y`, `TCSUPPORT_WLAN_MT7916D=y`.
+- `modules_insmod_hw_nat` (rcS, after `modules_insmod_qdma`): only when
+  `/proc/tc3162/sys_has_hwnat` exists, then on EN7523
+  `insmod /lib/modules/hw_nat.ko SRAM_FOE_NUM=7` (module string: "means
+  PPE_FOE_NUM=512", so 512 SRAM entries, as in our driver).
+- `modules_insmod_npu` runs right after: `insmod npu.ko`, 10 ms, `insmod
+  hostadpt.ko` (only with `TCSUPPORT_NPU_WIFI_OFFLOAD`).
+- `wlan_load.sh`: `insmod mt7916_ap.ko`, then `mt_whnat.ko` because
+  `TCSUPPORT_WLAN_MT7916_TXOFFLOAD` is set, and
+  `echo $(tcapi get WLan11ac_Common NpuOffloadEn) > /proc/npu_offload_5G`:
+  NPU Wi-Fi offload for the 5 GHz radio is a runtime switch.
+
+So on this product stock loads **all** of `hw_nat` (PPE), `npu` + `hostadpt`
+(NPU) and `mt_whnat` (WED) together; the PPE is not optional there, and
+`hw_nat` registers hooks that `mt7916_ap`/`mt_whnat` call. What is actually
+*written at runtime* by stock (as opposed to reachable in the binary) is not
+known without a device: the S0 stage of `docs/SILICON-SESSION-RUNBOOK.md`
+reads it back.
