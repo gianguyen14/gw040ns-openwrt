@@ -57,6 +57,15 @@ jobs:
       - name: EN7523 HW NAT fail-closed preflight/disable sandbox (fake omcictl, sysfs, debugfs)
         run: bash tests/test_accel_preflight.sh
 
+      - name: Overlay fallback guard (RAM overlay is reported, flash untouched)
+        run: bash tests/test_overlay_guard.sh
+
+      - name: fstools overlay recovery, fault injection on the pinned source
+        run: |
+          git clone -q https://git.openwrt.org/project/fstools.git /tmp/fstools
+          git -C /tmp/fstools checkout -q 2aa16407fdedb3f1e1b915879f4d6772c5fe896c
+          sh scripts/test-overlay-recovery.sh /tmp/fstools
+
       - name: Silicon evidence run sandbox (refusals, masking, stop conditions)
         run: bash tests/test_silicon_session.sh
 

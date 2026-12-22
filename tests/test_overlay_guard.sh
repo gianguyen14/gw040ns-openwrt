@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# 81_gw040ns_overlay_guard: reports a RAM overlay however it came about, never
+# touches flash, stays quiet on a healthy boot.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+G=overlay/target/linux/airoha/en7523/base-files/lib/preinit/81_gw040ns_overlay_guard
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+sed "s#/tmp/#$T/tmp/#g; s#/dev/kmsg#$T/kmsg#g; s#/proc/mounts#$T/mounts#g" "$G" >"$T/guard"
+run() {	# mounts-line, marker (0|1)
+	rm -rf "$T/tmp" "$T/kmsg" "$T/calls"; mkdir "$T/tmp"; : >"$T/calls"
+	echo "$1" >"$T/mounts"; [ "$2" = 0 ] || : >"$T/tmp/.fstools-overlay-recovery"
+	sh -c "boot_hook_add() { :; }; ramoverlay() { echo ramoverlay >>'$T/calls'; }
+	       mount() { echo mount >>'$T/calls'; }; INITRAMFS=; . '$T/guard'; gw040ns_overlay_guard"
+}
+f=$T/tmp/.gw040ns-overlay-fallback
+run "/dev/mtdblock6 /overlay jffs2 rw 0 0" 0; [ ! -e "$f" ] && [ ! -s "$T/calls" ]
+echo "ok healthy overlay: silent"
+run "tmpfs /overlay tmpfs rw 0 0" 1; [ -e "$f" ] && [ ! -s "$T/calls" ] && grep -q untouched "$T/kmsg"
+echo "ok fstools recovery: reported, not mounted twice"
+run "/dev/root / squashfs ro 0 0" 0; [ -e "$f" ] && grep -q ramoverlay "$T/calls"
+echo "ok no overlay at all: RAM fallback"
+! grep -vE '^#' "$G" | grep -qE 'erase|firstboot|jffs2reset|mtd '
+echo "[PASS] overlay guard"
