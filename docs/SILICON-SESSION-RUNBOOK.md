@@ -111,3 +111,31 @@ is clean; stop on any oops, `not proven stopped` or lost client.
 | W5 | `en7523_wed=2`, `en7523_hw_offload=1`, routed LAN to Wi-Fi flow | `wdma_bind_prepared` grows; after the client leaves nothing reaches a new client with the same index |
 
 Record CPU load of W2 against the same run with `en7523_wed=0`.
+
+## Performance runs (installed rc1, last)
+
+Same server, cable and client for every row; 3 runs of 30 s, report the median.
+Record `mpstat -P ALL`, `/proc/softirqs`, temperature and `ethtool -S` before and
+after. A number without its baseline is not a result.
+
+| # | Path | Compare |
+|---|---|---|
+| P1 | LAN to LAN, LAN to router (iperf3, both directions, 1 and 8 streams) | v1.2.0 and rc1 |
+| P2 | PPPoE upload and download, IPv4 and IPv6 | software flow offload; then HW NAT for upload |
+| P3 | Wi-Fi 5 GHz and 2.4 GHz, both directions | `en7523_wed` 0 and 1 |
+| P4 | ping under full upload and full download | idle ping; bufferbloat |
+| P5 | 8 h mixed traffic | no counter in `gw040ns-validate` moves to FAIL |
+
+**LAN pacing experiment.** The `airoha_all` tree caps the frame engine towards the
+switch at 1 Gbit/s on EN7523 (commit 09aa90030) and measured, on a Genexis E650, no
+switch drops any more and 5 to 10 times fewer retransmits for WAN to LAN. This
+board was not measured, so the default is unchanged. To try it during P2
+download, on this board only:
+
+```sh
+devmem 0x1fb50548 32              # note the old value
+devmem 0x1fb50548 32 0x8009c402   # 2500 bytes per 20 us
+```
+
+Write the old value back, or reboot, to undo it. Keep it only if retransmits
+drop and P1 LAN throughput does not.
