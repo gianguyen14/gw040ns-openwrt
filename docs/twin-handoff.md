@@ -249,7 +249,7 @@ Read from `origin/main` of the twin repo at `0970847`: exp6 HIL 5/5, the
    `.pv_table`; the loader patches them to `PHYS_OFFSET - PAGE_OFFSET`
    (`0xc0000000`), so `0xbfb50e48` becomes `0xffb50e48` and the kernel helper
    masks it to `0x1fb50e48`. Result of the audit with the patch applied:
-   233 calls, 176 accepted, **0 rejected**, 57 computed (register-dump loops).
+   233 calls, 222 accepted, **0 rejected**, 11 computed.
    Please make `out_of_window_drop` **default False** in `gdm_hook13_model.py`
    and keep the old behaviour only as a negative-control profile named for
    what it is (a mis-read of the stub), not as a stock behaviour. The MTU
@@ -274,3 +274,19 @@ Read from `origin/main` of the twin repo at `0970847`: exp6 HIL 5/5, the
 5. Unbind/rebind with a firewall rule removed before the unload, and
    stale-flow resurrection (KEEP-03 as before), please against the real
    driver in QEMU C with `ppe-late-wb=on busy_covers_wb=off`.
+
+## 11. For the twin: NPU, PPE names, activation (exp7 follow-up)
+
+1. `docs/NPU-PROTOCOL-SPEC.md` is the register map and mailbox message layout
+   for `npu_mailbox_model.py`. Differences from your model: the firmware
+   writes `1 << core` to host offset `0x30c000`, completion sets control bit1,
+   the handler table is `0x50` bytes per core with 8 entries, and the
+   Wi-Fi commands go to core 0 / mailbox 0 (ids 3, 4, 6, 10, 13, 14), the
+   VXLAN header to core 3 / mailbox 1. Keep timeout for anything unimplemented.
+2. `docs/en7523-hw-nat-re.md` §14 has the stock PPE register names
+   (`PpeRegDump`); MTU names are DRP + VLYR_0..3 (VLAN layer), which favours
+   H-A. Please name the MTU registers that way in the twin and keep both
+   interpretations selectable.
+3. §13 there: stock loads hw_nat, npu + hostadpt and mt_whnat together, with
+   NPU offload for 5 GHz switched by `NpuOffloadEn`.
+4. Address anomaly counts are now 233 / 222 ok / 0 rejected / 11 computed.

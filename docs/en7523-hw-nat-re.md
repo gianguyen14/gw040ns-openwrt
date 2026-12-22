@@ -494,10 +494,10 @@ passed in `r0` at every `get_frame_engine_data` / `set_frame_engine_data` call
 (movw, movt, mov, add/sub/orr/bic immediates, register copies; straight-line
 only), applies the p2v patch of §9 to the 163 `.pv_table` instructions, and
 then the kernel helper's rules. Result for the stock `hw_nat.ko`: **233
-accessor calls: 176 accepted, 0 rejected, 57 not constant in the straight-line
-trace** (`VERIFIED-STOCK-RE` for the arithmetic). With `--nopv` (placeholder
-read literally) it prints the old, wrong 109 / 67 / 57. The 57 unknowns are
-register-dump loops (`PpeRegDump` and similar) whose address is computed.
+accessor calls: 222 accepted, 0 rejected, 11 not constant in the straight-line
+trace** (the tracker keeps callee-saved registers across calls; an earlier
+revision that dropped them reported 176 / 0 / 57) (`VERIFIED-STOCK-RE` for the arithmetic). With `--nopv` (placeholder
+read literally) it prints the old, wrong 109 / 67 / 57. The 11 unknowns are computed addresses.
 `VERIFIED-STOCK-RE`; nothing about our driver changes.
 
 Read-only diagnostics to run on a stock unit (no register is written; run only
