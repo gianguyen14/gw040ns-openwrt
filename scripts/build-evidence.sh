@@ -11,7 +11,7 @@ cp "$I"/*.manifest "$OUT/"
 git -C "$O" rev-parse HEAD >"$OUT/openwrt.rev"
 cp "$O/feeds.conf" "$OUT/feeds.conf"
 for f in "$O"/feeds/*/; do
-	[ -d "$f/.git" ] && printf '%s %s\n' "$(basename "$f")" "$(git -C "$f" rev-parse HEAD)"
+	[ ! -d "$f/.git" ] || printf '%s %s\n' "$(basename "$f")" "$(git -C "$f" rev-parse HEAD)"
 done | LC_ALL=C sort >"$OUT/feeds.rev"
 cp "$O/.config" "$OUT/config"
 cp "$B"/linux-airoha_en7523/linux-6.*/.config "$OUT/kernel.config"
