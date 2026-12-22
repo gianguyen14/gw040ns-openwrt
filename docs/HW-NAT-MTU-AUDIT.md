@@ -56,7 +56,11 @@ Stock `hw_nat.ko`:
 - `PpeSetLargePktSupport` (`0x818`) writes the same registers with
   2000, 2004, ... 2016; on HIR 12 it writes +0x304..+0x310 (2000..2028).
 - The dump names are `PPE_MTU_DRP`, `PPE_MTU_VLYR_0..3`.
-- Stock never writes +0x304 or +0x308 on EN7523 (HIR 10).
+- Correction (exp6b): EN7523 is HIR 12 (`en7523-hw-nat-re.md` §4), so
+  `PpeSetLargePktSupport` does write +0x304..+0x310 there (nine fields,
+  2000 + 4*index), the same start as upstream's array. `PpeSetMtu` alone
+  (always the +0x30c.. block) never touches +0x304/+0x308. Whether those
+  stock writes were effective is the address anomaly of §9/§11.
 - Step of 4 between fields matches one VLAN tag per field ("VLYR" = VLAN
   layers), not one field per output port.
 

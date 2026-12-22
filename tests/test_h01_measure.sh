@@ -6,7 +6,7 @@ fails=0; ok() { echo "ok   $*"; }; ko() { echo "FAIL $*"; fails=$((fails+1)); }
 
 mk() {	# stale(0|1) fault engine
 	d=$T/d; rm -rf "$d"; mkdir -p "$d/params"
-	echo 1 >"$d/params/en7523_hw_offload"; echo 0 >"$d/params/en7523_drain"
+	echo 1 >"$d/params/en7523_hw_offload"; echo 0 >"$d/params/en7523_drain"; echo 0 >"$d/params/en7523_age_off"
 	cat >"$d/dbg" <<EOT
 fault ${2:-0}
 engine ${3:-1}
@@ -36,6 +36,9 @@ run() {
 	H01_ACCEL=$T/d/accel H01_SLEEP=true H01_WINDOW=3 sh tests/hw/h01-measure.sh "$@" >"$T/out" 2>&1
 }
 
+mk 0; run --match 'udp dport 5001' --rate 1000 --drain 1 --age-off 1 --cycles 2 \
+	&& grep -q "age_off=1" "$T/out" && [ "$(cat $T/d/params/en7523_age_off)" = 0 ] \
+	&& ok "age-off arm: parameter set for the run and restored" || { cat "$T/out"; ko "age-off arm"; }
 mk 0; run --match 'udp dport 5001' --rate 1000 --drain 1 --cycles 2 \
 	&& grep -q "RESULT PASS" "$T/out" && [ "$(cat $T/d/params/en7523_drain)" = 0 ] && [ ! -e "$T/d/rule" ] \
 	&& ok "healthy: PASS, drain param and nft rule restored" || { cat "$T/out"; ko "healthy"; }

@@ -404,9 +404,11 @@ Consequences:
 3. Enable-side steering at stock init is also all four classes. Our
    `gdm_redirect` should therefore restore **all four** classes, not only a
    subset (the driver already treats the register as one unit).
-4. Hardware ID: `GET_HIR()==10` is the EN7523 branch in stock (it adds GDM3
-   and uses the 0xf0c.. MTU block, §7/HW-NAT-MTU-AUDIT). `GET_HIR()==12` is a
-   different chip variant.
+4. Hardware ID: §4 above infers EN7523 = `GET_HIR()==12` (thermal driver and
+   the TB_CFG branch). Under that reading the GDM3 steering (`GET_HIR()==10`
+   only) does **not** apply to the GW040, and the GDM3 column below is another
+   chip's behaviour. (An earlier draft of this section called HIR 10 the
+   EN7523 branch; that contradicted §4 and is corrected here.)
 
 **Address anomaly (resolved as far as the code goes, effect unknown).** The
 kernel helpers `get_frame_engine_data` / `set_frame_engine_data` (kernel image,
@@ -434,10 +436,14 @@ a stock-device `dmesg | grep 'get reg error'` would settle it.
 
 ## 10. `PPE_MTU_*` and the 0xf0c block
 
-`PpeSetMtu(mtu)` and `PpeSetLargePktSupport` write, for non-HIR-12 chips,
+`PpeSetMtu(mtu)` (no HIR check) writes the 0xf0c.. block, and
+`PpeSetLargePktSupport` writes, for non-HIR-12 chips,
 `FE+0xf0c = mtu | (mtu+4)<<16`, `+0xf10 = (mtu+8) | (mtu+12)<<16`,
 `+0xf14 = mtu+16` (large-packet profile: 2000, 2004, ..., 2016). HIR 12 writes
-nine such fields from `+0xf04`. So the block is "N fields, value = mtu + 4k"
+nine such fields from `+0xf04`. On HIR 12, which is EN7523 per §4, large-packet support therefore programs
+**nine fields from `+0x304`** (the same start as upstream's `REG_PPE_MTU(0,0)`,
+two 14-bit fields per word), each `2000 + 4*index`; `PpeSetMtu` still writes
+its five from `+0x30c`. So the block is "N fields, value = mtu + 4k"
 and stock names the first `PPE_MTU_DRP` and the rest `PPE_MTU_VLYR_0..3`.
 
 Two readings fit, and the stock code alone cannot separate them:

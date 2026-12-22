@@ -33,15 +33,16 @@ NFT=${H01_NFT:-nft}
 CT=${H01_CONNTRACK:-conntrack}
 SLEEP=${H01_SLEEP:-sleep}
 
-MATCH=; RATE=; DRAIN=; CYCLES=10; TRIG=destroy; WIN=${H01_WINDOW:-3}
+MATCH=; RATE=; DRAIN=; AGEOFF=; CYCLES=10; TRIG=destroy; WIN=${H01_WINDOW:-3}
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--match) MATCH=$2; shift 2 ;;
 	--rate) RATE=$2; shift 2 ;;
 	--drain) DRAIN=$2; shift 2 ;;
+	--age-off) AGEOFF=$2; shift 2 ;;
 	--cycles) CYCLES=$2; shift 2 ;;
 	--trigger) TRIG=$2; shift 2 ;;
-	*) echo "usage: $0 --match 'udp dport N' --rate PPS [--drain 0|1] [--cycles N] [--trigger destroy|disable]" >&2; exit 2 ;;
+	*) echo "usage: $0 --match 'udp dport N' --rate PPS [--drain 0|1] [--age-off 0|1] [--cycles N] [--trigger destroy|disable]" >&2; exit 2 ;;
 	esac
 done
 die() { echo "REFUSE $*" >&2; exit 2; }
@@ -51,6 +52,7 @@ die() { echo "REFUSE $*" >&2; exit 2; }
 case "$RATE$CYCLES" in *[!0-9]*) die "--rate and --cycles must be numbers" ;; esac
 case "$TRIG" in destroy|disable) ;; *) die "--trigger destroy|disable" ;; esac
 case "$DRAIN" in ""|0|1) ;; *) die "--drain 0|1" ;; esac
+case "$AGEOFF" in ""|0|1) ;; *) die "--age-off 0|1" ;; esac
 case "$MATCH" in *[\;\{\}\`\$]*) die "--match may not contain ; { } \` \$" ;; esac
 
 dbg() { awk -v k="$1" '$1==k {print $2; exit}' "$DBG" 2>/dev/null; }
@@ -66,6 +68,12 @@ if [ -n "$DRAIN" ]; then
 	OLD_DRAIN=$(cat "$PARAMS/en7523_drain")
 	echo "$DRAIN" >"$PARAMS/en7523_drain"
 fi
+OLD_AGE=
+if [ -n "$AGEOFF" ]; then
+	[ -w "$PARAMS/en7523_age_off" ] || die "kernel has no en7523_age_off (exp7 build needed)"
+	OLD_AGE=$(cat "$PARAMS/en7523_age_off")
+	echo "$AGEOFF" >"$PARAMS/en7523_age_off"
+fi
 
 RULE_ADDED=0
 rule_cleanup() {
@@ -78,6 +86,7 @@ rule_cleanup() {
 cleanup() {
 	rule_cleanup
 	[ -n "$OLD_DRAIN" ] && echo "$OLD_DRAIN" >"$PARAMS/en7523_drain"
+	[ -n "$OLD_AGE" ] && echo "$OLD_AGE" >"$PARAMS/en7523_age_off"
 	return 0
 }
 trap cleanup EXIT INT TERM
@@ -116,7 +125,7 @@ while [ "$n" -le "$CYCLES" ]; do
 	[ "${b1:-0}" -le "${b0:-0}" ] || res="FAIL(bound grew)"
 	[ "$lw1" = "$lw0" ] || res="FAIL(late_writeback $lw0 -> $lw1)"
 	[ "$fl" = 0 ] || res="FAIL(fault latched)"
-	echo "CYCLE $n drain=${DRAIN:-keep} trigger=$TRIG bound $b0->$b1 drop_pps=$dp late_wb $lw0->$lw1 $res"
+	echo "CYCLE $n drain=${DRAIN:-keep} age_off=${AGEOFF:-keep} trigger=$TRIG bound $b0->$b1 drop_pps=$dp late_wb $lw0->$lw1 $res"
 	case "$res" in FAIL*) bad=1 ;; esac
 	# put the stream back: remove the rule, re-enable, let it offload again
 	if [ "$TRIG" = destroy ]; then

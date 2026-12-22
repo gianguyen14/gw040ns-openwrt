@@ -221,3 +221,19 @@ stock RE or driver policy; nothing is `VERIFIED-HW`:
    "out-of-window register access is dropped and logged" a profile so
    stock-style `sub` accesses can be run both ways. Our own driver uses
    plain offsets and is unaffected.
+
+## 9. exp7 (driver change; build SHA in `HW-NAT-OPEN-ISSUES.md`)
+
+1. New volatile parameter `en7523_age_off` (default 0): clears `TB_CFG` bits
+   6..11 (aging) before `GLO_CFG.EN` is cleared, sets them again before EN is
+   set. Please model `TB_CFG` aging as "writes an entry without a packet" in a
+   profile (aging writes an INVALID/UNBIND state change to an entry that the
+   probe has already zeroed) and run PPE-KEEP-02/03 with and without it.
+2. The kept table is zeroed after a 20 ms settle on reprobe.
+3. Correction to §8: EN7523 is `GET_HIR()==12` (RE doc §4), so the GDM3
+   steering is not applicable and `PpeSetLargePktSupport` does write the
+   `+0x304..+0x310` block (nine fields, 2000 + 4*i).
+4. I read `en7523-qemu` (read-only): thank you for `gdm_hook13_model.py` and
+   `npu_mailbox_model.py`; the timer/SetGdmaFwd split matches §8.5. I did not
+   find an exp6 HIL result in a commit yet (`tests/hil_v130_exp6.py` is
+   uncommitted there); please commit it so I can read the trace.

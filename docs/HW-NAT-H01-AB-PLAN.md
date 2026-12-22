@@ -165,3 +165,26 @@ stays open and needs the silicon measurement (late-write window and whether
 EN=0 plus a settle time before re-enable is enough). A longer settle at
 reprobe is the only software lever, and its length is a measured value, not
 something to guess.
+
+## Arm A3: stop aging before EN (exp7)
+
+Mainline `mtk_ppe_stop()` clears the aging bits in `TB_CFG` and disables the
+entry cache before it clears `GLO_CFG.EN`. Our stop path clears EN only (and
+steers the GDMs with `en7523_drain`). Aging is the one engine activity that
+writes FOE entries without a packet in flight, so it is a plausible source of
+a write-back that BUSY does not cover.
+
+`en7523_age_off=1` (volatile, default 0) clears the six aging enable bits
+(`PPE_TB_CFG` 6..11) before EN is cleared and sets them again before EN is
+set, under the same gate lock. `tests/hw/h01-measure.sh --age-off 1` toggles it
+for one run and restores it.
+
+- Evidence: VERIFIED-SRC for the mainline order; stock `hw_nat` has no such
+  step (its unload path only calls `PpeSetCacheEbl(0)` and clears EN), so this
+  is **not** a stock behaviour.
+- Result on silicon: **UNVERIFIED / BLOCKED**. If `late_writeback` stays at 0
+  with A3 and moves with A0, aging is the source; if both stay at 0, H-01 is
+  not reproduced by this measurement. Neither outcome has been observed.
+- Reprobe: the kept table is zeroed only after `EN7523_PPE_SETTLE_MS` (20 ms),
+  so a late write-back of the previous session has time to land before the
+  memset. That bounds nothing; it only narrows the window.

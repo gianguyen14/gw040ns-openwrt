@@ -261,3 +261,9 @@ packet capture on the modem.
 | Stable v1.2.0 | Untouched |
 | NAND / bootloader / optical safety | Untouched (`950-40` does not touch `airoha_xpon`, PLOAM or OMCI sources; checked by test) |
 | Silicon test | **None. No stable release.** |
+
+exp7 (unpublished RAM-boot image, driver change only): `en7523_age_off`
+parameter (default 0) and a 20 ms settle before the kept FOE table is zeroed
+on reprobe. SHA-256 `47f694d641068972552681917a391454efc9d731e1adb994e0ca2e1d51dbd3cd`,
+9,898,695 B, FIT SHA-1 OK, RAM margin +3.42 MiB, all 10 MTD partitions
+read-only in the embedded DTB. H-01 stays BLOCKED for silicon.
