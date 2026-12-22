@@ -131,3 +131,32 @@ python3 -I scripts/re/whnat-regmap.py mt_whnat.ko whnat.dis mtk_wed_regs.h
 | `0x280` | `WDMA_SCH_Q01_CFG` | - |
 | `0x284` | `WDMA_SCH_Q23_CFG` | - |
 
+
+## Bits confirmed from the stock reset path
+
+`VERIFIED-STOCK-RE` for the stock accesses, `VERIFIED-SRC` for the Linux
+names. `scripts/re/whnat-seq.py whnat.dis whnat_hal_hw_reset` lists the MMIO
+accesses of the stock reset function in program order (context field, offset,
+immediates). The context holds two bases: field `+0x8c` is the WDMA block and
+`+0xbc` is the WED block (the offsets that follow only make sense that way).
+Every constant below is the Linux `mtk_wed_regs.h` bit at the same offset:
+
+| stock access | value / bit | Linux name |
+|---|---|---|
+| WDMA `+0x204` | clear bit 2, poll | `MTK_WDMA_GLO_CFG` (RX DMA enable) |
+| WDMA `+0x208` | `0x30000`, then `0` | `MTK_WDMA_RESET_IDX` `_RX` (bits 17:16) |
+| WDMA `+0x108`, `+0x118` | `0` | `MTK_WDMA_RING_RX(n)` CPU index (n = 0, 1) |
+| WED `+0x008` | `BIT(31)` | `MTK_WED_RESET_WED` |
+| WED `+0x008` | `0x1000` | `MTK_WED_RESET_WED_TX_DMA` |
+| WED `+0x008` | `0x80000`, `0x20000`, `0x10`, `0x1` | `WDMA_INT_AGENT`, `WDMA_RX_DRV`, `TX_FREE_AGENT`, `TX_BM` |
+| WED `+0x208` | clear bit 0, poll | `MTK_WED_GLO_CFG` (TX DMA enable) |
+| WED `+0xa04` | clear bit 2, set `BIT(13)` | `MTK_WED_WDMA_GLO_CFG_RX_DRV_EN`, `..._RX_DIS_FSM_AUTO_IDLE` |
+| WED `+0x00c` | clear `0x400`, `0x100` | `MTK_WED_CTRL_WED_TX_FREE_AGENT_EN`, `..._TX_BM_EN` |
+
+So, for the registers the reset path touches, the EN7523 WED/WDMA are the same
+register layout and the same reset order as the mainline `mtk_wed` v1 code
+(`INFERRED` as to the whole IP, `VERIFIED-STOCK-RE` for these accesses). That
+is the strongest argument yet that the mainline `mtk_wed` reset and ring code
+can be reused for EN7523 with an Airoha-specific front end; whether the rest
+(token/buffer manager, the NPU interplay of
+`docs/NPU-PROTOCOL-SPEC.md`) matches is not shown.
