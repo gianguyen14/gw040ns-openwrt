@@ -217,9 +217,16 @@ gw040ns_check_overlay() {
 	[ -e /tmp/.gw040ns-overlay-fallback ] ||
 		[ -e /tmp/.fstools-overlay-recovery ] || return 0
 
+	local num
+	num=$(sed -n 's/^mtd\([0-9]*\):.*"rootfs_data".*/\1/p' /proc/mtd)
 	echo "ERROR: /overlay is in RAM, the configuration on flash could not be mounted." >&2
-	echo "An upgrade would erase it for good. Save it first: dd if=/dev/mtdblock$(sed -n 's/^mtd\([0-9]*\):.*"rootfs_data".*/\1/p' /proc/mtd) of=/tmp/rootfs_data.bin," >&2
-	echo "copy that file away, then upgrade with -F (and -n to start with defaults)." >&2
+	if [ -n "$num" ]; then
+		echo "An upgrade would erase it for good. Save it first: dd if=/dev/mtdblock$num of=/tmp/rootfs_data.bin," >&2
+		echo "copy that file away, then upgrade with -F (and -n to start with defaults)." >&2
+	else
+		echo "There is no rootfs_data partition: the root file system in the slot was not recognised." >&2
+		echo "To replace it, upgrade with -F (and -n to start with defaults)." >&2
+	fi
 	return 1
 }
 

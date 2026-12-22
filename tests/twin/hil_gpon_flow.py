@@ -210,7 +210,7 @@ def main():
         ok(st["fault"] == 0 and st["orphan_bind"] == 0 and st["bound"] == 0, "at the end: %s" % dict(st))
         ok("N=0" in g.sh("echo N=$(dmesg | grep -cE 'Oops|BUG|WARNING')"), "kernel log: " + g.sh("dmesg | grep -A12 -E 'Oops|BUG|WARNING' | head -40"))
     finally:
-        g.close(); olt.kill()
+        g.close(); olt.kill(); errs += hf.KLOG
     print("%s GPON upstream flow%s" % ("FAIL" if errs else "PASS", "".join("\n  - " + e for e in errs)))
     print("RESULT %s (MODEL-TESTED)" % ("FAIL" if errs else "PASS"))
     return 1 if errs else 0

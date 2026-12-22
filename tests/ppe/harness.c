@@ -10,9 +10,11 @@ static struct airoha_flow_table_entry *airoha_ppe_find_pending_flow_by_skb(struc
 #define airoha_ppe_foe_commit_subflow_entry(a...) do { } while (0)
 #define airoha_ppe_foe_remove_l2_flow(p, e) do { } while (0)
 #define eth_hdr(s) NULL
-#define rhashtable_lookup_fast(a...) NULL
+/* the flow table is looked up by cookie, the L2 table (always empty here) by address */
+#define rhashtable_lookup_fast(t, c, p) \
+	__builtin_choose_expr(__builtin_types_compatible_p(typeof(*(c)), unsigned long), \
+			      lookup(*(const unsigned long *)(c)), (void *)NULL)
 #define rhashtable_destroy(t) do { } while (0)
-#define rhashtable_lookup(t, c, p) lookup(*(c))
 #define rhashtable_remove_fast(t, n, p) do { } while (0)
 #define rhashtable_walk_enter(t, i) do { } while (0)
 #define rhashtable_walk_start(i) do { (i)->next = walk_first(); } while (0)

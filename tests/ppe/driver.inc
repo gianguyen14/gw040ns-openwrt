@@ -1065,8 +1065,8 @@ static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
 {
 	struct airoha_flow_table_entry *e;
 
-	e = rhashtable_lookup(&eth->flow_table, &f->cookie,
-			      airoha_flow_table_params);
+	e = rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+				   airoha_flow_table_params);
 	if (!e)
 		return -ENOENT;
 

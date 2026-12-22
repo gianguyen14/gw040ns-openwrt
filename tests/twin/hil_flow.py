@@ -41,6 +41,12 @@ RULES = """nft flush ruleset; printf 'table inet t {
  }' | nft -f - ; echo NFT=$?"""
 
 
+# what the kernel must never say, whatever the test was about
+COMPLAINT = (r"WARNING: |BUG: |BUG |Oops|ODEBUG: |DMA-API: [^:]*: |Internal error|Unable to handle|INFO: (possible|trying|"
+             r"inconsistent|rcu|task|suspicious)|scheduling while atomic|sleeping function|irq [0-9]+: nobody cared|suspicious RCU")
+KLOG = []
+
+
 def csum(b):
     b += b"\0" * (len(b) & 1)
     s = sum(struct.unpack("!%dH" % (len(b) // 2), b))
@@ -106,7 +112,24 @@ class Guest:
             self.sh(l)
         self.sh("echo 0 > %s/en7523_hw_offload" % P)
 
+    def klog(self):
+        """collect complaints of the kernel in KLOG"""
+        try:
+            if self.p.poll() is None:
+                self.pump(0.5)
+                t = self.sh("dmesg | grep -A110 -E '%s' | head -160; echo" % COMPLAINT.replace("'", ""), 60)
+                t = "\n".join(l for l in t.splitlines() if re.match(r"\s*\[ *\d+\.\d+\]", l))
+                # Debug kernel, unmodified JFFS2: the mutex of a directory (readdir) and of a
+                # file (page fault) are one lockdep class, but a directory is never mapped
+                if "jffs2_readdir" in t and "possible circular" in t and len(re.findall("WARNING: |BUG: ", t)) == 1:
+                    print("  note: known lockdep report about jffs2_readdir; no lock reports after it")
+                elif t:
+                    KLOG.append("kernel log:\n" + t)
+        except (SystemExit, OSError):
+            pass                        # no shell any more: the test itself says so
+
     def close(self):
+        self.klog()
         self.p.kill(); self.p.wait(); os.close(self.m); self.n.close(); self.log.close()
 
     def put(self, f):
@@ -433,6 +456,7 @@ CASES = {"nat": case_nat, "churn": case_churn, "late-table": case_late_table, "l
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qemu"); ap.add_argument("--kernel"); ap.add_argument("--dtb")
+    ap.add_argument("--nand", help="boot the full image from this instead of the RAM-boot one")
     ap.add_argument("--one-port", action="store_true")
     ap.add_argument("--tty"); ap.add_argument("--iface"); ap.add_argument("--i-booted-from-ram", action="store_true")
     ap.add_argument("--case", action="append", choices=sorted(CASES))
@@ -442,6 +466,8 @@ def main():
             ap.error("--tty needs --iface and --i-booted-from-ram")
     elif not (a.qemu and a.kernel and a.dtb):
         ap.error("--qemu, --kernel and --dtb, or --tty and --iface")
+    if a.nand:
+        a.machine = "en7523-gw040ns,pdidr=2,nand-image=" + a.nand
     bad = 0
     for n in a.case or ([c for c in CASES if not c.startswith("late")] if a.tty else CASES):
         errs = []
@@ -449,6 +475,7 @@ def main():
             CASES[n](a, errs)
         except (SystemExit, KeyError, AssertionError) as e:
             errs.append(repr(e)[:1500])
+        errs += KLOG; KLOG.clear()
         print("%s %s%s" % ("FAIL" if errs else "PASS", n, "".join("\n  - " + e for e in errs)), flush=True)
         bad += bool(errs)
     print("RESULT %s (%s)" % ("FAIL" if bad else "PASS", "hardware" if a.tty else "MODEL-TESTED"))

@@ -1,3 +1,4 @@
 # Ordered kernel patches for Series 10 (baseline: openwrt@9b95be9, Linux 6.18.54)
 960-mtd-spinand-winbond-w25n01kv-oob-without-ecc.patch
 961-jffs2-unreadable-clean-marker.patch
+962-jffs2-drop-whiteout-inode-reference.patch

@@ -352,6 +352,7 @@ static int npu_rx_poll(struct napi_struct *napi, int budget)
 	while (done < budget) {
 		int i = r->idx;
 		u32 ctrl = le32_to_cpu(READ_ONCE(r->desc[i].ctrl));
+		struct page *page = r->page[i];
 		struct sk_buff *skb;
 
 		if (!(ctrl & NPU_RXD_DONE))
@@ -359,6 +360,13 @@ static int npu_rx_poll(struct napi_struct *napi, int budget)
 		/* the other words after the done bit */
 		dma_rmb();
 		skb = npu_rx_one(r, i, ctrl);
+		/* the same buffer goes back: a part, an error or no memory */
+		if (r->page[i] == page)
+			dma_sync_single_range_for_device(npu->dev,
+							 page_pool_get_dma_addr(page),
+							 NPU_RX_HEADROOM,
+							 NPU_RX_BUF_LEN,
+							 DMA_FROM_DEVICE);
 		npu_rx_release(r, i);
 		r->idx = (i + 1) % NPU_RX_RING_SIZE;
 		done++;

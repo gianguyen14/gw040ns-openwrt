@@ -13,6 +13,9 @@ HW NAT of rc1 must not be used: see the first two entries.
 - **Settings lost at the next reboot, `jffs2: cannot read OOB ... error -74` (`960`, `961`):** JFFS2 put its clean marker into spare bytes of the W25N01KV that share an ECC codeword with the first page of the block and must not be written separately (datasheet 7.2.4). It now uses the eight bytes without ECC, and one unreadable marker no longer makes the whole overlay unusable. v1.2.0 has this defect.
 - **Settings of the first boot lost (`81_gw040ns_overlay_guard`):** the guard took the normal RAM overlay of a first boot for a failure and put a second one on top. v1.2.0 has this defect.
 - **Settings lost after a power cut (fstools `901`):** an overlay whose first NAND block was just erased, or whose state link was lost, was taken for empty and overwritten with defaults.
+- **Every upgrade reset the OLT profile, host name, time zone, flow offloading, packet steering and changed MAC addresses** to the defaults of the image, because the first-boot script also runs after a sysupgrade. With a profile other than `generic` GPON could stay down after an upgrade. Settings taken over from the old system are now left alone; only hardware offload is still switched off. An upgrade *to* v1.2.0 or older still resets them.
+- **Locking between the GPON driver and the network core (`950-49`):** the user count of the WAN QDMA and the egress meter table were changed without the locks that opening an interface and tc use.
+- **Flow lookup without the RCU read lock (`950-48`), inode leaked by every whiteout rename on JFFS2 (`962`).** Found with a debug kernel.
 - **Upgrade with the overlay in RAM** is refused: it would have replaced the settings on flash with the ones in RAM.
 
 ### Experimental (off by default)
@@ -21,6 +24,8 @@ HW NAT of rc1 must not be used: see the first two entries.
 ### Added
 - `scripts/build-private.sh`: clean local build of a commit, compared with another one. The GitHub firmware workflow uploads hashes only.
 - `tests/twin/hil_flow.py`, `hil_gpon_flow.py`: the real driver with real connections, in the twin or on a board with one cable and a serial console.
+- `tests/twin/hil_sysupgrade.py`: from one image to another with the tools of the running one; settings kept, nothing written outside slot B.
+- The twin tests fail on any warning of the kernel.
 
 ## [v1.3.0-rc1] - not released, not run on hardware
 

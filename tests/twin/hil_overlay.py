@@ -154,6 +154,7 @@ def main():
         g.close()
         boot("and the boot after that").close()
 
+    errs += hf.KLOG
     print("%s overlay%s" % ("FAIL" if errs else "PASS", "".join("\n  - " + e for e in errs)))
     print("RESULT %s (MODEL-TESTED)" % ("FAIL" if errs else "PASS"))
     return 1 if errs else 0

@@ -85,10 +85,17 @@ struct page *page_pool_dev_alloc_pages(struct page_pool *p)
 	struct page *pg;
 
 	if (fail_pages >= 0 && fail_pages-- == 0) return NULL;
-	pg = aligned_alloc(64, (sizeof(*pg) + 63) & ~63UL); live_pages++; pg->dma = map_add(pg, PAGE_SIZE);
+	pg = aligned_alloc(64, (sizeof(*pg) + 63) & ~63UL); live_pages++; pg->dma = map_add(pg, PAGE_SIZE); pg->cpu = false;
 	return pg;
 }
 void page_pool_put_full_page(struct page_pool *p, struct page *pg, bool direct) { map_del(pg); free(pg); live_pages--; }
+void dma_sync_single_range_for_device(struct device *d, dma_addr_t a, unsigned long o, size_t n, int dir)
+{
+	struct page *pg = dma_to_virt(a);
+
+	assert(pg && pg->dma == a && o == NPU_RX_HEADROOM && n == NPU_RX_BUF_LEN && dir == DMA_FROM_DEVICE);
+	pg->cpu = false;
+}
 struct sk_buff *napi_build_skb(void *data, u32 n)
 {
 	struct sk_buff *s = calloc(1, sizeof(*s));
@@ -118,7 +125,7 @@ static void w_done(void *priv, int band, struct napi_struct *n) { polls++; }
 static void w_dead(void *priv) { deaths++; }
 static const struct en7523_npu_ops ops = { w_rx, w_done, w_dead };
 
-static int fails; static const char *cur;
+static int fails, not_synced; static const char *cur;
 #define CHECK(c) do { if (!(c)) { printf("  %s: not true: %s (line %d)\n", cur, #c, __LINE__); fails++; } } while (0)
 static struct en7523_npu *npu;
 
@@ -150,6 +157,7 @@ static void deliver(int band, u32 len, u32 total, int no, bool last, int off)
 	u8 *p = dma_to_virt(d->addr);
 
 	assert(!(d->ctrl & NPU_RXD_DONE) && p);
+	not_synced += r->page[head[band] % NPU_RX_RING_SIZE]->cpu;
 	for (u32 i = 0; i < len && i < NPU_RX_BUF_LEN; i++) p[i] = (off + i) * 7 + total;
 	d->info = FIELD_PREP(NPU_RXD_FRAG_NO, no);
 	d->ctrl = FIELD_PREP(NPU_RXD_LEN, len) | FIELD_PREP(NPU_RXD_TOTAL, total) | (last ? NPU_RXD_LAST : 0) | NPU_RXD_DONE;
@@ -165,6 +173,9 @@ static void irq(void)
 			assert(npu_rx_irq(118 + b, r) == IRQ_HANDLED);
 		while (r->napi.sched)
 			r->napi.poll(&r->napi, 64);
+		/* what the NPU may write to belongs to it */
+		for (int i = 0; i < NPU_RX_RING_SIZE; i++)
+			if (!(r->desc[i].ctrl & NPU_RXD_DONE)) not_synced += r->page[i]->cpu;
 	}
 }
 
@@ -337,7 +348,8 @@ int main(int argc, char **argv)
 
 	verbose = argc > 1; setbuf(stdout, NULL);
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-		fails = 0; cur = t[i].n; t[i].f();
+		fails = not_synced = 0; cur = t[i].n; t[i].f();
+		CHECK(!not_synced);
 		printf("%s %s\n", fails ? "FAIL" : "ok  ", t[i].n); bad += fails;
 	}
 	return !!bad;

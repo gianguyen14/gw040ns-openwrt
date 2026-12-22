@@ -63,6 +63,9 @@ jobs:
       - name: EN7523 NPU host driver (real driver code, stand-in NPU, ASan)
         run: bash tests/test_npu_driver.sh
 
+      - name: First-boot defaults keep the settings of a sysupgrade
+        run: bash tests/test_first_boot_defaults.sh
+
       - name: Overlay fallback guard (RAM overlay is reported, flash untouched)
         run: bash tests/test_overlay_guard.sh
 

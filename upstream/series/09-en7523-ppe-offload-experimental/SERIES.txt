@@ -7,3 +7,5 @@
 950-44-airoha-ppe-en7523-mtu-limits.patch
 950-46-airoha-ppe-en7523-audit-fixes.patch
 950-47-net-airoha-en7523-npu-kconfig.patch
+950-48-net-airoha-ppe-rcu-flow-lookup.patch
+950-49-airoha-eth-xpon-locking.patch

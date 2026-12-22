@@ -1,20 +1,32 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # First-boot defaults for VNPT iGate GW040-NS
+#
+# This also runs at the first boot after every sysupgrade. What the user had set is
+# in the archive that was just unpacked (it is deleted at the end of the boot) and
+# must not be touched: the OLT profile alone decides whether GPON comes up.
 
 . /lib/functions.sh
 . /lib/functions/system.sh
 
 [ "$(board_name)" = "vnpt,gw040-ns" ] || exit 0
 
-uci -q batch <<-'EOF'
-	set system.@system[0].hostname='GW040-NS'
-	set system.@system[0].zonename='Asia/Ho Chi Minh'
-	set system.@system[0].timezone='ICT-7'
-	commit system
-EOF
+SAVED=$({ tar -tzf /sysupgrade.tgz || tar -tf /tmp/sysupgrade.tar; } 2>/dev/null)
+# was /etc/config/$1 taken over from the previous system?
+restored() { echo "$SAVED" | grep -qx "\(\./\)\?etc/config/$1"; }
+# set $1 to $2 unless it has a value
+default() { uci -q get "$1" >/dev/null || uci -q set "$1=$2"; }
 
-if uci -q get omci.main >/dev/null; then
+if ! restored system; then
+	uci -q batch <<-'EOF'
+		set system.@system[0].hostname='GW040-NS'
+		set system.@system[0].zonename='Asia/Ho Chi Minh'
+		set system.@system[0].timezone='ICT-7'
+		commit system
+	EOF
+fi
+
+if ! restored omci && uci -q get omci.main >/dev/null; then
 	uci -q batch <<-'EOF'
 		set omci.main.olt_profile='generic'
 		set omci.main.olt_profile_force='unspecified'
@@ -23,30 +35,29 @@ if uci -q get omci.main >/dev/null; then
 fi
 
 if uci -q get firewall.@defaults[0] >/dev/null; then
+	default firewall.@defaults[0].flow_offloading 1
+	# always: hardware offload has to be asked for again with a new firmware
 	uci -q batch <<-'EOF'
-		set firewall.@defaults[0].flow_offloading='1'
 		set firewall.@defaults[0].flow_offloading_hw='0'
 		commit firewall
 	EOF
 fi
 
-uci -q set network.globals.packet_steering='1'
+uci -q get network.globals >/dev/null && default network.globals.packet_steering 1
 uci -q commit network
 
 /etc/init.d/gw040ns-gpon enable 2>/dev/null || true
 
 base_mac=$(sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' /proc/cmdline)
 if [ -n "$base_mac" ]; then
-	uci -q batch <<-EOF
-		set network.gpon_wan_dev=device
-		set network.gpon_wan_dev.name='eth1'
-		set network.gpon_wan_dev.macaddr='$base_mac'
-		commit network
-	EOF
+	default network.gpon_wan_dev device
+	default network.gpon_wan_dev.name eth1
+	default network.gpon_wan_dev.macaddr "$base_mac"
+	uci -q commit network
 	uci -q get wireless.default_radio0 >/dev/null && \
-		uci set wireless.default_radio0.macaddr="$(macaddr_add "$base_mac" 1)"
+		default wireless.default_radio0.macaddr "$(macaddr_add "$base_mac" 1)"
 	uci -q get wireless.default_radio1 >/dev/null && \
-		uci set wireless.default_radio1.macaddr="$(macaddr_add "$base_mac" 2)"
+		default wireless.default_radio1.macaddr "$(macaddr_add "$base_mac" 2)"
 	uci -q commit wireless
 fi
 

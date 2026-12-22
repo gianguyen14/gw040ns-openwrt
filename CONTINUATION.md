@@ -17,6 +17,7 @@ LINUX_SRC=.../linux-6.18.54 bash tests/test_patch_series.sh  # patches on the bu
 python3 tests/twin/hil_late_wb.py --qemu QEMU --kernel Image --dtb DTB --expect new
 python3 tests/twin/hil_flow.py --qemu QEMU --kernel Image --dtb DTB          # needs qemu-ppe-learn.patch
 python3 tests/twin/hil_gpon_flow.py ... --olt olt_sim.py --nand NAND          # full image in slot B
+python3 tests/twin/hil_sysupgrade.py --qemu QEMU --nand NAND --old A.bin --new B.bin
 python3 -I scripts/re/emu-whnat.py mt_whnat.ko             # own stock firmware
 ```
 

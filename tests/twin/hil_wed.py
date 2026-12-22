@@ -45,6 +45,7 @@ def main():
         ok(g.val("dmesg | grep -cE 'WARN|BUG|Oops|leaked on purpose'") == "0", "kernel log: " + g.sh("dmesg | grep -A20 -E 'WARN|BUG|Oops|leaked' | head -40"))
     finally:
         g.close()
+    errs += hf.KLOG
     print("%s WED in the kernel%s\nRESULT %s (MODEL-TESTED)" % (("FAIL", "".join("\n  - " + e for e in errs), "FAIL")
                                                                if errs else ("PASS", "", "PASS")))
     return 1 if errs else 0

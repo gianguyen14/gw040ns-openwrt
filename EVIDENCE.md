@@ -18,12 +18,16 @@ v1.3.0 has this label.
 | The first boot's settings are lost: the guard stacks a second RAM overlay | `hil_overlay.py` on the image; found by the twin side as well | rc1 image loses them | overlay guard |
 | JFFS2 clean marker breaks the ECC of the first page: `-74` at the next mount | `hil_overlay.py`; seen on a GW040-NS with v1.2.0 (`HW`); datasheet W25N01KVxxxE rev. A, 7.2.4 | rc1 image loses the settings | kernel 960, 961 |
 | The diagnostics of the silicon session refused to run, once they could see the GPON port | `hil_late_wb.py` on a first rc2 build (not handed out) | that build fails | 950-46 |
+| Every upgrade resets the OLT profile and other settings | `hil_sysupgrade.py`, `tests/test_first_boot_defaults.sh` | v1.2.0 to rc2 commit `6ce260d` loses the host name; the old script fails the test | first-boot script |
+| GPON driver changes the QDMA user count and the egress meters without the locks `ndo_open` and tc use; flow lookup without RCU | debug kernel, lockdep: `hil_gpon_flow.py`, `hil_flow.py` | the kernel before the fix reports them (the meter window was found next to one of the reports, by reading) | 950-49, 950-48 |
+| `VFS: Busy inodes after unmount of jffs2` at the end of a sysupgrade | console of a sysupgrade in the twin | v1.2.0 and rc2 commit `6ce260d` show it | kernel 962 |
+| NPU receive: a buffer kept after an error or a part goes back without a DMA sync | found by the twin side for the case without memory; `tests/test_npu_driver.sh` checks the ownership of every buffer | driver before the fix fails 4 tests | NPU driver |
 
 ## Experimental drivers
 
 | Driver | Shown by |
 |---|---|
-| WED | `tests/test_wed_driver.sh` (user space, error paths); `hil_wed.py`: 52 rounds of attach, rings, start, station flush, chip reset, detach in the real kernel, no warning, memory constant |
+| WED | `tests/test_wed_driver.sh` (user space, error paths); `hil_wed.py`: 52 rounds of attach, rings, start, station flush, chip reset, detach in the real kernel, no warning, memory constant; with lockdep, DMA and object debugging as well |
 | NPU host side | `tests/test_npu_driver.sh` only: a stand-in NPU, not the vendor firmware |
 
 ## Runs on hardware that explain a defect
@@ -31,6 +35,15 @@ v1.3.0 has this label.
 | Seen | On | Explained by |
 |---|---|---|
 | `jffs2: cannot read OOB for EB at 00ac0000 ... error -74`, overlay not mounted | v1.2.0, after a power cut | kernel 960, 961. The fix itself has not run on hardware |
+
+## Debug kernel
+
+PROVE_LOCKING, DEBUG_ATOMIC_SLEEP, DMA_API_DEBUG, DEBUG_OBJECTS, SLUB_DEBUG_ON,
+DEBUG_LIST on the full image. `hil_flow.py`, `hil_gpon_flow.py` and `hil_wed.py` end
+without a report from the drivers. One report is left, from unmodified JFFS2: the
+mutex of a directory and of a file share a lockdep class, so `readdir` and a page
+fault look like a cycle. A directory is never mapped, so it cannot happen; lockdep is
+silent after it.
 
 ## Regression runs
 

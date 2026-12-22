@@ -76,7 +76,7 @@ void *dma_to_virt(u32 a);
 #define devm_kzalloc(d, n, g) calloc(1, n)
 #define dma_set_mask_and_coherent(d, m) 0
 #define DMA_BIT_MASK(n) 0
-struct page { char mem[PAGE_SIZE] __attribute__((aligned(64))); u32 dma; };
+struct page { char mem[PAGE_SIZE] __attribute__((aligned(64))); u32 dma; bool cpu; };
 struct page_pool { int unused; };
 struct napi_struct { bool on, sched; int (*poll)(struct napi_struct *, int); };
 struct page_pool_params { int order, flags, pool_size, nid; struct device *dev; struct napi_struct *napi;
@@ -89,7 +89,10 @@ struct page_pool_params { int order, flags, pool_size, nid; struct device *dev; 
 struct page *page_pool_dev_alloc_pages(struct page_pool *p);
 void page_pool_put_full_page(struct page_pool *p, struct page *pg, bool direct);
 #define page_pool_get_dma_addr(p) ((p)->dma)
-#define page_pool_dma_sync_for_cpu(p, pg, o, l) do { } while (0)
+/* who owns the buffer: after the sync for the CPU the NPU must not get it again
+ * without a sync for the device */
+#define page_pool_dma_sync_for_cpu(p, pg, o, l) ((pg)->cpu = true)
+void dma_sync_single_range_for_device(struct device *d, dma_addr_t a, unsigned long o, size_t n, int dir);
 #define page_address(p) ((void *)(p)->mem)
 
 struct skb_shared_info { char pad[320]; };
