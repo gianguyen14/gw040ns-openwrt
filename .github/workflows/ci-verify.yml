@@ -57,6 +57,9 @@ jobs:
       - name: Overlay fallback guard
         run: bash tests/test_overlay_guard.sh
 
+      - name: First-boot defaults keep the settings of a sysupgrade
+        run: bash tests/test_first_boot_defaults.sh
+
       - name: fstools overlay recovery, fault injection on the pinned source
         run: |
           git clone -q https://git.openwrt.org/project/fstools.git /tmp/fstools

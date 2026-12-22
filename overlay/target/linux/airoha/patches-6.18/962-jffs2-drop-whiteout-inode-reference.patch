@@ -1,0 +1,26 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] jffs2: drop the reference to a new whiteout inode
+
+A whiteout made by a rename is not attached to a dentry, so nobody gives back
+the reference jffs2_new_inode() returned. Every such rename on an overlay
+leaked an inode, and sysupgrade ended with "VFS: Busy inodes after unmount of
+jffs2". Goes on top of OpenWrt's 140-jffs2-use-.rename2-and-add-
+RENAME_WHITEOUT-support.patch.
+
+--- a/fs/jffs2/dir.c
++++ b/fs/jffs2/dir.c
+@@ -761,10 +761,12 @@
+ 	mutex_unlock(&dir_f->sem);
+ 	jffs2_complete_reservation(c);
+ 
+-	if (!whiteout)
++	if (!whiteout) {
+ 		d_instantiate_new(dentry, inode);
+-	else
++	} else {
+ 		unlock_new_inode(inode);
++		iput(inode);
++	}
+ 
+ 	return 0;
+ 

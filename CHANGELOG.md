@@ -8,6 +8,8 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 - **Settings lost at the next reboot, `jffs2: cannot read OOB ... error -74` (`960`, `961`):** JFFS2 put its clean marker into spare bytes of the W25N01KV that share an ECC codeword with the first page of the block (datasheet 7.2.4). It now uses the eight bytes without ECC, and one unreadable marker no longer makes the whole overlay unusable.
 - **Settings of the first boot lost:** the overlay guard put a second RAM overlay on top of the normal one.
 - **Settings lost after a power cut (fstools `900`, `901`):** an overlay that only lost a marker is no longer taken for empty; an overlay that cannot be mounted is left alone and reported.
+- **Every upgrade reset the OLT profile, host name, time zone, flow offloading, packet steering and changed MAC addresses.** The first-boot script also runs after a sysupgrade; it now leaves alone what was taken over from the old system. An upgrade *to* v1.2.0 or older still resets them.
+- **An inode leaked by every whiteout rename on JFFS2 (`962`).**
 - **`sysupgrade` while the overlay is in RAM** is refused.
 
 Tested on the QEMU twin with the v1.3.0 branch, not on hardware.
