@@ -413,6 +413,8 @@ static bool airoha_ppe_en7523_is_gpon_egress(struct airoha_foe_entry *e);
 static bool airoha_ppe_en7523_is_wdma_egress(struct airoha_foe_entry *e,
 					     u32 *ring, u32 *wcid);
 
+static struct airoha_gdm_dev *airoha_ppe_en7523_xpon_dev(struct airoha_eth *eth);
+
 static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
 					   struct airoha_foe_entry *e,
 					   bool live_bind);
@@ -663,6 +665,25 @@ static bool airoha_ppe_en7523_is_wdma_egress(struct airoha_foe_entry *e,
 	*wcid = l2->etype >> 6;
 
 	return true;
+}
+
+static struct airoha_gdm_dev *airoha_ppe_en7523_xpon_dev(struct airoha_eth *eth)
+{
+	int i, j;
+
+	/* the index into ports[] is not the GDM number */
+	for (i = 0; i < eth->soc->max_gdm_ports; i++) {
+		struct airoha_gdm_port *port = eth->ports[i];
+
+		for (j = 0; port && j < ARRAY_SIZE(port->devs); j++) {
+			struct airoha_gdm_dev *dev = port->devs[j];
+
+			if (dev && (dev->flags & AIROHA_PRIV_F_XPON_MANAGED))
+				return dev;
+		}
+	}
+
+	return NULL;
 }
 
 static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,

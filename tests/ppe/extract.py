@@ -15,7 +15,7 @@ airoha_ppe_deinit airoha_ppe_en7523_retired_dirty airoha_ppe_hw_to_sw_idx""".spl
 # parts of the driver that are not under test, provided by shim.h
 STUBS = """airoha_ppe_find_pending_flow_by_skb airoha_ppe_foe_flow_stats_update
 airoha_ppe_foe_get_entry_hash airoha_ppe_get_timestamp airoha_ppe_foe_set_bridge_addrs
-airoha_ppe_foe_commit_subflow_entry airoha_ppe_foe_remove_l2_flow airoha_ppe_en7523_xpon_dev""".split()
+airoha_ppe_foe_commit_subflow_entry airoha_ppe_foe_remove_l2_flow""".split()
 d = sys.argv[1] + "/drivers/net/ethernet/airoha/"
 src, hdr, regs = (open(d + f).read() for f in ("airoha_ppe.c", "airoha_eth.h", "airoha_regs.h"))
 

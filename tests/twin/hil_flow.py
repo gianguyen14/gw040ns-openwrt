@@ -78,7 +78,7 @@ class Guest:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0))
         self.peer = s.getsockname(); s.close()
         self.m, sl = pty.openpty()
-        cmd = [a.qemu, "-M", "en7523-gw040ns,pdidr=2", "-m", "512M", "-smp", "2",
+        cmd = [a.qemu, "-M", getattr(a, "machine", "en7523-gw040ns,pdidr=2"), "-m", "512M", "-smp", "2",
                "-kernel", a.kernel, "-dtb", a.dtb,
                "-netdev", "socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (self.n.getsockname()[1], self.peer[1]),
                "-global", "en7523-eth.netdev=n0", "-global", "en7523-eth.ppe-trace=on",

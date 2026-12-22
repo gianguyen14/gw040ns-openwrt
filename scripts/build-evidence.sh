@@ -15,7 +15,8 @@ for f in "$O"/feeds/*/; do
 done | LC_ALL=C sort >"$OUT/feeds.rev"
 cp "$O/.config" "$OUT/config"
 cp "$B"/linux-airoha_en7523/linux-6.*/.config "$OUT/kernel.config"
-# every file of the root file system, modules included
+# every file of both root file systems, modules included
+[ ! -f "$O/rootfs-full.sha256" ] || cp "$O/rootfs-full.sha256" "$OUT/"
 (cd "$B/root-airoha" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$OUT/rootfs.sha256"
 (cd "$B/root-airoha" && find . -type l -printf '%p -> %l\n' | LC_ALL=C sort) >"$OUT/rootfs.links"
 (cd "$O/dl" && find . -maxdepth 1 -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$OUT/sources.sha256"

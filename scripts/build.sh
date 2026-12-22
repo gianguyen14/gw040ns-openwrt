@@ -26,6 +26,8 @@ make -j"$(nproc)"
 
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin" "$OUT_DIR/"
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns.manifest" "$OUT_DIR/"
+# pass 2 replaces the root file system: note what this one held
+(cd "$ROOT_DIR" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$OWRT_DIR/rootfs-full.sha256"
 
 echo "=== Pass 2: Building R7/R8 safe diagnostic RAM-boot initramfs ==="
 cp "$REPO_DIR/configs/gw040ns-ramboot.config" .config

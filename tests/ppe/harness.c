@@ -9,7 +9,6 @@ static struct airoha_flow_table_entry *airoha_ppe_find_pending_flow_by_skb(struc
 #define airoha_ppe_foe_set_bridge_addrs(b, h) do { } while (0)
 #define airoha_ppe_foe_commit_subflow_entry(a...) do { } while (0)
 #define airoha_ppe_foe_remove_l2_flow(p, e) do { } while (0)
-#define airoha_ppe_en7523_xpon_dev(e) NULL
 #define eth_hdr(s) NULL
 #define rhashtable_lookup_fast(a...) NULL
 #define rhashtable_destroy(t) do { } while (0)
@@ -106,8 +105,11 @@ static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 v)
 
 /* ---- the driver around the gate ---- */
 static struct device dev;
-static const struct airoha_eth_soc_data soc = { en7523, 1, N_SRAM, 16384 };
-static struct airoha_eth eth = { .dev = &dev, .soc = &soc };
+static const struct airoha_eth_soc_data soc = { en7523, 1, N_SRAM, 16384, 4 };
+/* as airoha_alloc_gdm_port() does it: GDM n is ports[n - 1] */
+static struct airoha_gdm_dev lan_dev, pon_dev = { AIROHA_PRIV_F_XPON_MANAGED };
+static struct airoha_gdm_port gdm1 = { { &lan_dev } }, gdm2 = { { &pon_dev } };
+static struct airoha_eth eth = { .dev = &dev, .soc = &soc, .ports = { &gdm1, &gdm2 } };
 static struct airoha_ppe *ppe;
 static struct airoha_flow_table_entry *offer;	/* flow the next packet belongs to */
 static int nflows;
@@ -473,6 +475,26 @@ static void t_switch_off(void)
 	pass(2000);
 	CHECK(!engine() && !ppe->en7523_fault);
 }
+/* A flow towards GPON is bound with the GEM and T-CONT of the moment */
+static void t_gpon(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	e->data.ipv4.ib2 = FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, FE_PSE_PORT_GDM2) | AIROHA_FOE_IB2_PSE_QOS;
+	gpon_service.gem_port_id = 0;
+	CHECK(!bind(e, SLOT) && stat(gpon_revalidate_drop) == 1);
+	gpon_service = (struct airoha_xpon_tx_info){ 257, 1, 3 };
+	CHECK(bind(e, SLOT));
+	CHECK(((struct airoha_foe_entry *)hw(SLOT))->ipv4.l2.common.etype == 257);
+	CHECK(FIELD_GET(AIROHA_FOE_CHANNEL, ((struct airoha_foe_entry *)hw(SLOT))->ipv4.data) == 1);
+	pass(1100);
+	CHECK(!ppe->en7523_fault);
+	wipe();			/* OMCI gives another GEM port */
+	gpon_service.gem_port_id = 300;
+	CHECK(bind(e, SLOT) && ((struct airoha_foe_entry *)hw(SLOT))->ipv4.l2.common.etype == 300);
+	pass(1100);
+	CHECK(!ppe->en7523_fault);
+}
 static void hook_deinit(void)
 {
 	bool flushing = ppe->en7523_flush_mutex.held;
@@ -581,6 +603,7 @@ int main(int argc, char **argv)
 		{ "closed connections do not cause wipes", t_closed_connections },
 		{ "removed flow stops the engine at once", t_destroy_bound },
 		{ "flows of a released flow block", t_block_released },
+		{ "flow towards GPON", t_gpon },
 		{ "switching off", t_switch_off },
 		{ "wipe after 300 days", t_long_uptime },
 		{ "driver removed during a flush", t_remove_during_flush },

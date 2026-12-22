@@ -63,7 +63,7 @@ cat "$OUT/evidence/SHA256SUMS"
 
 [ -n "$CMP" ] || exit 0
 bad=0
-for f in SHA256SUMS openwrt.rev feeds.rev config kernel.config rootfs.sha256 rootfs.links; do
+for f in SHA256SUMS openwrt.rev feeds.rev config kernel.config rootfs-full.sha256 rootfs.sha256 rootfs.links; do
 	if cmp -s "$CMP/evidence/$f" "$OUT/evidence/$f"; then echo "same      $f"
 	else echo "DIFFERENT $f"; diff "$CMP/evidence/$f" "$OUT/evidence/$f" | head -20; bad=1; fi
 done | tee "$OUT/compare.txt"

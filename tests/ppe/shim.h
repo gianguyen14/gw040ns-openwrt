@@ -181,11 +181,13 @@ enum { en7523 = 0x7523 };
 struct airoha_npu_ops { int (*ppe_deinit)(void *); };
 struct airoha_npu { struct airoha_npu_ops ops; };
 #define airoha_npu_put(n) do { } while (0)
-struct airoha_eth_soc_data { u16 version; int num_ppe; u32 ppe_sram_entries, ppe_dram_entries; };
+struct airoha_eth_soc_data { u16 version; int num_ppe; u32 ppe_sram_entries, ppe_dram_entries;
+	int max_gdm_ports; };
 struct airoha_ppe;
 struct airoha_eth {
 	struct device *dev; const struct airoha_eth_soc_data *soc; struct airoha_npu *npu;
 	struct airoha_ppe *ppe; struct rhashtable flow_table;
+	struct airoha_gdm_port *ports[4];
 };
 #define airoha_is(e, v) ((e)->soc->version == (v))
 struct airoha_ppe_dev { int unused; };
@@ -195,7 +197,12 @@ static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 val);
 #define airoha_fe_rmw(e, r, m, v) airoha_fe_wr(e, r, (airoha_fe_rr(e, r) & ~(m)) | (v))
 #define airoha_fe_set(e, r, v) airoha_fe_rmw(e, r, 0, v)
 #define airoha_fe_clear(e, r, v) airoha_fe_rmw(e, r, v, 0)
-struct airoha_gdm_dev; struct airoha_xpon_tx_info { u16 gem_port_id; u8 tcont, queue; };
-#define airoha_eth_xpon_flow_tx_info(d, v, t, x) (-ENODEV)
+enum { AIROHA_PRIV_F_XPON_MANAGED = BIT(2) };
+struct airoha_gdm_dev { u32 flags; };
+struct airoha_gdm_port { struct airoha_gdm_dev *devs[2]; };
+struct airoha_xpon_tx_info { u16 gem_port_id; u8 tcont, queue; };
+static struct airoha_xpon_tx_info gpon_service;	/* GEM 0: none (or no O5) */
+static int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *d, bool v, u16 vid, struct airoha_xpon_tx_info *x)
+{ *x = gpon_service; return x->gem_port_id ? 0 : -ENOENT; }
 static bool wed_allowed = true;
 #define airoha_wed_flow_allowed(i) wed_allowed
