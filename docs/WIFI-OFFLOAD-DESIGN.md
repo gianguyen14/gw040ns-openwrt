@@ -1,62 +1,69 @@
-# Wi-Fi hardware offload on EN7523: design and gates
+# Wi-Fi hardware offload on EN7523: state and gates
 
-Status: design only. No driver code for WED/NPU has been written, because the
-facts below that a driver needs are not all known and nothing can be run on
-silicon. Labels as elsewhere: VERIFIED-STOCK-RE, VERIFIED-SRC, INFERRED,
-UNVERIFIED, BLOCKED.
+Transmit offload through the WED is implemented and **off by default**. It has
+been built, statically checked and compared with the vendor's register writes.
+It has **not** run on a modem. Receive offload (NPU) is not implemented.
+
+Labels as elsewhere: VERIFIED-STOCK-RE, VERIFIED-SRC, INFERRED, BLOCKED.
 
 ## 1. What stock does (VERIFIED-STOCK-RE)
 
-For the GW040 profile (`en7523-hw-nat-re.md` §13) three engines run together:
+1. `hw_nat` (PPE) for Ethernet flows, with hooks for the Wi-Fi driver.
+2. `mt_whnat` (WED/WDMA) for MT7916 **transmit**.
+3. `npu` + `hostadpt` (RV32 NPU) for MT7916 **receive**, switched per radio by
+   `NpuOffloadEn`.
 
-1. `hw_nat` (PPE) for Ethernet flows, with hooks that Wi-Fi code calls.
-2. `mt_whnat` (WED/WDMA) for MT7916 **TX** offload (`WLAN_MT7916_TXOFFLOAD`).
-3. `npu` + `hostadpt` (RV32 NPU) for Wi-Fi **RX** offload: MT7916 RX rings,
-   Block-Ack reordering, station table (`NPU-PROTOCOL-SPEC.md`), switched per
-   radio by `NpuOffloadEn` -> `/proc/npu_offload_5G`.
+## 2. What is in the tree
 
-## 2. What can be reused from upstream
-
-| Part | Reuse | Basis |
+| Part | Where | Basis |
 |---|---|---|
-| WED reset order and bits (RESET, GLO_CFG, WDMA_GLO_CFG, WDMA RESET_IDX, CTRL enables) | mainline `mtk_wed` logic | stock reset path matches bit for bit (`EN7523-WED-WDMA-REGMAP.md`) |
-| WED/WDMA register offsets | 11/72 and 3/20 names equal, 23/72 offsets present | partial: stock has registers Linux does not name |
-| MT7916 mac80211 driver (`mt76`, `mt7915` family) | yes, as the radio driver | upstream |
-| `mtk_wed` core itself | no, not directly | it is tied to `mtk_eth_soc` (device, PPE, reset) and has no Airoha compatible in 6.18 |
-| NPU firmware loader/mailbox | no | proprietary firmware; only the host interface is decoded |
+| WED v1 driver | `files/drivers/net/ethernet/airoha/airoha_wed.c` | `airoha_all` driver, EN7523 vendor values (`EN7523-WED-WDMA-REGMAP.md`) |
+| Common WED glue, PPE to WDMA entries | patch `950-43` | mainline `mtk_wed` header and ops |
+| mt76 build and station flush | mt76 patch `103` | the driver tested the MediaTek Kconfig symbol only |
+| WED nodes | `en7523-vnpt-gw040ns.dts` | stock device tree; disabled in the RAM-boot tree |
 
-## 3. What is missing (each blocks implementation)
+Steps, each needs the one before:
+
+| `airoha_eth.en7523_wed` | Effect |
+|---|---|
+| 0 (default) | mt76 cannot attach; same datapath as v1.2.0; no WED register is touched |
+| 1 | with `mt7915e wed_enable=1`: the two data TX rings go through the WED, frames still come from the CPU |
+| 2 | also lets the PPE bind routed LAN flows to a Wi-Fi station; needs `en7523_hw_offload=1` |
+
+```sh
+echo 1 > /sys/module/airoha_eth/parameters/en7523_wed
+rmmod mt7915e; modprobe mt7915e wed_enable=1     # Wi-Fi restarts
+cat /sys/kernel/debug/wed1/txinfo                # rings and status
+```
+
+Back: `echo 0` to the parameter, reload `mt7915e` without the option. A reboot
+does the same; nothing is stored.
+
+## 3. Safety rules in the code
+
+- A WED that fails to register is a warning. Ethernet and Wi-Fi come up anyway.
+- Before stop, reset or detach, and when a station leaves, the flows to that WED
+  are taken off the software lists, the PPE is stopped and the table wiped
+  before it restarts. A reused station index never receives an old flow.
+- A flow is only written to hardware while the WED allows it, checked again at
+  the moment of the write.
+- Rings and buffers are freed only when every WED and WDMA engine reports idle
+  and the reset completes. Otherwise they are leaked and the WED is locked until
+  reboot.
+- Bridged, VLAN and PPPoE flows to Wi-Fi, and every flow that enters from Wi-Fi
+  or GPON, stay on the CPU.
+
+## 4. Open points
 
 | Item | State |
 |---|---|
-| WED and WDMA MMIO base addresses and IRQs on EN7523 | UNVERIFIED (not yet taken from the stock DT / `whnat` probe) |
-| WED token/buffer-manager layout (TX BM, TXD/TXP format for MT7916 on this SoC) | UNDECODED |
-| PCIe window/coherency handling of the WDMA rings on this SoC | UNVERIFIED |
-| NPU response format, IRQ, DMA rings | UNDECODED |
-| Any silicon observation | none (S0/S1 in `SILICON-SESSION-RUNBOOK.md`) |
-
-## 4. Plan once the blockers move
-
-1. Read-only first: S0 on a stock unit gives WED/WDMA/NPU register readbacks
-   and the DT nodes; no code before that.
-2. Step A (WED only, TX): an Airoha front end that provides the
-   `mtk_wed`-style device (base addresses, reset, IRQ) and reuses the reset
-   and ring code. Feature gate: a module parameter and a Kconfig symbol,
-   default off; with the gate off the MT7916 uses the plain PCIe datapath
-   exactly as in v1.2.0 (no WED node probed).
-3. Step B (NPU RX): only after the NPU response format is decoded; same gate
-   discipline; the NPU is never started unless the gate is set, and the boot
-   path keeps the existing "never start cores without firmware" refusal.
-4. Teardown: gate off or module remove must reset WED with the sequence of
-   `EN7523-WED-WDMA-REGMAP.md` (WDMA RX reset, WED reset bits, then free rings)
-   before any DMA memory is released, and never free a ring whose reset did
-   not complete (same rule as the PPE FOE table: keep or leak, never free).
-5. Tests: W=1 build, static checks, a twin model of the WED reset sequence
-   (MODEL-TESTED), then the silicon steps. A benchmark result is not an
-   acceptance criterion; absence of oops, leak and stale DMA is.
+| Everything above on silicon | BLOCKED |
+| MT7916 passes station index `0x3ff` ("look it up by address"); the vendor path is 8 bits wide in the code read | INFERRED to fit; step 2 only |
+| `mt7915e` with WED on a 32-bit ARM kernel | builds; not run |
+| GPON to Wi-Fi flows (the case that matters most) | not offered: the PPE accepts LAN ingress only (H-08) |
+| Receive path (NPU) | host mailbox and receive rings decoded (`NPU-PROTOCOL-SPEC.md`); command payloads are not, and the firmware is proprietary |
 
 ## 5. Not doing
 
-No NPU firmware redistribution, no code derived from the vendor driver, no
-default-on offload, and no claim that Wi-Fi offload works until it has run on
-a modem.
+No NPU firmware redistribution, no code from the vendor driver, no default-on
+offload, no claim that Wi-Fi offload works until it has run on a modem.

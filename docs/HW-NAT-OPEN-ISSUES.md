@@ -1,4 +1,4 @@
-# EN7523 hardware NAT: open issues (v1.3.0-exp4 working tree)
+# EN7523 hardware NAT: open issues (v1.3.0-rc1 working tree)
 
 HW NAT is **off by default, non-persistent (off after every boot) and
 experimental**. Nothing here has been run on a GW040-NS. Stable v1.2.0 is not
@@ -20,7 +20,7 @@ modem), `DEFERRED`.
 
 | ID | Sev | Issue | Evidence | Status |
 |---|---|---|---|---|
-| H-01 | P0 | FOE SRAM/DRAM synchronisation: cannot prove that a stopped engine never writes back | UNVERIFIED (profiles) | BLOCKED |
+| H-01 | P0 | FOE SRAM/DRAM synchronisation: cannot prove that a stopped engine never writes back | UNVERIFIED (profiles) | DRAM part MITIGATED (950-41, `MODEL-TESTED`); SRAM part BLOCKED |
 | H-02 | P0 | In-place delete of a bound entry under traffic (firewall rule removed, flow teardown) is not reliable under a full-entry write-back | MODEL-TESTED (`PPE-BIND-01`, `PPE-DESTROY-01/02`) | MITIGATED (exp4b); restart still depends on H-01 |
 | H-03 | P0 | PPPoE session / VLAN / MAC change did not stop the engine | VERIFIED-SRC | FIXED (exp4), MODEL-TESTED |
 | H-04 | P0 | `airoha_ppe_deinit()` left the engine running on freed DMA memory; a BUSY timeout was not treated as unproven | VERIFIED-SRC | FIXED (exp4, exp4b: table leaked on timeout), MODEL-TESTED |
@@ -36,8 +36,12 @@ modem), `DEFERRED`.
 | H-14 | P1 | Nothing on silicon yet: SRAM port with EN=0 and idle BUSY behaviour are unmeasured | UNVERIFIED | BLOCKED: RAM-boot diagnostic image (`gw040ns-ppe-diag`) prepared, not run |
 | H-15 | P1 | Stop sequence A (EN only) vs B (steer GDM ingress away first, `en7523_drain`) is unmeasured; the target port for B is stock-inferred | `UNVERIFIED`; knob and model order `MODEL-TESTED` | BLOCKED on `tests/hw/h01-measure.sh` (`docs/HW-NAT-H01-AB-PLAN.md`) |
 | H-16 | P1 | Reprobe/unbind after a leaked FOE table: built-in driver keeps the refusal; module build would not | `VERIFIED-SRC` | MITIGATED, residual noted in the plan §5 |
-| H-17 | P1 | PPE egress MTU written as 18 for a port that is down when the PPE is initialised; field-to-port mapping on EN7523 unverified | `VERIFIED-SRC` (defect), `UNVERIFIED` (register meaning) | FIXED in the driver lifecycle (exp5), meaning OPEN: `docs/HW-NAT-MTU-AUDIT.md` |
+| H-17 | P1 | PPE egress MTU written as 18 for a port that is down when the PPE is initialised; field-to-port mapping on EN7523 unverified | `VERIFIED-SRC` (defect), `UNVERIFIED` (register meaning) | FIXED: 950-44 writes limits that hold for both readings; which reading is right stays open, it no longer matters for safety |
 | H-18 | P0 | PPE SRAM flush timeout at probe took Ethernet down (HIL, profile `sram_timeout`) | `MODEL-TESTED` (real driver on QEMU) | FIXED (exp5): probe continues only when EN=0 and BUSY clear are proven, HW NAT locked, else probe fails and the table is leaked; needs a HIL re-run |
+| H-19 | P1 | A flow bound only to an INVALID slot. With learning on, the engine offers an UNBIND entry it created itself, so a flow might never bind | `VERIFIED-SRC` (`airoha_all` accepts both) | FIXED (950-42), `PPE-REBIND-01/02` |
+| H-20 | P1 | After one wipe or aging a flow was never offered to the hardware again: every PPPoE, VLAN, OMCI or firewall event ended offload for all existing flows | `VERIFIED-SRC` | FIXED (950-42), `PPE-REBIND-01/02` |
+| H-21 | P1 | Wi-Fi offload: transmit through the WED implemented, off by default, not run | `VERIFIED-STOCK-RE` (register values), `VERIFIED-SRC` | BLOCKED (`docs/WIFI-OFFLOAD-DESIGN.md`) |
+| H-22 | P2 | Published overlay did not contain the mt76 LED/EEPROM changes and the feed revisions the local images were built with | `VERIFIED-SRC` | FIXED |
 
 ## 2. P0
 
@@ -93,6 +97,31 @@ and read `late_writeback`, `engine_busy_timeout`, `sram_selftest_fail`,
 write-backs and no BUSY timeouts over many cycles under load supports the
 `believed` profile. It still would not prove an upper bound; it only makes the
 unbounded profiles unlikely.
+
+**Update (950-41).** The driver keeps a ring of four DRAM tables. Every wipe
+moves `PPE_TB_BASE` to the next one while the engine is off, and a table rests
+for at least a second before it is used again. A DRAM write that was issued
+before the stop and lands after the restart hits a retired table. Retired
+tables are zeroed, so each wipe checks all of them: an entry found there means
+the stop did not stop the engine, and HW NAT is latched off until reboot
+(`retired_writeback`, `retired_dirty_entries` in debugfs).
+
+Evidence: `tests/twin/hil_late_wb.py` runs the real driver on the QEMU twin. With
+exp7 a write that lands after the wipe leaves a live entry; with the ring it
+does not, and offload is refused afterwards (`MODEL-TESTED`).
+`tests/fuzz_ppe_gate.py` finds no stale forwarding in random sequences, and does
+find it with one table. It also broke the first version, which had only two.
+
+What is left, and why this stays open:
+
+- **SRAM entries (512 of 16896).** They are inside the engine and cannot be
+  moved. The read-back, settle and self-test above still apply (`PPE-AB-03`).
+- A write whose address the engine computes only after the switch.
+- A write that takes longer than a second.
+
+No cache is involved: EN7523 has none (`docs/en7523-hw-nat-re.md` §15). On
+reprobe the frame engine also goes through its reset lines before the table is
+used (`VERIFIED-SRC` for the order; that the reset stops the DMA is `INFERRED`).
 
 ### H-02 In-place delete under traffic (mitigated)
 

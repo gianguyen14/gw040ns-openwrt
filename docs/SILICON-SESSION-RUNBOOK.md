@@ -9,6 +9,26 @@ Order matters: read-only first, then the RAM-boot diagnostics (no GPON, no
 flow), then the lab measurement (GPON + OLT test VLAN + a UDP sender). Each
 later stage needs the earlier ones to pass.
 
+## Short version
+
+One command per stage; the script checks board, SoC, offload state, faults and
+earlier oopses, stops on trouble and packs the evidence with MAC addresses and
+serial numbers masked.
+
+| Stage | Where | Command | Time |
+|---|---|---|---|
+| S0 | stock firmware | table below, read-only | 10 min |
+| S1 | rc1 RAM-boot image, serial console | `gw040ns-silicon run` | 5 min |
+| S1w | same, last | `gw040ns-silicon run wed` | 1 min |
+| S2 | installed rc1, lab OLT/VLAN, UDP sender | `GW040NS_H01_TEST_VLAN=1 sh h01-arms.sh 'udp dport 5001' 1000` | 20 min |
+| S3 | installed rc1 | `gw040ns-validate`, then the checklist in `RELEASE-v1.3.0-rc1.md` | 60 min |
+
+Copy `/tmp/gw040ns-silicon.tar.gz` off the device before a reboot. S1 cuts the
+network for a while (it unbinds the Ethernet driver): use the serial console, or
+start it with `nohup ... &` and read the summary later. S1w is separate because a
+WED or NPU block without a clock could hang the bus; if it does, power-cycle, the
+evidence of S1 is already saved.
+
 ## Stage S0 — stock unit, read-only (10 min, before any flashing)
 
 | # | Command (BusyBox) | Settles |
@@ -76,3 +96,18 @@ increase, and the same `TB_BASE`.
 Stop at once and reboot on: any oops, a latched fault flag, `late_writeback`
 increase in a cycle, or GPON leaving O5 (R10/R10b optical safety). Never write
 NAND or boot flags in this session.
+
+## Wi-Fi transmit through the WED (after S1w passed)
+
+Installed rc1, a Wi-Fi client, serial console. Each step only if the one before
+is clean; stop on any oops, `not proven stopped` or lost client.
+
+| # | Do | Expect |
+|---|---|---|
+| W1 | `echo 1 > /sys/module/airoha_eth/parameters/en7523_wed; rmmod mt7915e; modprobe mt7915e wed_enable=1` | `wed1: attached`, both radios up |
+| W2 | iperf3 to the client, 10 min; `cat /sys/kernel/debug/wed1/txinfo` | indices move, no error status, throughput not below the plain path |
+| W3 | client leaves and joins 20 times during traffic | no stall, no oops |
+| W4 | `rmmod mt7915e` during traffic | no `leaked on purpose`, no oops |
+| W5 | `en7523_wed=2`, `en7523_hw_offload=1`, routed LAN to Wi-Fi flow | `wdma_bind_prepared` grows; after the client leaves nothing reaches a new client with the same index |
+
+Record CPU load of W2 against the same run with `en7523_wed=0`.

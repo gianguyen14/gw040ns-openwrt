@@ -14,6 +14,8 @@ bound 1
 quiesced 0
 flush_runs 7
 late_writeback 0
+retired_writeback 0
+retired_dirty_entries 0
 EOT
 	echo 0 >"$d/cnt"; echo "$1" >"$d/stale"
 	cat >"$d/nft" <<'EOT'
@@ -49,5 +51,14 @@ mk 0; VLAN=0 run --match 'udp dport 5001' --rate 1000; [ $? = 2 ] && ok "no lab 
 mk 0; run --match 'udp dport 5001; flush ruleset' --rate 1000; [ $? = 2 ] && ok "injection in --match refused" || ko "match injection"
 mk 0; run --match 'udp dport 5001' --rate 1000 --trigger disable --cycles 1
 [ "$(tr '\n' ' ' <$T/d/accel.calls)" = "disable enable " ] && ok "disable trigger: disable then enable" || { cat "$T/out"; ko "disable trigger"; }
+arms() {
+	GW040NS_H01_TEST_VLAN=${VLAN-1} H01_DBG=$T/d/dbg H01_PARAMS=$T/d/params H01_NFT=$T/d/nft H01_CONNTRACK=$T/d/ct \
+	H01_ACCEL=$T/d/accel H01_SLEEP=true H01_WINDOW=3 H01_LOG=$T/arms.log sh tests/hw/h01-arms.sh "$@" >"$T/out" 2>&1
+}
+mk 0; arms 'udp dport 5001' 1000 1 && [ "$(grep -c PASS "$T/out")" = 4 ] && [ "$(cat $T/d/params/en7523_drain)$(cat $T/d/params/en7523_age_off)" = 00 ] \
+	&& ok "arms: four arms, parameters restored" || { cat "$T/out"; ko "arms"; }
+mk 1; arms 'udp dport 5001' 1000 1; [ $? = 1 ] && grep -q "A0 *FAIL" "$T/out" && ok "arms: stale forwarding is a FAIL" || { cat "$T/out"; ko "arms stale"; }
+mk 0; sed -i 's/^retired_dirty_entries 0/retired_dirty_entries 1/' "$T/d/dbg"; arms 'udp dport 5001' 1000 1; [ $? = 1 ] && ok "arms: late write-back is a FAIL" || ko "arms retired"
+mk 0; VLAN=0 arms 'udp dport 5001' 1000 1; [ $? = 2 ] && ok "arms: no lab confirmation, refused" || ko "arms lab flag"
 [ "$fails" = 0 ] && echo "PASS test_h01_measure" || echo "FAIL test_h01_measure ($fails)"
 exit "$fails"

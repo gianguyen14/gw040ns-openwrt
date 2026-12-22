@@ -161,19 +161,10 @@ for the same VLAN.
 | **Correction to v1.2.0 docs:** v1.2.0 said EN7523 has no WED/WDMA. The stock DTS and `mt_whnat.ko` show that EN7523 has WED v1–style blocks. Their compatibility with Linux `mtk_wed` has not been established. | [STOCK-RE] |
 | The NPU firmware also carries a Wi-Fi RX-offload path (BA reorder, RX descriptors), used by the stock `mt7916_ap.ko` stack. | [STOCK-RE] |
 
-**Not implemented in v1.3.0.** The blocker is concrete: Linux `mtk_wed` is
-bound to `mtk_eth_soc` (its PPE, WDMA and register layout). Attaching it to
-`airoha_eth` on EN7523 needs three things:
-
-1. The WED/WDMA register map at `0x1fa02000/0x1fa03000/0x1fa06000` checked
-   against `mtk_wed_regs.h`.
-2. The FE PSE port that WDMA uses on EN7523.
-3. mt76 `mt7915e` WED attach on a 32-bit ARM platform.
-
-Each of these needs register reads on a running unit, which this release cannot
-make. Wi-Fi traffic keeps using the validated mt76 software path. Wi-Fi
-flowtable entries are refused: `airoha_ppe_get_wdma_info()` only resolves
-`mtk_wdma` paths, which mt76 does not create without WED.
+Transmit offload through the WED is in the tree, off by default and not run on
+hardware: see [WIFI-OFFLOAD-DESIGN.md](WIFI-OFFLOAD-DESIGN.md). With the default
+setting Wi-Fi uses the validated mt76 software path and the PPE refuses Wi-Fi
+flowtable entries.
 
 ---
 
@@ -201,7 +192,8 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
 | PPPoE / single 802.1Q on WAN, upstream | sw | sw | yes (PPE VLAN/PPPoE insert, PCP 0) | [SRC]+[INFERRED], **not HW** |
 | VLAN whose GEM depends on 802.1p | sw | sw | **always sw** (refused) | design |
 | QinQ / DS-Lite / 6RD | sw | sw | sw | — |
-| Wi-Fi↔GPON (WED/NPU) | sw | sw | sw | blocker §4 |
+| LAN→Wi-Fi (WED transmit) | sw | sw | `en7523_wed=2` + `wed_enable=1` | [STOCK-RE]+[SRC], **not HW** |
+| Wi-Fi↔GPON, Wi-Fi receive (NPU) | sw | sw | sw | §4 |
 | NPU boot | no | no | no | §2 |
 | LAN TSO/CSUM | on | on | on | [SRC] |
 | OMCI / PLOAM / management | CPU | CPU | CPU (never in the flowtable) | design |

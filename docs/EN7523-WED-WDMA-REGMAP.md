@@ -160,3 +160,47 @@ is the strongest argument yet that the mainline `mtk_wed` reset and ring code
 can be reused for EN7523 with an Airoha-specific front end; whether the rest
 (token/buffer manager, the NPU interplay of
 `docs/NPU-PROTOCOL-SPEC.md`) matches is not shown.
+
+## Addresses, interrupts and set-up values (exp8)
+
+From the stock device tree (`VERIFIED-STOCK-RE`):
+
+| Block | Register window | SPI |
+|---|---|---|
+| WED0 (PCIe port 0) | `0x1fa02000` + `0xb00` | 67 |
+| WED1 (PCIe port 1) | `0x1fa03000` + `0xb00` | 68 |
+| WDMA0 | `0x1fa06000` + `0x400` | 69, 70, 71 |
+| WDMA1 | `0x1fa06400` + `0x400` | 72, 73, 74 |
+
+`whnat_hif_init` uses PCIe register bases `0x1fa91000` / `0x1fa92000`. No clock
+or reset property is in the WED nodes.
+
+`scripts/re/emu-whnat.py` runs the vendor set-up functions in Unicorn and
+compares every write with the constants of our driver: **21 of 21 equal**.
+
+| Register | Value | Meaning |
+|---|---|---|
+| WED `+0xa04` | sets `0x00210020` | burst size 2, `WCOMPLETE_SEL`, `AXI_W_AFTER_AW` |
+| WDMA `+0x204` | sets `0x1c000000` | RX info words 1..3 reserved |
+| WED `+0xaa0` | `0x1fa00000` | bus base for WDMA |
+| WED `+0xaa4` | `0x62046220` / `0x66046620` | WDMA0 / WDMA1 register offsets |
+| WED `+0xaa8` | `0x61006000` / `0x65006400` | WDMA0 / WDMA1 ring offsets |
+| WED `+0x504` | `0x32` | WPDMA interrupt trigger, RX and TX done |
+| WED `+0x520` | sets `0x200000` | `SUBRT_ADV` |
+| WED `+0x570` | `0x10000` | PCIe interrupt trigger |
+| WED `+0xa28`, WDMA `+0x228`, `+0x254` | `0x30000` | RX done of both WDMA rings |
+| WED `+0x028` | `0x006f0013` | external interrupt mask |
+
+Buffer manager (read from `whnat_hal_wpdma_ring_init`): `TX_BM_CTRL` = pause,
+buffers / 128 in 6:0, ring size / 256 in 22:16; `TX_BM_DYN_THR` = `0x007f0001`;
+then reset bit 0 until it reads 0, enable `CTRL` `0x500`, clear pause. That is
+the mainline v1 sequence.
+
+**There is an open driver.** The `airoha_all` tree has `airoha_wed.c` (WED v1,
+based on `mtk_wed.c`). It uses the same values except the external interrupt
+mask (`0x2c008003`) and `+0xa04` (also bits 23 and 24): ours keeps the EN7523
+vendor values. The register windows are the same as in the table above.
+
+The notes at the top of this file that call the bitfields and the block's
+suitability `UNVERIFIED` date from before this section. Still unverified: all
+behaviour on silicon.

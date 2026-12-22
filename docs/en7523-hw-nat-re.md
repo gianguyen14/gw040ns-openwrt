@@ -616,3 +616,39 @@ programs by egress port, so on EN7523 it fills the first fields of
 "Hit bind and exceed MTU" shows an over-limit bound flow goes to the CPU, so
 the failure direction is a slower path, not a drop (`INFERRED`). Silicon test
 stays S1.3/S2 in `SILICON-SESSION-RUNBOOK.md`.
+
+## 15. `__pv_offset`, the 11 computed accesses, and the entry cache (exp8)
+
+**`__pv_offset` is `0xc0000000`: `VERIFIED-STOCK-RE`.** §9 left
+`PHYS_OFFSET` inferred. The stock FIT loads and enters the kernel at
+`0x80088000`. The image is linked at `0xc0088000` (the literal next to
+`stext` is `0xc0088084`, `0xc0000000`). `__fixup_pv_table` (`0xc00881d0`)
+computes run address minus link address, checks that it is a multiple of
+16 MiB and stores it as `__pv_offset`: `0x80088210 - 0xc0088210 = 0xc0000000`.
+The module loader ORs its top byte into the placeholders (§9).
+
+**The 11 calls the address audit cannot resolve** are all explained:
+
+| Call | Address |
+|---|---|
+| `foeHashL2bSmacEn` | `+0xe88`, lost at a branch by the tracker |
+| `RegModifyBits` (2) | helper: address comes from the caller |
+| `ppe_set_ether_type` (2) | `+0xed0 + 4 * (index / 2)`, UDF ethertype table |
+| `sramSetDualEntry` | SRAM port data words, `+0xf20 + offset + 4 * i` |
+| `FoeGetAllEntries` (3), `FoeDumpCacheData` (2) | read-only dumps; the second returns early on EN7523 |
+
+**No entry cache to flush.** Mainline `mtk_ppe_stop()` clears the PPE cache and
+our gate does not, so a stale cached entry looked possible. It is not:
+`ppeCacheClearAll`, `ppeCacheClearOne`, `FoeClearCache`, `PpeSetCacheEbl` and
+`PpeSetCacheMode` return at once for HIR 10 and 12, and on EN7523 the offsets
+of the cache registers (`+0xf20..`) are the SRAM port (`VERIFIED-STOCK-RE`).
+Nothing to add to the gate.
+
+## 16. WED egress in a FOE entry (HIR 12)
+
+For its Wi-Fi TX magic (`0x7615`) stock's `PpeSetForcePortInfoOffload` /
+`PpeSetPortInfo` set PSE port 3 (GDM3) and `PSE_QOS`, NBQ from TX message bits
+17:13, channel from bits 12:8 and the SP_TAG (`etype`) from the next halfword
+(`VERIFIED-STOCK-RE`). The `airoha_all` driver fills the same fields with
+NBQ = WDMA ring, channel = 6 + ring, etype = `wcid << 6 | bss`
+(`VERIFIED-SRC`). Where stock takes those numbers from was not traced.

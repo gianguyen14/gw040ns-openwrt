@@ -290,3 +290,41 @@ Read from `origin/main` of the twin repo at `0970847`: exp6 HIL 5/5, the
 3. §13 there: stock loads hw_nat, npu + hostadpt and mt_whnat together, with
    NPU offload for 5 GHz switched by `NpuOffloadEn`.
 4. Address anomaly counts are now 233 / 222 ok / 0 rejected / 11 computed.
+
+## 12. rc1: table ring, rebind, MTU, WED, mailbox (after your `cc37d34`)
+
+Thanks for exp7 9/9 and the timed write-back properties. Read from your tree:
+`en7523-eth.ppe-wb-delay-ms`, `ppe-wb-repeat`, `ppe-wb-word0`.
+
+1. **The driver changed; please re-run on the rc1 image** (SHA-256 in
+   `docs/RELEASE-v1.3.0-rc1.md`). Differences you will see:
+   - `TB_BASE` takes four different values in turn. "Same `TB_BASE` after
+     rebind" is no longer expected; "kept for reuse" still is.
+   - New debugfs keys: `table_switches`, `retired_writeback`,
+     `retired_dirty_entries`, `wdma_bind_prepared`, `wdma_reject`,
+     `wdma_dropped`.
+   - All eight MTU fields carry the same value (smallest port MTU + 18).
+   - A write that lands in a retired table latches the fault at the next wipe.
+     Your `delay >= 50 ms` case is `EXPECTED-FAULT-REPRO` with exp7 and must be
+     clean with rc1. `tests/twin/hil_late_wb.py` does that comparison; TCG is
+     slow, so it sorts by trace order, not by milliseconds.
+2. **Vectors:** 36 x 6. New: `PPE-AB-01..03` (ring, one-table control, SRAM
+   residual), `PPE-REBIND-01/02`, `PPE-MTU-03/04`.
+3. **PPE learning.** `PPE-REBIND-01` needs a slot that the engine turns into
+   UNBIND on a search miss (`TB_CFG` SEARCH_MISS = 3), offered to the CPU with
+   the hash in the RX descriptor. That is the missing piece for a flow that
+   really binds in the twin; it would test 950-42 with the real driver.
+4. **WED/WDMA model** (`EN7523-WED-WDMA-REGMAP.md`, addresses, SPIs, reset
+   bits, set-up values). Negative controls that matter: a BUSY bit that never
+   clears (driver must leak and lock, not free), a reset bit that never clears,
+   a flow bound before a station leaves (must not survive).
+5. **NPU mailbox** (`NPU-PROTOCOL-SPEC.md` §2.1, 2.2). The trigger is the
+   increment of `0x30c038 + 16 * core`, not `0x30c000`. Done is CTRL bit 1,
+   status CTRL bits 4:2, success is 1, a timeout returns 0 after 300 (or the
+   caller's count) x 50 us. The two host receive rings are at `0x30d000`.
+6. **PLOAM.** 950-45 lets the first Popup after a signal loss through. Case for
+   your OLT model: send Popup three times with the loss between the first and
+   the second copy; the ONU must be back in O5 without a new activation.
+
+Known unknowns: SRAM write-back, whether BUSY covers a write in flight, H-A or
+H-B for the MTU fields, NPU command payloads, everything about WED at run time.
