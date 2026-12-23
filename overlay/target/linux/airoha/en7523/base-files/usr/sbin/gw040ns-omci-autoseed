@@ -1,0 +1,64 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Opt-in utility to seed empty OMCI identity fields from stock reservearea Proline block.
+# Disabled by default on first boot until verified across additional GW040-NS hardware revisions.
+#
+# Observed offsets on a single stock GW040-NS V1 reservearea dump (unverified across all variants):
+#   0x14002c (8B, NUL-terminated): Model / hardware_version (e.g. GW040-NS)
+#   0x14029c (12B, NUL-terminated): GPON Serial (e.g. VNPTxxxxxxxx, first 4 chars = vendor_id)
+# Note: software_version_0/1 and equipment_id are NOT fabricated or auto-populated here.
+
+set -eu
+
+RESERVE_DEV="${1:-}"
+if [ -z "$RESERVE_DEV" ]; then
+	. /lib/functions.sh
+	. /lib/functions/system.sh
+	RESERVE_DEV="$(find_mtd_part reservearea 2>/dev/null || true)"
+fi
+
+[ -n "$RESERVE_DEV" ] && [ -r "$RESERVE_DEV" ] || exit 0
+
+read_ascii_field() {
+	dd if="$RESERVE_DEV" bs=1 skip="$1" count="$2" 2>/dev/null | tr -d '\000\r\n'
+}
+
+serial="$(read_ascii_field 1311388 12)"   # 0x14029c
+hw_ver="$(read_ascii_field 1310764 8)"    # 0x14002c
+
+# Strict GPON Serial validation (4-char Vendor ID + 8 hex digits); fail-closed otherwise
+printf '%s' "$serial" | grep -Eq '^[A-Z0-9]{4}[0-9A-Fa-f]{8}$' || exit 0
+vendor_id="$(printf '%s' "$serial" | cut -c1-4)"
+
+uci -q get omci.main >/dev/null 2>&1 || exit 0
+
+cur_serial="$(uci -q get omci.main.serial 2>/dev/null || true)"
+cur_vendor="$(uci -q get omci.main.vendor_id 2>/dev/null || true)"
+
+# Fail-closed on identity conflict between existing manual config and reservearea
+if [ -n "$cur_vendor" ] && [ "$cur_vendor" != "$vendor_id" ]; then
+	echo "gw040ns-omci-autoseed: existing vendor_id ($cur_vendor) conflicts with reservearea ($vendor_id); aborting" >&2
+	exit 0
+fi
+if [ -n "$cur_serial" ]; then
+	cur_prefix="$(printf '%s' "$cur_serial" | cut -c1-4)"
+	if [ "$cur_prefix" != "$vendor_id" ]; then
+		echo "gw040ns-omci-autoseed: existing serial prefix ($cur_prefix) conflicts with reservearea ($vendor_id); aborting" >&2
+		exit 0
+	fi
+fi
+
+set_if_empty() {
+	local key="$1" val="$2" cur
+	cur="$(uci -q get "omci.main.$key" 2>/dev/null || true)"
+	if [ -z "$cur" ] && [ -n "$val" ]; then
+		uci -q set "omci.main.$key=$val"
+	fi
+}
+
+set_if_empty serial "$serial"
+set_if_empty vendor_id "$vendor_id"
+if printf '%s' "$hw_ver" | grep -Eq '^[A-Za-z0-9_-]{4,16}$'; then
+	set_if_empty hardware_version "$hw_ver"
+fi
+uci -q commit omci
