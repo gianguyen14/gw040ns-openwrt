@@ -30,6 +30,14 @@ on the GN630V is of WED, NPU and PPE together; no run isolates the NPU.
   and `airoha_all` need `1` for core 0 and `0x101 << n` for the others. With its values
   core 1 is never enabled.
 - It sends set 9 (packet buffer) without looking at the status, and nothing after that.
+- It loads `npu_data.bin` a second time at SRAM offset `0xbe90`. The stock `npu.ko` loads it
+  once, to the virtual address `0xbe900000`, which is the fixed mapping of `0x1e900000`: offset
+  0. The dispatch table the firmware reads at `0x1e900024` confirms it.
+- It writes a 16-byte header into the packet buffer. The stock kernel allocates the
+  buffer and stores its address, `npu.ko` passes that on; neither writes a header.
+- It releases the NPU reset after the boot. The stock kernel has no access to that
+  reset register (SCU `+0x830`, bit 9) that we could find, and neither does our driver touch it:
+  the state is the one the bootloader leaves.
 - Patch 924 is the mailbox DMA work of Daniel Pawlik for the EN7581. It does not
   touch the EN7523. Patch 950 only adds the Kconfig and Makefile lines.
 - The device tree has the same register windows, interrupts and reserved
