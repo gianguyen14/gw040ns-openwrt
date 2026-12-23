@@ -24,7 +24,7 @@ v1.3.0 has this label.
 | NPU receive: a buffer kept after an error or a part goes back without a DMA sync | found by the twin side for the case without memory; `tests/test_npu_driver.sh` checks the ownership of every buffer | driver before the fix fails 4 tests | NPU driver |
 | A block marked bad at run time reads back as reserved, which counts as good, until the next boot (64 of 1024 blocks, 32-bit only) | UBSAN at boot; `tests/test_nand_bbt.sh` | the kernel's own mask gives 192 wrong entries of 5120 | kernel 963, rc3 |
 | After the GPON driver is loaded again the ONU is device 1, user space asks for 0: no identity, no O5 | `hil_lifecycle.py`, from O5 | rc2 fails the first step | 950-50, rc3 |
-| A PLOAM FIFO that ran full leaves a part of a message, all later ones are read shifted: O2 for good | `hil_omci_fuzz.py --ploam` | rc2 does not come back | 950-51, rc3. The depth and the overflow of the real FIFO are not known |
+| A PLOAM FIFO that fills up during a restart is never read again (its interrupt status is cleared), or leaves a part of a message that shifts all later ones: O2 for good | `hil_omci_fuzz.py --ploam`, on the old and the new FIFO model of the twin | rc2 does not come back on either. A first version of the fix only looked for parts of messages; the new model leaves 63 words, whole messages | 950-51, rc3. The depth and the overflow of the real FIFO are not known |
 
 ## Experimental drivers
 

@@ -32,7 +32,7 @@ modem), `DEFERRED`.
 | H-10 | P1 | QDMA1 back-pressure (58c59825) | VERIFIED-STOCK-RE (partial) | DEFERRED |
 | H-11 | P1 | IPv4 TCP/UDP checksum and NAT rewrite done by the PPE | INFERRED | BLOCKED |
 | H-12 | P2 | `preflight` did not refuse when `tc` was missing or failed; the image had no `tc` | VERIFIED-SRC | FIXED (exp4b), tested |
-| H-13 | P2 | Twin has no packet-level datapath, concurrency or counters | n/a | OPEN (twin); hand-over in `docs/twin-handoff.md` |
+| H-13 | P2 | The twin forwards single flows and offers slots only with `tests/twin/qemu-ppe-learn.patch`; hash, slot choice and FIN handling are choices of the model | n/a | OPEN (twin); the real driver runs against it with real connections (`hil_flow.py`, `hil_gpon_flow.py`) |
 | H-14 | P1 | Nothing on silicon yet: SRAM port with EN=0 and idle BUSY behaviour are unmeasured | UNVERIFIED | BLOCKED: RAM-boot diagnostic image (`gw040ns-ppe-diag`) prepared, not run |
 | H-15 | P1 | Stop sequence A (EN only) vs B (steer GDM ingress away first, `en7523_drain`) is unmeasured; the target port for B is stock-inferred | `UNVERIFIED`; knob and model order `MODEL-TESTED` | BLOCKED on `tests/hw/h01-measure.sh` (`docs/HW-NAT-H01-AB-PLAN.md`) |
 | H-16 | P1 | Reprobe/unbind after a leaked FOE table: built-in driver keeps the refusal; module build would not | `VERIFIED-SRC` | MITIGATED, residual noted in the plan §5 |

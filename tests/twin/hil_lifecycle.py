@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Unload and load the GPON and Wi-Fi drivers on the EN7523 QEMU twin, with the ONU in O5
-and its services set up, also while the WAN interface goes up and down, and restart the
-network. The ONU must come back to O5 and the kernel must have nothing to say. Worth most
-with a kernel that has lockdep, KASAN and object debugging.
+"""With the ONU in O5 and its services set up on the EN7523 QEMU twin: a short loss of
+signal that a Popup ends, then unload and load the GPON and Wi-Fi drivers, also while the
+WAN interface goes up and down, and restart the network. The ONU must come back to O5 and
+the kernel must have nothing to say. Worth most with a kernel that has lockdep, KASAN and
+object debugging.
 
 usage: hil_lifecycle.py --qemu QEMU --olt olt_sim.py --kernel Image --dtb DTB --nand NAND
 MODEL-TESTED only."""
@@ -35,6 +36,13 @@ def main():
     try:
         # one line of the shell takes about 1000 characters
         g.sh("/etc/init.d/gw040ns-gpon stop; echo '%s' > /tmp/pat" % hf.COMPLAINT)
+        # a short loss of signal: O5, O6, and with the Popup of the OLT back to O5 without
+        # a new activation (950-45). Needs the OLT simulator of twin 2be00bb or later
+        g.sh("echo popup-test > /dev/kmsg")
+        gp.ctrl(p["ctrl"], "popup_loss"); g.pump(6)
+        st = (g.val("dmesg | sed '1,/popup-test/d' | sed -n 's/.*GPON state -> O\\([0-9]\\).*/\\1/p' | tr '\\n' ' '") or "").split()
+        print("  %-4s short loss of signal: %s" % ("ok" if st == ["6", "5"] else "FAIL", " ".join("O" + x for x in st)), flush=True)
+        hf.expect(errs, st == ["6", "5"], "Popup: states %s, expected O6 O5" % st)
         for name, cmd, up in STEPS:
             out = g.sh("R=$( { %s; } 2>&1 ); echo \"$R\" | grep -x BA''D; echo LOG=$(dmesg | grep -cEf /tmp/pat)" % cmd, 400)
             why = "command failed" if "BAD" in out else "kernel log" if "LOG=0" not in out else ""
