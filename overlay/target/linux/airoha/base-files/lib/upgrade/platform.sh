@@ -185,25 +185,19 @@ gw040ns_check_hdr2_image() {
 		return 1
 	fi
 
-	# 4. Verify HDR2 inverted CRC32 over [0x100 .. img_len) via gzip trailer
-	local body_len=$((img_len - 256))
-	local gz_crc gz_isize
-	set -- $(tail -c +257 "$img" 2>/dev/null | head -c "$body_len" | gzip -1 -c 2>/dev/null | tail -c 8 | hexdump -v -e '2/4 "%u "')
-	gz_crc="${1:-}"
-	gz_isize="${2:-}"
-
-	if [ -z "$gz_crc" ] || [ -z "$gz_isize" ]; then
-		echo "ERROR: failed to compute HDR2 CRC32" >&2
+	# 4. Verify HDR2 inverted CRC32 over [0x100 .. img_len)
+	local calc
+	calc=$(tail -c +257 "$img" 2>/dev/null | head -c $((img_len - 256)) | crc32 2>/dev/null)
+	case "$calc" in
+	[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+	*)
+		echo "ERROR: failed to compute HDR2 CRC32 (busybox without crc32?)" >&2
 		return 1
-	fi
-	if [ "$gz_isize" -ne "$body_len" ]; then
-		echo "ERROR: HDR2 CRC32 stream length mismatch (hashed $gz_isize B != expected $body_len B)" >&2
-		return 1
-	fi
-
-	local calc_crc=$((4294967295 - gz_crc))
-	if [ "$calc_crc" -ne "$crc_hdr" ]; then
-		printf 'ERROR: HDR2 inverted CRC32 mismatch (header=0x%08x, computed=0x%08x)\n' "$crc_hdr" "$calc_crc" >&2
+		;;
+	esac
+	calc=$((0xffffffff - 0x$calc))
+	if [ "$calc" -ne "$crc_hdr" ]; then
+		printf 'ERROR: HDR2 inverted CRC32 mismatch (header=0x%08x, computed=0x%08x)\n' "$crc_hdr" "$calc" >&2
 		return 1
 	fi
 

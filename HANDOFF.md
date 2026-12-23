@@ -26,7 +26,7 @@ current on the firmware side. Details of the interfaces: `docs/twin-handoff.md`.
 | AUDIT-FS-01 | No change in behaviour: on an error the word stays `ffffffff`, which is "not JFFS2", and MTD returns the OOB data with an ECC error anyway |
 | AUDIT-FS-02 | Fixed in `a032cea`, after the audited commit. The guard returns if `/` is already an overlay; no reading of log texts. `hil_overlay.py` checks the first boot |
 | AUDIT-SYSUP-01 | The message without a `rootfs_data` partition is fixed |
-| AUDIT-SYSUP-02 | Not taken: a few seconds in an upgrade are not worth another program in the image |
+| AUDIT-SYSUP-02 | Taken in rc3, with the `crc32` applet of busybox instead of a program of its own: the same speed as `hdr2_verify` in user-mode emulation (0.05 s against 1.8 s with gzip), 245 bytes instead of 4.1 KB, nothing more to maintain |
 | AUDIT-SYSUP-03 | Not a defect: with the overlay in RAM `-n` wipes the copy in RAM, and the write replaces the one on flash |
 | AUDIT-NPU-01 | Right, and it was not only the case without memory: parts of large packets had it too. Fixed, with a test for the ownership of each buffer |
 | AUDIT-NPU-02 | Not taken yet: a write per descriptor is the cautious choice until the vendor firmware has run with this driver once |

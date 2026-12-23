@@ -3,6 +3,8 @@
 # v1.3.0-exp3: invariants of the experimental EN7523 PPE offload (950-40).
 # HW NAT must be off by default, never persistent across boot, upstream only.
 set -euo pipefail
+# "! command" does not stop a script with set -e
+no() { if "$@"; then echo "[FAIL] ${BASH_SOURCE[0]}:${BASH_LINENO[0]}: $*" >&2; exit 1; fi; }
 cd "$(dirname "$0")/.."
 
 B=overlay/target/linux/airoha/en7523/base-files
@@ -29,7 +31,7 @@ grep -q 'WRITE_ONCE(ppe->en7523_fault, true);' "$P"
 grep -q 'READ_ONCE(ppe->en7523_quiesced)' "$P"
 grep -q 'airoha_ppe_en7523_count_live(ppe)' "$P"
 grep -q '^+		airoha_ppe_en7523_quiesce(ppe);$' "$P"
-! grep -q 'airoha_ppe_en7523_schedule_flush' "$P"
+no grep -q 'airoha_ppe_en7523_schedule_flush' "$P"
 # 4c. exp3 gate hardening: first start through the verified gate (hw_init
 #     leaves EN off on EN7523), settle + re-verify, SRAM port self-test,
 #     no flush work queued after deinit.
@@ -64,10 +66,10 @@ grep -q 'en7523_foe_buf.leak = true;' "$P"
 grep -q 'if (en7523_foe_buf.leak)$' "$P"
 # H-01: a proven stop keeps the table (never freed), a leaked one is refused
 grep -q 'kept for reuse, not freed' "$P"
-! grep -q '^+	dma_free_coherent(dev, en7523_foe_buf.size' "$P"
+no grep -q '^+	dma_free_coherent(dev, en7523_foe_buf.size' "$P"
 grep -q 'memset(en7523_foe_buf.cpu, 0, size);' "$P"
 grep -q 'en7523_age_off' "$P"
-! grep -q '^+	ppe->foe = dmam_alloc_coherent' "$P"
+no grep -q '^+	ppe->foe = dmam_alloc_coherent' "$P"
 grep -q 'if (airoha_ppe_en7523_xpon_dev(eth))' "$P"
 grep -q 'if (READ_ONCE(en7523_hw_offload))' "$P"
 grep -q '"en7523_diag", 0600' "$P"
@@ -82,7 +84,7 @@ grep -q 'if (!on && READ_ONCE(en7523_drain) == 1)' "$P"
 grep -q 'engine left off: back to the v1.2.0 state' "$P"
 grep -q 'EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target\[i\])) {' "$P"
 grep -q 'refusing to probe again, reboot needed' "$P"
-! grep -rn 'en7523_drain' overlay/target/linux/airoha/en7523/base-files/etc/config/ 2>/dev/null | grep -q .
+no bash -c 'grep -rn '\''en7523_drain'\'' overlay/target/linux/airoha/en7523/base-files/etc/config/ 2>/dev/null | grep -q .'
 # 4h. exp5: a PPE init failure must not take Ethernet down, but only when
 #     the engine is proven stopped; the MTU lifecycle never programs 18
 grep -q 'static bool airoha_ppe_en7523_isolate(struct airoha_ppe \*ppe)' "$P"
@@ -90,8 +92,7 @@ grep -q 'ppe->en7523_init_err = err;' "$P"
 grep -q 'could not be proven stopped; probe fails, FOE table leaked' "$P"
 grep -q 'err = -EOPNOTSUPP;	/\* PPE unavailable: CPU path \*/' "$P"
 grep -q 'leave the$\|leave the register alone rather than invent a value' "$P"
-! grep -q '^+		if (!len)$' "$P" || ! grep -q 'len = ETH_DATA_LEN' "$P"
-! grep -q 'len = ETH_DATA_LEN' "$P"
+no grep -q 'len = ETH_DATA_LEN' "$P"
 # 4i. 950-41: every wipe switches PPE_TB_BASE with the engine off and reads it
 #     back; a late write into the retired table latches the fault
 D=overlay/target/linux/airoha/patches-6.18
@@ -100,7 +101,7 @@ grep -q '^+	switch_err = airoha_ppe_en7523_switch_table(ppe);$' "$P41"
 grep -q '^+		if (airoha_fe_rr(eth, REG_PPE_TB_BASE(i)) != base)$' "$P41"
 grep -q '^+	if (switch_err)$' "$P41"
 grep -q 'no memory for FOE table %d, HW NAT locked, Ethernet continues' "$P41"
-! grep -q '^+.*dma_free_coherent' "$P41"
+no grep -q '^+.*dma_free_coherent' "$P41"
 # 4j. 950-42: learned (UNBIND) slots bind, wiped flows are requeued
 grep -q '^+		e = airoha_ppe_find_pending_flow_by_skb(ppe, skb);$' "$P42"
 grep -q '^+		airoha_ppe_en7523_requeue_all(ppe);$' "$P42"
@@ -116,26 +117,26 @@ grep -q 'wed_dead\[hw->index\] = true;' "$F"
 [ "$(grep -c 'mtk_wed_free_tx_rings(dev);' "$F")" = 1 ]
 awk '/^airoha_wed_op_stop/{f=1} f&&/airoha_wed_stop_flows/{a=NR} f&&/mtk_wed_stop\(dev\)/{exit !(a&&a<NR)}' "$F"
 grep -q 'airoha_wed_flow_allowed(ring / 2)' "$P43"
-! grep -q '^+.*goto error_wed_exit' "$P43"
+no grep -q '^+.*goto error_wed_exit' "$P43"
 grep -q 'mtk_wed_device_flow_flush(&mdev->mmio.wed, msta->wcid.idx);' overlay/package/kernel/mt76/patches/103-*.patch
 [ "$(grep -A1 '^&wed[01] {' overlay/target/linux/airoha/dts/en7523-vnpt-gw040ns-ramboot.dts | grep -c 'status = "disabled"')" = 2 ]
-! grep -rqE 'en7523_wed|wed_enable' "$B/etc"
+no grep -rqE 'en7523_wed|wed_enable' "$B/etc"
 # 4l. 950-44: all eight limit fields, from the smallest port MTU
 grep -q '^+	for (i = 0; i < 8; i += 2)$' "$P44"
 grep -q '^+				up = min(up, READ_ONCE(netdev->mtu));$' "$P44"
 # the new patches leave optics, PLOAM and OMCI alone too
-! grep -hqE '^\+\+\+ b/drivers/net/(ethernet/airoha/airoha_(xpon|ploam|gpon_omci)|optical)' "$P41" "$P42" "$P43" "$P44"
+no grep -hqE '^\+\+\+ b/drivers/net/(ethernet/airoha/airoha_(xpon|ploam|gpon_omci)|optical)' "$P41" "$P42" "$P43" "$P44"
 
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
-! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
+no grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 
 # 6. Userspace: no persistent enable, forced off at every boot before firewall
-! grep -qE "option (enabled|gpon_downstream)" "$B/etc/config/gw040ns_accel"
+no grep -qE "option (enabled|gpon_downstream)" "$B/etc/config/gw040ns_accel"
 grep -q '^START=18$' "$B/etc/init.d/gw040ns-accel"
 grep -q 'gw040ns-accel apply boot' "$B/etc/init.d/gw040ns-accel"
-! grep -q 'uget enabled' "$B/usr/sbin/gw040ns-accel"
+no grep -q 'uget enabled' "$B/usr/sbin/gw040ns-accel"
 grep -q 'wparam en7523_gpon_dir 1' "$B/usr/sbin/gw040ns-accel"
-! grep -q 'en7523_gpon_dir [23]' "$B/usr/sbin/gw040ns-accel"
+no grep -q 'en7523_gpon_dir [23]' "$B/usr/sbin/gw040ns-accel"
 sh -n "$B/usr/sbin/gw040ns-accel"
 
 # 7. Sandbox: "apply boot" forces the kernel switch and firewall offload off

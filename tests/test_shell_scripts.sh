@@ -68,6 +68,14 @@ PYSHIM
 	chmod +x "$TMP_DIR/bin/hexdump"
 	export PATH="$TMP_DIR/bin:$PATH"
 fi
+# the crc32 of busybox: standard input, eight digits
+cat > "$TMP_DIR/bin/crc32" <<'PYSHIM'
+#!/usr/bin/env python3
+import sys, zlib
+print("%08x" % zlib.crc32(sys.stdin.buffer.read()))
+PYSHIM
+chmod +x "$TMP_DIR/bin/crc32"
+export PATH="$TMP_DIR/bin:$PATH"
 cat > "$TMP_DIR/proc_mtd" <<'EOF'
 dev:    size   erasesize  name
 mtd8: 00020000 00020000 "bootflag"
@@ -131,6 +139,7 @@ open(sys.argv[1], "wb").write(bytes(hdr) + body)
 bad = bytearray(bytes(hdr) + body)
 bad[300] ^= 0xFF
 open(sys.argv[2], "wb").write(bad)
+open(sys.argv[2].replace("badcrc", "short"), "wb").write((bytes(hdr) + body)[:-1])
 
 nofit_body = b"\x00\x00\x00\x00" + b"A" * 1024
 crc2 = (~zlib.crc32(nofit_body)) & 0xFFFFFFFF
@@ -143,9 +152,18 @@ for psh in \
 	"$REPO_DIR/overlay/target/linux/airoha/base-files/lib/upgrade/platform.sh" \
 	"$REPO_DIR/upstream/series/05-dual-slot-sysupgrade/platform-gw040ns.sh"; do
 	sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/good.bin\""
-	! sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/badcrc.bin\"" 2>/dev/null
-	! sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/nofit.bin\"" 2>/dev/null
+	# "! command" does not stop a script with set -e
+	for bad in badcrc:mismatch nofit:FIT short:exceed\\\|invalid; do
+		if out=$(sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/${bad%%:*}.bin\"" 2>&1); then
+			echo "[FAIL] $psh accepts ${bad%%:*}.bin" >&2; exit 1
+		fi
+		echo "$out" | grep -q "${bad#*:}" || { echo "[FAIL] $psh, ${bad%%:*}.bin: $out" >&2; exit 1; }
+	done
 done
+# without the applet nothing may pass
+if PATH="${PATH#"$TMP_DIR/bin:"}" sh -c "crc32() { return 127; }; . \"$REPO_DIR/overlay/target/linux/airoha/base-files/lib/upgrade/platform.sh\"; gw040ns_check_hdr2_image \"$TMP_DIR/good.bin\"" 2>/dev/null; then
+	echo "[FAIL] platform.sh accepts an image without a checksum" >&2; exit 1
+fi
 echo "[PASS] platform.sh HDR2+FIT+CRC32 verification (accepts valid, rejects bad CRC & missing FIT)"
 
 # everything in Python must at least compile

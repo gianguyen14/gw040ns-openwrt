@@ -3,6 +3,8 @@
 # 99_gw040ns_defaults also runs at the first boot after a sysupgrade. It must give a
 # new system its defaults and leave alone what was taken over from the old one.
 set -euo pipefail
+# "! command" does not stop a script with set -e
+no() { if "$@"; then echo "[FAIL] ${BASH_SOURCE[0]}:${BASH_LINENO[0]}: $*" >&2; exit 1; fi; }
 cd "$(dirname "$0")/.."
 F=overlay/target/linux/airoha/en7523/base-files/etc/uci-defaults/99_gw040ns_defaults
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -65,7 +67,7 @@ what="new system"; base; run
 for l in system.@system[0].{hostname=GW040-NS,timezone=ICT-7} omci.main.olt_profile{=generic,_force=unspecified} \
 	firewall.@defaults[0].flow_offloading{=1,_hw=0} network.globals.packet_steering=1 \
 	network.gpon_wan_dev{=device,.name=eth1,.macaddr=02:00:00:00:00:10} wireless.default_radio0.macaddr=02:00:00:00:00:10+1; do has "$l"; done
-! grep -q default_radio1 "$T/db"
+no grep -q default_radio1 "$T/db"
 
 for kind in tgz tar; do
 	what="after sysupgrade ($kind)"; user; cp "$T/db" "$T/want"; archive "system omci firewall network wireless" $kind; run
