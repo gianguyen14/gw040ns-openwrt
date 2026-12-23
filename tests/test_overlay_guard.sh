@@ -3,6 +3,8 @@
 # 81_gw040ns_overlay_guard: reports a RAM overlay however it came about, never
 # touches flash, stays quiet on a healthy boot.
 set -euo pipefail
+# "! command" does not stop a script with set -e
+no() { if "$@"; then echo "[FAIL] ${BASH_SOURCE[0]}:${BASH_LINENO[0]}: $*" >&2; exit 1; fi; }
 cd "$(dirname "$0")/.."
 G=overlay/target/linux/airoha/en7523/base-files/lib/preinit/81_gw040ns_overlay_guard
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -33,5 +35,5 @@ for m in .gw040ns-overlay-fallback .fstools-overlay-recovery; do
 	: >"$T/tmp/$m"; ! check; grep -q "in RAM" "$T/err"; rm "$T/tmp/$m"
 done
 echo "ok upgrade refused while the overlay is in RAM"
-! grep -vE '^#' "$G" | grep -qE 'erase|firstboot|jffs2reset|mtd '
+no grep -qE 'erase|firstboot|jffs2reset|mtd ' <(grep -vE '^[[:space:]]*#' "$G")
 echo "[PASS] overlay guard"

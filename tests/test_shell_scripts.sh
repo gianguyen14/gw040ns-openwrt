@@ -126,6 +126,7 @@ open(sys.argv[1], "wb").write(bytes(hdr) + body)
 bad = bytearray(bytes(hdr) + body)
 bad[300] ^= 0xFF
 open(sys.argv[2], "wb").write(bad)
+open(sys.argv[2].replace("badcrc", "short"), "wb").write((bytes(hdr) + body)[:-1])
 
 nofit_body = b"\x00\x00\x00\x00" + b"A" * 1024
 crc2 = (~zlib.crc32(nofit_body)) & 0xFFFFFFFF
@@ -138,7 +139,12 @@ for psh in \
 	"$REPO_DIR/overlay/target/linux/airoha/base-files/lib/upgrade/platform.sh" \
 	"$REPO_DIR/upstream/series/05-dual-slot-sysupgrade/platform-gw040ns.sh"; do
 	sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/good.bin\""
-	! sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/badcrc.bin\"" 2>/dev/null
-	! sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/nofit.bin\"" 2>/dev/null
+	# "! command" does not stop a script with set -e
+	for bad in badcrc:mismatch nofit:FIT short:exceed\\\|invalid; do
+		if out=$(sh -c ". \"$psh\"; gw040ns_check_hdr2_image \"$TMP_DIR/${bad%%:*}.bin\"" 2>&1); then
+			echo "[FAIL] $psh accepts ${bad%%:*}.bin" >&2; exit 1
+		fi
+		echo "$out" | grep -q "${bad#*:}" || { echo "[FAIL] $psh, ${bad%%:*}.bin: $out" >&2; exit 1; }
+	done
 done
 echo "[PASS] platform.sh HDR2+FIT+CRC32 verification (accepts valid, rejects bad CRC & missing FIT)"
