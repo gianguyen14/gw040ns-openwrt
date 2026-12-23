@@ -105,8 +105,9 @@ class Full(hf.Guest):
         raise SystemExit("FAIL: no shell on the console")
 
 
-def bring_up(a):
-    """boot, identity, light: returns when the ONU is in O5 with its services"""
+def bring_up(a, accel=True):
+    """boot, identity, light: returns when the ONU is in O5 with its services.
+    accel=False leaves the firewall, the LAN and the offload switches as the image sets them"""
     td = tempfile.mkdtemp()
     p = {n: os.path.join(td, n) for n in ("olt", "wan", "ctrl", "proxy", "pon", "cow", "bob")}
     bob = bytearray(512); bob[0x15c] = bob[0x170] = 3          # synthetic optics ID
@@ -144,7 +145,8 @@ def bring_up(a):
               "uci set omci.main.olt_profile=generic; uci commit omci",
               "echo 1 > /sys/module/phy_airoha_xpon/parameters/en7523_allow_ext_preamble; omcictl apply; ip link set eth1 up",
               "echo 3 > %s/en7523_offload; echo 1 > %s/en7523_hw_offload; echo ON=$?" % (hf.P, hf.P)):
-        g.sh(c)
+        if accel or c.startswith(("dmesg", "uci", "echo 1 > /sys/module/phy")):
+            g.sh(c)
     # the agent restarts the MAC with the new identity: light only after that
     for _ in range(30):
         if "N=0" not in g.sh("echo N=$(dmesg | grep -c 'applied runtime GPON identity')"):

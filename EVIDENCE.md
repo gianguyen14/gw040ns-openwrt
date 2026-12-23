@@ -64,6 +64,13 @@ answers OMCI, also after the 60 s it stays dark when it is deactivated repeatedl
 the bad block table (963). (`hil_lifecycle.py` on rc2 and on the lockdep kernel above
 still ran without optics data: there the GPON driver was loaded but did not find its device.)
 
+## Defaults
+
+`hil_validate.py`: `gw040ns-validate` in the guest with the ONU in O5 and the settings of the image.
+On rc2 with the script of rc3: PASS=12 WARN=1 FAIL=0; the warning is the optics, which the twin has no
+values for. PPE `ready 0`, `engine 0`, no flow offered to it, `en7523_wed` 0, NPU node disabled. An
+overlay in RAM and a kernel warning, both made on purpose, are a FAIL.
+
 ## Regression runs
 
 See `docs/RELEASE-v1.3.0-rc2.md` and `docs/RELEASE-v1.3.0-rc3.md` for the images they were made
