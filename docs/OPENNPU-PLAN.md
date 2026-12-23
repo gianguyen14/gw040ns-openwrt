@@ -39,7 +39,8 @@ passing the work from one to another does not change that.
    fields, message layouts, order of events, timing. Not allowed: listings, pseudocode that
    follows the vendor's control flow, internal names, data tables, strings. The
    present `NPU-PROTOCOL-SPEC.md` does **not** meet this (it has firmware addresses, strings
-   and function names) and must not be given to an implementer.
+   and function names) and must not be given to an implementer. `NPU-HOST-INTERFACE.md` is a first
+   draft of the functional part.
 2. **Check:** a second person removes what is expression and not function, and signs off the text.
 3. **Implementation:** a person, or an isolated setup, that has never had access to the
    firmware, the disassembly, this repository's analysis or OpenNPU. Input is the

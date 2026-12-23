@@ -5,8 +5,8 @@ Open work that needs no hardware, most important first. Done items move to
 
 | Pri | Task | Done when |
 |---|---|---|
-| 1 | Read the twin side's answers to rc3 and to the v1.2.1 candidate (twin issues 12 and 13), fix what they find | issues closed |
-| 2 | Split `docs/NPU-PROTOCOL-SPEC.md` into analysis notes and a functional part without firmware addresses, names and strings | the second part passes the check in `docs/OPENNPU-PLAN.md` section 3 |
+| 1 | Read the twin side's answers to rc3 and to the v1.2.1 candidate (twin issues 14 and 12) and to the NPU correction (13), fix what they find | issues closed |
+| 2 | Check `docs/NPU-HOST-INTERFACE.md` (functional draft) as `docs/OPENNPU-PLAN.md` section 3 asks | signed off by someone other than its author |
 
 Waiting for a result from hardware or for the owner, not for work here:
 
