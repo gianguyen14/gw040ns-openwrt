@@ -32,6 +32,7 @@ v1.3.0 has this label.
 |---|---|
 | WED | `tests/test_wed_driver.sh` (user space, error paths); `hil_wed.py`: 52 rounds of attach, rings, start, station flush, chip reset, detach in the real kernel, no warning, memory constant; with lockdep, DMA and object debugging as well |
 | NPU host side | `tests/test_npu_driver.sh` only: a stand-in NPU, not the vendor firmware. Command numbers and port type read from the firmware of the owner's unit (`docs/NPU-PROTOCOL-SPEC.md` 2.3) |
+| Default data path since v1.2.0 | the patches 950-40 to 950-53 and 960 to 963 taken off and the rest compared: outside `airoha_ppe.c`, WED and NPU only the changes named in `CHANGELOG.md` remain |
 | TX ring 6 left to the NPU (950-52) | twin, node off: ring 6 at 22 and ring 7 at 14 after the same boot; node on: 0 and 36. `hil_flow.py --case nat` passes with both device trees |
 | MT7916 behind a WED version 1 (mt76 105, 950-53) | built, compared with the stock driver; the CTXD part has no model and has not run |
 

@@ -32,7 +32,7 @@ check() { sh -c ". '$T/platform.sh'; board_name() { echo vnpt,gw040-ns; }; gw040
 rm -f "$T"/tmp/.??*; check
 echo "ok upgrade allowed with a persistent overlay"
 for m in .gw040ns-overlay-fallback .fstools-overlay-recovery; do
-	: >"$T/tmp/$m"; ! check; grep -q "in RAM" "$T/err"; rm "$T/tmp/$m"
+	: >"$T/tmp/$m"; no check; grep -q "in RAM" "$T/err"; rm "$T/tmp/$m"
 done
 echo "ok upgrade refused while the overlay is in RAM"
 no grep -qE 'erase|firstboot|jffs2reset|mtd ' <(grep -vE '^[[:space:]]*#' "$G")

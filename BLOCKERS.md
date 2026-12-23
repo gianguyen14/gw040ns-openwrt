@@ -12,4 +12,4 @@ Only what cannot move without something from outside. Everything else is in
 | B5 | GPON regression, throughput, 8 h run | the lab line or the owner's line, with the owner's consent | `RELEASE` checklist |
 | B6 | NPU firmware in the twin | an emulator for the vendor's RISC-V opcodes | none planned |
 | B8 | A free NPU firmware | a decision of the owner, and an implementer who has not seen the vendor firmware | `docs/OPENNPU-PLAN.md` |
-| B7 | Release, merge to main | approval of the owner | |
+| B7 | v1.3.0 as a stable release, merge to main | the hardware run C1 to C7 of the stable core: `docs/V1.3.0-CHECKLIST.md`. About half an hour with a GW040-NS on a line. No approval is missing | the prerelease; the same files are used |

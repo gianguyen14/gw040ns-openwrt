@@ -108,6 +108,17 @@ Kết quả chuẩn trên phần cứng thật: **`PASS=9, WARN=0, FAIL=0`** (ki
 
 ---
 
+### Bản thử nghiệm `v1.3.0-rc3` (prerelease)
+
+Chưa chạy trên phần cứng thật: chỉ dùng khi bạn có sẵn cáp UART và bản sao lưu 12 phân vùng. Lấy SHA-256 từ tệp `SHA256SUMS` của chính bản phát hành đó. Lệnh nâng cấp giống Cách B.
+
+- Từ `v1.2.0` lên: cấu hình được giữ nguyên, chỉ Slot B bị ghi (đã thử trên bộ mô phỏng).
+- `sysupgrade` từ chối khi `/overlay` đang nằm trong RAM; xem mục 6.1.
+- Quay lại `v1.2.0`: `sysupgrade -F` với ảnh `v1.2.0`. Bản cũ đặt lại hostname, múi giờ, OLT profile và MAC về mặc định ở lần khởi động đầu, nên hãy sao lưu trước: `sysupgrade -b /tmp/backup.tar.gz`.
+- HW NAT, WED và NPU tắt mặc định và tắt lại sau mỗi lần khởi động. Đừng bật trên đường truyền đang dùng.
+
+---
+
 ## 5. Quay về Firmware Gốc VNPT trong 1 Lệnh (từ OpenWrt)
 
 Slot A (`tclinux`) và toàn bộ dữ liệu gốc luôn được giữ nguyên ở chế độ `read-only`. Để quay lại 100% firmware VNPT gốc:

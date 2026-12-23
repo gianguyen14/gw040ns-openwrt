@@ -1830,7 +1830,7 @@ void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid)
 		if (e->type == FLOW_TYPE_L4 &&
 		    airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) &&
 		    ring / 2 == wdma_idx &&
-		    (wcid < 0 || id == wcid || id == 0x3ff)) {
+		    (wcid < 0 || id == wcid)) {
 			hlist_del_init(&e->list);
 			e->hash = 0xffff;
 			/* now for the slot just given up, and again below for

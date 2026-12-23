@@ -8,6 +8,11 @@ BDIR="$REPO_DIR/overlay/target/linux/airoha/en7523/base-files"
 TMP_DIR="$(mktemp -d /tmp/gw040ns-sh-test.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# 0. The image carries the newest gw040ns-validate (v1.3.0-rc1 and rc2 had the one of v1.2.0)
+NEWEST="$(ls "$REPO_DIR"/scripts/gw040ns-validate-v*.sh | sort -V | tail -1)"
+cmp "$NEWEST" "$BDIR/usr/sbin/gw040ns-validate"
+echo "[PASS] gw040ns-validate in the image is $(basename "$NEWEST")"
+
 # 1. POSIX sh -n / bash -n syntax validation across all scripts
 for f in \
 	"$REPO_DIR/scripts/apply-overlay.sh" \

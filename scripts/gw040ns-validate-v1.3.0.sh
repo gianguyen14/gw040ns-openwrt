@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# One-shot hardware validation script for VNPT iGate GW040-NS (v1.3.0-exp3-gw040ns)
+# One-shot hardware validation script for VNPT iGate GW040-NS (v1.3.0)
 # Checks GPON O5, OMCI, optical safety, WAN BQL, TX/RX dataplane counters,
-# SMP IRQ balance, firewall flow offloading, DSA bridge offload, and MTD safety.
+# SMP IRQ balance, firewall flow offloading, DSA bridge offload, MTD safety, and
+# that settings are on flash and the kernel log is clean. Reads only.
 
 set -u
 
@@ -15,7 +16,7 @@ note() { warn=$((warn + 1)); printf "[WARN] %s\n" "$1"; }
 bad()  { fail=$((fail + 1)); printf "[FAIL] %s\n" "$1"; }
 
 echo "================================================================"
-echo " VNPT iGate GW040-NS — v1.3.0-exp3 Hardware Validation Report"
+echo " VNPT iGate GW040-NS — v1.3.0 Hardware Validation Report"
 echo " Kernel: $(uname -r) | Date: $(date)"
 echo "================================================================"
 
@@ -130,6 +131,26 @@ if command -v gw040ns-accel >/dev/null 2>&1; then
 	fi
 else
 	bad "gw040ns-accel missing: this is not a v1.3.0 image"
+fi
+
+echo "--- 7. Settings on Flash & Kernel Log ---"
+ov=$(awk '$2 == "/overlay" {print $3; exit}' /proc/mounts)
+if [ "$ov" = "jffs2" ] && [ ! -e /tmp/.gw040ns-overlay-fallback ]; then
+	ok "Settings are on flash (/overlay is jffs2)"
+else
+	bad "Settings are NOT on flash (/overlay is ${ov:-missing}): they are lost at the next reboot"
+fi
+log=$(dmesg | grep -E 'jffs2: .*(error|uncorrectable)|cannot read OOB|error -74' | head -5)
+if [ -z "$log" ]; then
+	ok "No JFFS2 or ECC error in the kernel log"
+else
+	note "Flash errors in the kernel log:"; echo "$log" | sed 's/^/  /'
+fi
+log=$(dmesg | grep -E 'WARNING: |BUG: |BUG |Oops|Internal error|Unable to handle|scheduling while atomic' | head -5)
+if [ -z "$log" ]; then
+	ok "No kernel warning or oops"
+else
+	bad "Kernel warnings:"; echo "$log" | sed 's/^/  /'
 fi
 
 echo "================================================================"

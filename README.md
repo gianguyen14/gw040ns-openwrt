@@ -38,6 +38,8 @@ Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW0
 | [gw040ns-validate-v1.2.0.sh](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-validate-v1.2.0.sh) | Script kiểm chứng phần cứng (`/usr/sbin/gw040ns-validate`) | `89811323b5801f687d4faa304d2b6675e1ea4bb82806262256b43a01289c271d` |
 | [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/SHA256SUMS) | Checksum đầy đủ toàn bộ artifacts | — |
 
+> **`v1.3.0-rc3` (prerelease, chưa chạy trên phần cứng thật):** sửa lỗi mất cấu hình trên NAND và GPON không về lại O5; HW NAT, WED, NPU có trong mã nhưng tắt mặc định. Xem [ghi chú phát hành](docs/RELEASE-v1.3.0-rc3.md). Đường truyền chính nên ở lại `v1.2.0`.
+
 Tất cả các bản phát hành trước và ảnh RAM-boot (`initramfs-kernel.bin`) có tại **[GitHub Releases](https://github.com/gianguyen14/gw040ns-openwrt/releases)**.
 
 ---
@@ -196,7 +198,7 @@ Mọi đóng góp về kernel patch, tối ưu OMCI/GPON, hoặc tài liệu đ�
 
 ## 📄 Giấy phép
 
-Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` khi tích hợp vào OpenWrt). Logo `igate-logo.png` được vẽ lại vector từ nhãn hiệu sản phẩm VNPT iGate; `openwrt-logo.png` là biểu tượng dự án OpenWrt.
+Phát hành theo giấy phép **[MIT License](LICENSE)** cho script và tài liệu; bản vá kernel, driver và phần overlay theo giấy phép ghi trong từng tệp (`GPL-2.0-only` hoặc `GPL-2.0-or-later`). Thành phần trong ảnh firmware và cách lấy mã nguồn: [docs/LICENSING.md](docs/LICENSING.md). Logo `igate-logo.png` được vẽ lại vector từ nhãn hiệu sản phẩm VNPT iGate; `openwrt-logo.png` là biểu tượng dự án OpenWrt.
 
 ---
 

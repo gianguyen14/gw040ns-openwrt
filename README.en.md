@@ -38,6 +38,8 @@ Production **OpenWrt (Linux 6.18.54)** firmware for the **VNPT iGate GW040-NS (V
 | [gw040ns-validate-v1.2.0.sh](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-validate-v1.2.0.sh) | One-command hardware validation (`/usr/sbin/gw040ns-validate`) | `89811323b5801f687d4faa304d2b6675e1ea4bb82806262256b43a01289c271d` |
 | [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/SHA256SUMS) | Full checksums for all release artifacts | — |
 
+> **`v1.3.0-rc3` (prerelease, not run on hardware yet):** fixes settings lost on the NAND and GPON that does not return to O5; HW NAT, WED and NPU are in the code but off by default. See the [release notes](docs/RELEASE-v1.3.0-rc3.md). Stay on `v1.2.0` for a line you depend on.
+
 Previous releases and diagnostic RAM-boot (`initramfs-kernel.bin`) images are available on **[GitHub Releases](https://github.com/gianguyen14/gw040ns-openwrt/releases)**.
 
 ---
@@ -196,7 +198,7 @@ Pull Requests for kernel patches, OMCI/GPON improvements, and documentation are 
 
 ## 📄 License
 
-Licensed under the **[MIT License](LICENSE)** (kernel patches and OpenWrt overlay components follow `GPL-2.0-or-later`). `igate-logo.png` is vector-traced from VNPT iGate product branding; `openwrt-logo.png` is the OpenWrt project icon.
+Licensed under the **[MIT License](LICENSE)** for scripts and documents; kernel patches, drivers and overlay files follow the licence named in each file (`GPL-2.0-only` or `GPL-2.0-or-later`). What is in a firmware image and where its source is: [docs/LICENSING.md](docs/LICENSING.md). `igate-logo.png` is vector-traced from VNPT iGate product branding; `openwrt-logo.png` is the OpenWrt project icon.
 
 ---
 

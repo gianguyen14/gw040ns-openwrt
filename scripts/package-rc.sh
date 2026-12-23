@@ -22,6 +22,8 @@ K=$(ls -d "$OW"/build_dir/target-arm_cortex-a7_musl_eabi/linux-airoha_en7523/lin
 cp "$K/.config" "$OUT/kernel.config"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$R" log -1 --format=%ct)" \
 	-C "$R/overlay/target/linux/airoha" -czf "$OUT/gw040ns-$VER-patches-6.18.tar.gz" patches-6.18
+M=$(ls -d "$OW"/build_dir/target-arm_cortex-a7_musl_eabi/linux-airoha_en7523/mt76-*/ | head -1)
+cp "$M/firmware/LICENSE" "$OUT/LICENSE.mediatek-firmware"
 cp "$R/tests/hw/h01-measure.sh" "$R/tests/hw/h01-arms.sh" "$OUT/"
 {
 	echo "version   $VER"

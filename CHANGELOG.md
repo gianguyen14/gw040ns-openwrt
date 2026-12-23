@@ -2,15 +2,7 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
-## [Unreleased] - after rc3, not in any image
-
-Both only matter with a feature that is off by default.
-
-- **NPU driver (experimental):** used the command numbers of the GPL enum, which are not those of the EN7523 firmware. It would have failed on hardware, and frames could have reached the PPE. Now follows the firmware's own table: packet buffer, block ack nodes, PCIe port type, force to CPU; each band through its own PCIe function (`mt76 104`). With the NPU node enabled, the LAN QDMA leaves TX ring 6 to the NPU (`950-52`).
-- **WED (experimental):** the MT7916 needs CTXD and TX flow control for a WED version 1 (`mt76 105`), and the WED takes 8-bit station numbers, not `0x3ff` (`950-53`). From the stock driver, and seen on another board with the same chips.
-- `docs/NPU-EXTERNAL-SOURCES.md`: what other EN7523 NPU projects show and what they do not. `docs/OPENNPU-PLAN.md`: plan and provenance rules for a free firmware.
-
-## [v1.3.0-rc3] - not released, not run on hardware
+## [v1.3.0-rc3] - prerelease, not run on hardware
 
 rc2 with the fixes below. HW NAT, WED and NPU stay off by default.
 
@@ -19,6 +11,11 @@ rc2 with the fixes below. HW NAT, WED and NPU stay off by default.
 - **GPON stuck in O2 after a burst of PLOAM messages during a restart (`950-51`):** old messages stayed in the FIFO without an interrupt, or a part of one shifted all later ones. A session now starts with an empty FIFO. Seen in the twin; whether the hardware can get there is not known.
 - **Bad blocks found at run time (`963`):** one block in sixteen that was marked bad while the system ran was still taken for good until the next boot, because the old status was not cleared where an entry crosses a 32-bit word. The mark on the flash itself was always written. The code is from mainline; rc2 and v1.2.0 have it.
 - Build: `wpad-mbedtls` is no longer built next to `wpad-openssl`. Both made a `hostapd-utils` package and it was chance which one got into the image.
+- **`gw040ns-validate`** in the image was still the one of v1.2.0. The new one also checks that settings are on flash and that the kernel log is clean.
+- **NPU driver (experimental, off):** used the command numbers of the GPL enum, which are not those of the EN7523 firmware. It would have failed on hardware, and frames could have reached the PPE. Now follows the firmware's own table: packet buffer, block ack nodes, PCIe port type, force to CPU; each band through its own PCIe function (`mt76 104`). With the NPU node enabled, the LAN QDMA leaves TX ring 6 to the NPU (`950-52`).
+- **WED (experimental, off):** the MT7916 needs CTXD and TX flow control for a WED version 1 (`mt76 105`), and the WED takes 8-bit station numbers, not `0x3ff` (`950-53`). From the stock driver, and seen on another board with the same chips.
+- **`gw040ns-omci-autoseed` (contributed, opt-in):** fills empty OMCI identity fields from the `reservearea` of the unit. Reads only, never runs by itself, stops on a conflict with what is set.
+- `docs/NPU-EXTERNAL-SOURCES.md`: what other EN7523 NPU projects show and what they do not. `docs/OPENNPU-PLAN.md`: plan and provenance rules for a free firmware.
 
 ## [v1.3.0-rc2] - not released, not run on hardware
 
