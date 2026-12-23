@@ -71,10 +71,19 @@ No row here is a hardware result. "Twin" is the QEMU model of the board.
 
 ## Reproducibility
 
-rc3 was released without waiting for a second build of its commit on another machine. For rc2 that
-comparison was made: 1168 of 1174 files of the root file system were identical, all kernel
-modules included, see `docs/RELEASE-v1.3.0-rc2.md`. Two builds never have the same image hash, because
-OpenWrt makes a new signing key for each build tree. To compare a build of your own:
+The same commit was built on a second machine, a GitHub runner, in a directory of the same name. The result
+came after the release.
+
+| | Identical |
+|---|---|
+| Root file system of the sysupgrade image | 1170 of 1175 files, all kernel modules included |
+| Root file system of the RAM-boot image | 963 of 966 files |
+| OpenWrt and feed revisions, build configuration, manifest | yes |
+| Kernel configuration | all but the entries for the Rust compiler found on the host (not used) and the user ID of the builder |
+
+The files that differ are `public-key.pem` and the two files of the package database (OpenWrt makes a new
+signing key for each build tree, so the image hashes always differ), and `libtlvf` and `libbtlvf`, see
+`docs/RELEASE-v1.3.0-rc2.md`. To compare a build of your own:
 `scripts/build-private.sh -c`, with the lists of file hashes in the `build-evidence` archive of the release.
 
 ## Before anyone calls this stable
