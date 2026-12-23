@@ -2,6 +2,14 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [Unreleased] - after rc3, not in any image
+
+Both only matter with a feature that is off by default.
+
+- **NPU driver (experimental):** used the command numbers of the GPL enum, which are not those of the EN7523 firmware. It would have failed on hardware, and frames could have reached the PPE. Now follows the firmware's own table: packet buffer, block ack nodes, PCIe port type, force to CPU; each band through its own PCIe function (`mt76 104`). With the NPU node enabled, the LAN QDMA leaves TX ring 6 to the NPU (`950-52`).
+- **WED (experimental):** the MT7916 needs CTXD and TX flow control for a WED version 1 (`mt76 105`), and the WED takes 8-bit station numbers, not `0x3ff` (`950-53`). From the stock driver, and seen on another board with the same chips.
+- `docs/NPU-EXTERNAL-SOURCES.md`: what other EN7523 NPU projects show and what they do not. `docs/OPENNPU-PLAN.md`: plan and provenance rules for a free firmware.
+
 ## [v1.3.0-rc3] - not released, not run on hardware
 
 rc2 with the fixes below. HW NAT, WED and NPU stay off by default.

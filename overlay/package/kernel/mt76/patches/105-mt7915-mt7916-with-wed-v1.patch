@@ -1,0 +1,73 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] wifi: mt76: mt7915: MT7916 behind a WED version 1
+
+The driver knows the MT7916 only with a WED version 2 or later. The vendor driver
+of the EN7523, which has a version 1, differs in two points:
+
+ - it tells the chip which two TX rings the WED fills (CTXD) and turns TX flow
+   control on. Without that the chip was seen to stop after a few frames on
+   another board with the same two chips (github.com/idiazraz/gn630v-alphawrt).
+ - it gives the WED the number of the station, in 8 bits. 0x3ff, "look it up by
+   address", does not exist there.
+
+Only with the WED in use, which is off by default. Not verified on the GW040-NS.
+
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -324,6 +324,25 @@
+ 		if (ret)
+ 			return ret;
+ 
++		/* the vendor driver of the EN7523 does this before it uses
++		 * its WED, which is a version 1
++		 */
++		if (is_mt7916(&dev->mt76) &&
++		    !mtk_wed_get_rx_capa(&dev->mt76.mmio.wed)) {
++			mt76_rmw(dev, MT_WFDMA0_CTXD_CFG,
++				 MT_WFDMA0_CTXD_CFG_CASCADE |
++				 MT_WFDMA0_CTXD_CFG_RING1 |
++				 MT_WFDMA0_CTXD_CFG_RING0,
++				 FIELD_PREP(MT_WFDMA0_CTXD_CFG_RING1,
++					    MT7915_TXQ_BAND1) |
++				 MT_WFDMA0_CTXD_CFG_EN1 |
++				 FIELD_PREP(MT_WFDMA0_CTXD_CFG_RING0,
++					    MT7915_TXQ_BAND0) |
++				 MT_WFDMA0_CTXD_CFG_EN0);
++			mt76_set(dev, MT_WFDMA0_GLO_CFG_EXT1,
++				 MT_WFDMA0_GLO_CFG_EXT1_TX_FCTRL);
++		}
++
+ 		mtk_wed_device_start(&dev->mt76.mmio.wed, wed_irq_mask);
+ 	}
+ 
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -1870,7 +1870,7 @@
+ 	path->mtk_wdma.bss = mvif->mt76.idx;
+ 	path->mtk_wdma.queue = phy->mt76->band_idx;
+ 	if (test_bit(MT_WCID_FLAG_4ADDR, &msta->wcid.flags) ||
+-	    is_mt7915(&dev->mt76))
++	    is_mt7915(&dev->mt76) || !mtk_wed_get_rx_capa(wed))
+ 		path->mtk_wdma.wcid = msta->wcid.idx;
+ 	else
+ 		path->mtk_wdma.wcid = 0x3ff;
+--- a/mt7915/regs.h
++++ b/mt7915/regs.h
+@@ -604,6 +604,17 @@
+ #define MT_WFDMA0_EXT0_CFG		MT_WFDMA0(0x2b0)
+ #define MT_WFDMA0_EXT0_RXWB_KEEP	BIT(10)
+ 
++#define MT_WFDMA0_GLO_CFG_EXT1		MT_WFDMA0(0x2b4)
++#define MT_WFDMA0_GLO_CFG_EXT1_TX_FCTRL	BIT(28)
++
++/* CTXD: one TX ring per band that carries descriptors made by the WED */
++#define MT_WFDMA0_CTXD_CFG		MT_WFDMA0(0x2bc)
++#define MT_WFDMA0_CTXD_CFG_CASCADE	GENMASK(15, 12)
++#define MT_WFDMA0_CTXD_CFG_RING1	GENMASK(11, 7)
++#define MT_WFDMA0_CTXD_CFG_EN1		BIT(6)
++#define MT_WFDMA0_CTXD_CFG_RING0	GENMASK(5, 1)
++#define MT_WFDMA0_CTXD_CFG_EN0		BIT(0)
++
+ #define MT_WFDMA0_PRI_DLY_INT_CFG0	MT_WFDMA0(0x2f0)
+ #define MT_WFDMA0_PRI_DLY_INT_CFG1	MT_WFDMA0(0x2f4)
+ #define MT_WFDMA0_PRI_DLY_INT_CFG2	MT_WFDMA0(0x2f8)

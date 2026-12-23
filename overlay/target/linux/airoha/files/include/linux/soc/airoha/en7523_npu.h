@@ -18,6 +18,18 @@ struct sk_buff;
 #define EN7523_NPU_BANDS	2
 /* the block ack command has 8 bits for the station */
 #define EN7523_NPU_MAX_WCID	256
+/* room for one descriptor ring in the memory of the NPU */
+#define EN7523_NPU_MAX_NDESC	1536
+
+/* Where the two PCIe functions of the Wi-Fi chip are. The firmware opens a window
+ * to the descriptor ring of each band for that port only. Values of the firmware.
+ */
+enum en7523_npu_port {
+	EN7523_NPU_PORT0,		/* one link, both bands on port 0 */
+	EN7523_NPU_PORT1,		/* one link, both bands on port 1 */
+	EN7523_NPU_PORT0_PORT1,		/* band 0 on port 0, band 1 on port 1 */
+	EN7523_NPU_PORT1_PORT0,		/* band 0 on port 1, band 1 on port 0 */
+};
 
 struct en7523_npu_ops {
 	/* NAPI context. skb starts with the RX descriptor of the Wi-Fi chip. */
@@ -32,6 +44,7 @@ struct en7523_npu_ops {
 
 #if IS_ENABLED(CONFIG_NET_AIROHA_EN7523_NPU)
 struct en7523_npu *en7523_npu_start(struct device *dev,
+				    enum en7523_npu_port port,
 				    const struct en7523_npu_ops *ops, void *priv);
 int en7523_npu_rx_ring(struct en7523_npu *npu, int band, phys_addr_t ring_reg,
 		       u32 ndesc, u32 *desc_base);
@@ -44,7 +57,8 @@ void en7523_npu_rx_bar(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
 void en7523_npu_stop(struct en7523_npu *npu);
 #else
 static inline struct en7523_npu *
-en7523_npu_start(struct device *dev, const struct en7523_npu_ops *ops, void *priv)
+en7523_npu_start(struct device *dev, enum en7523_npu_port port,
+		 const struct en7523_npu_ops *ops, void *priv)
 {
 	return ERR_PTR(-ENODEV);
 }

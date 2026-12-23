@@ -137,6 +137,7 @@ extern u64 now_us;
 #define ioremap_wc(a, n) malloc(n)
 #define iounmap free
 #define memcpy_toio memcpy
+#define memset_io memset
 struct firmware { size_t size; const u8 *data; };
 int firmware_request_nowarn(const struct firmware **fw, const char *name, struct device *d);
 #define release_firmware(f) free((void *)(f))

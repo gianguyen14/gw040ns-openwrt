@@ -2,7 +2,8 @@
 
 Transmit offload through the WED is implemented and **off by default**. It has
 been built, statically checked and compared with the vendor's register writes.
-It has **not** run on a modem. Receive offload (NPU) is not implemented.
+It has **not** run on a modem. Receive through the NPU is written, needs the vendor
+firmware and has not run either (section 6).
 
 Labels as elsewhere: VERIFIED-STOCK-RE, VERIFIED-SRC, INFERRED, BLOCKED.
 
@@ -20,6 +21,7 @@ Labels as elsewhere: VERIFIED-STOCK-RE, VERIFIED-SRC, INFERRED, BLOCKED.
 | WED v1 driver | `files/drivers/net/ethernet/airoha/airoha_wed.c` | `airoha_all` driver, EN7523 vendor values (`EN7523-WED-WDMA-REGMAP.md`) |
 | Common WED glue, PPE to WDMA entries | patch `950-43` | mainline `mtk_wed` header and ops |
 | mt76 build and station flush | mt76 patch `103` | the driver tested the MediaTek Kconfig symbol only |
+| MT7916 behind a WED version 1: CTXD, TX flow control, 8-bit station number | mt76 patch `105`, kernel patch `950-53` | `hif_init_WFDMA` of the stock driver; seen to be needed on the GN630V |
 | WED nodes | `en7523-vnpt-gw040ns.dts` | stock device tree; disabled in the RAM-boot tree |
 
 Steps, each needs the one before:
@@ -58,7 +60,7 @@ does the same; nothing is stored.
 | Item | State |
 |---|---|
 | Everything above on silicon | BLOCKED |
-| MT7916 passes station index `0x3ff` ("look it up by address"); the vendor path is 8 bits wide in the code read | INFERRED to fit; step 2 only |
+| Interrupts with the WED in use | the GN630V saw 115,000 per second from RX bits left on in the WED mask; patch 104 takes the rings of the NPU out of both masks (VERIFIED-SRC); to be watched in runbook step W2 |
 | `mt7915e` with WED on a 32-bit ARM kernel | builds; the WED driver runs in the twin with a stand-in for mt7915e (`hil_wed.py`) |
 | GPON to Wi-Fi flows (the case that matters most) | not offered: the PPE accepts LAN ingress only (H-08) |
 | Receive path (NPU) | see section 6; never run on hardware, the firmware is proprietary |
@@ -81,7 +83,12 @@ device tree (`disabled`), the firmware files from the owner's own unit as
   block ack sessions and BAR frames are passed on; station numbers stay below 256 because the
   block ack command has 8 bits for them. The rings of mt76 stay allocated: any reset
   of the DMA stops the NPU and goes back to them.
-- Every frame goes to the host (`IS_FORCE_TO_CPU`). The PPE takes LAN ingress only
+- The command numbers, the PCIe port type (3 on this board) and the two buffers follow
+  the handlers in the firmware (`NPU-PROTOCOL-SPEC.md` §2.3). The first version of the
+  driver used the numbers of the GPL enum and would have failed on hardware.
+- The firmware owns TX ring 6 of the LAN QDMA. With the NPU node enabled the Ethernet
+  driver does not queue to that ring (`950-52`); without it nothing changes.
+- Every frame goes to the host (set 3, for both groups of interfaces). The PPE takes LAN ingress only
   (H-08), and frames must not reach it past the firewall through the NPU. The gain
   is limited to what the NPU does before that: ring handling and reordering.
 - A mailbox timeout means the NPU is out of control: it is not used again before a

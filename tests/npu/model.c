@@ -13,7 +13,7 @@ static struct device wifi;
 
 /* ---- the NPU ---- */
 static struct { int cmds, silent_from, refuse_from; bool booted, no_boot; u32 log[64][2]; } fw;
-static int have_fw = 1;
+static int have_fw = 1; static u32 pkt_size = 0x1a00000;
 static u32 *R(u32 r) { return (u32 *)((char *)mmio_base + r); }
 u32 mmio_read(void *a) { return *(u32 *)a; }
 void mmio_write(u32 v, void *a)
@@ -40,7 +40,7 @@ void mmio_write(u32 v, void *a)
 		return;
 	}
 	if (m->op >> 4 == NPU_OP_GET && m->id == NPU_GET_RXDESC_BASE)
-		m->data[0] = 0x86d00000 + ((m->op & 15) << 16);
+		m->data[0] = m->op & 15 ? 0x1e800000 : 0x1e806020;
 	*R(REG_MBOX_CTRL) |= MBOX_DONE | FIELD_PREP(MBOX_STATUS, 1);
 }
 int firmware_request_nowarn(const struct firmware **f, const char *name, struct device *d)
@@ -54,7 +54,8 @@ int firmware_request_nowarn(const struct firmware **f, const char *name, struct 
 }
 int of_reserved_mem_region_to_resource_byname(void *n, const char *s, struct resource *r)
 {
-	r->start = !strcmp(s, "binary") ? 0x84000000 : 0x85000000; r->end = r->start + 0x9fffff;
+	r->start = !strcmp(s, "binary") ? 0x84000000 : 0x85000000;
+	r->end = r->start + (r->start == 0x84000000 ? 0xa00000 : pkt_size) - 1;
 	return 0;
 }
 
@@ -143,9 +144,9 @@ static void up(void)
 	u32 b;
 
 	fresh();
-	npu = en7523_npu_start(&wifi, &ops, NULL);
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
 	assert(!IS_ERR(npu));
-	assert(!en7523_npu_rx_ring(npu, 0, 0x200d4500, 512, &b) && !en7523_npu_rx_ring(npu, 1, 0x200d8500, 512, &b));
+	assert(!en7523_npu_rx_ring(npu, 0, 0x220d4540, 1536, &b) && !en7523_npu_rx_ring(npu, 1, 0x200d8550, 1536, &b));
 	assert(!en7523_npu_rx_enable(npu));
 }
 static int head[2];
@@ -182,22 +183,25 @@ static void irq(void)
 static void t_start(void)
 {
 	static const u32 want[][2] = {
-		{ 0x1000 | 5, 2 }, { 0x1000 | 8, 0x85000000 }, { 0x1000 | 12, 1 },
-		{ 0x1000 | 0, 0x200d4500 }, { 0x1000 | 1, 512 }, { 0x3000 | 4, 0 },
-		{ 0x1100 | 0, 0x200d8500 }, { 0x1100 | 1, 512 }, { 0x3100 | 4, 0 } };
+		/* numbers of the dispatch table of firmware V1.001 */
+		{ 0x1000 | 9, 0x85000000 }, { 0x1000 | 5, 2 }, { 0x1000 | 8, 0x86600000 }, { 0x1000 | 12, 3 },
+		{ 0x1000 | 3, 1 }, { 0x1800 | 3, 1 },
+		{ 0x1000 | 0, 0x220d4540 }, { 0x1000 | 1, 1536 }, { 0x3000 | 4, 0 },
+		{ 0x1100 | 0, 0x200d8550 }, { 0x1100 | 1, 1536 }, { 0x3100 | 4, 0 } };
 	u32 b = 0;
 
 	up();
-	for (int i = 0; i < 9; i++)
+	for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++)
 		CHECK(fw.log[i][0] == want[i][0] && fw.log[i][1] == want[i][1]);
-	CHECK(!en7523_npu_rx_ring(npu, 1, 0x200d8500, 512, &b) && b == 0x86d10000);
+	CHECK(!en7523_npu_rx_ring(npu, 1, 0x200d8550, 1536, &b) && b == 0x1e800000);
+	CHECK(en7523_npu_rx_ring(npu, 0, 0x220d4540, 1537, &b) == -EINVAL);
 	CHECK(*R(REG_RX_BASE(0)) == npu->ring[0].dma && *R(REG_RX_COUNT(1)) == 512);
 	CHECK(!en7523_npu_rx_ba(npu, 1, 200, 5, 0xabc, 64));
-	CHECK(fw.log[10 - 1 + 3][0] == (0x1100 | 4) && fw.log[12][1] == (5 | 200 << 3 | 64 << 11 | 0xabcu << 20));
-	CHECK(!en7523_npu_rx_ba(npu, 0, 3, 1, 0x123, 0) && fw.log[13][1] == (1 | 3 << 3));
-	CHECK(!en7523_npu_sta_flush(npu, 0, 255) && fw.log[14][0] == (0x1000 | 6) && fw.log[14][1] == 255);
+	CHECK(fw.log[15][0] == (0x1100 | 4) && fw.log[15][1] == (5 | 200 << 3 | 64 << 11 | 0xabcu << 20));
+	CHECK(!en7523_npu_rx_ba(npu, 0, 3, 1, 0x123, 0) && fw.log[16][1] == (1 | 3 << 3));
+	CHECK(!en7523_npu_sta_flush(npu, 0, 255) && fw.log[17][0] == (0x1000 | 6) && fw.log[17][1] == 255);
 	CHECK(en7523_npu_sta_flush(npu, 0, 256) == -EINVAL && en7523_npu_rx_ba(npu, 0, 256, 0, 0, 1) == -EINVAL);
-	CHECK(fw.cmds == 15);
+	CHECK(fw.cmds == 18);
 }
 static void t_rx(void)
 {
@@ -261,43 +265,47 @@ static void t_no_firmware(void)
 	fresh(); have_fw = 0;
 	int dma = live_dma;
 
-	npu = en7523_npu_start(&wifi, &ops, NULL);
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
 	CHECK(PTR_ERR(npu) == -ENOENT && !fw.cmds && !*R(REG_BOOT_CONFIG));
 	CHECK(live_dma == dma && !live_pages && !deaths && the_pdev.dev.refs == 0);
 	have_fw = 1;		/* installed later */
-	npu = en7523_npu_start(&wifi, &ops, NULL);
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
 	CHECK(!IS_ERR(npu));
+	/* the region of the vendor and the block ack nodes must fit */
+	pkt_size = 0x17fffff; memset(&the_pdev, 0, sizeof(the_pdev));
+	CHECK(en7523_npu_probe(&the_pdev) == -EINVAL);
+	pkt_size = 0x1a00000;
 }
 static void t_boot_timeout(void)
 {
 	fresh(); fw.no_boot = true;
-	npu = en7523_npu_start(&wifi, &ops, NULL);
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
 	CHECK(PTR_ERR(npu) == -ETIMEDOUT && !fw.cmds && !deaths);
 	CHECK(live_pages == 1024);	/* the cores may know the memory */
 	fw.no_boot = false;
-	CHECK(PTR_ERR(en7523_npu_start(&wifi, &ops, NULL)) == -EBUSY);
+	CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
 }
 /* silence or refusal at every command */
 static void t_mailbox_errors(void)
 {
 	for (int refuse = 0; refuse < 2; refuse++)
-		for (int n = 1; n <= 12; n++) {
+		for (int n = 1; n <= 15; n++) {
 			u32 b; int err, before;
 
 			fresh(); *(refuse ? &fw.refuse_from : &fw.silent_from) = n;
-			npu = en7523_npu_start(&wifi, &ops, NULL);
-			if (n <= 3) {
+			npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
+			if (n <= 6) {
 				CHECK(IS_ERR(npu) && !deaths && live_pages == 1024);
-				CHECK(PTR_ERR(en7523_npu_start(&wifi, &ops, NULL)) == -EBUSY);
+				CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
 				continue;
 			}
 			CHECK(!IS_ERR(npu));
-			err = en7523_npu_rx_ring(npu, 0, 0x200d4500, 512, &b);
-			err = err ?: en7523_npu_rx_ring(npu, 1, 0x200d8500, 512, &b);
-			CHECK((n <= 9) == !!err);
+			err = en7523_npu_rx_ring(npu, 0, 0x220d4540, 1536, &b);
+			err = err ?: en7523_npu_rx_ring(npu, 1, 0x200d8550, 1536, &b);
+			CHECK((n <= 12) == !!err);
 			if (err) { en7523_npu_stop(npu); CHECK(!deaths); continue; }
 			CHECK(!en7523_npu_rx_enable(npu));
-			for (int k = 10; k < n; k++) CHECK(!en7523_npu_sta_flush(npu, 0, k));
+			for (int k = 13; k < n; k++) CHECK(!en7523_npu_sta_flush(npu, 0, k));
 			CHECK(en7523_npu_sta_flush(npu, 0, 1) == (refuse ? -EOPNOTSUPP : -ETIMEDOUT));
 			CHECK(deaths == !refuse);
 			before = fw.cmds;
@@ -334,7 +342,7 @@ static void t_stop(void)
 	CHECK(en7523_npu_sta_flush(npu, 0, 1) == -EIO);
 	en7523_npu_stop(npu);
 	CHECK(the_pdev.dev.refs == 0);
-	CHECK(PTR_ERR(en7523_npu_start(&wifi, &ops, NULL)) == -EBUSY);
+	CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
 }
 
 int main(int argc, char **argv)

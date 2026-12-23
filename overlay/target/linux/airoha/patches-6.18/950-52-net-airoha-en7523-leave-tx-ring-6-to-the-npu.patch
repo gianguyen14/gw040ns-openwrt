@@ -1,0 +1,84 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: en7523: leave TX ring 6 of QDMA0 to the NPU
+
+The firmware of the NPU uses TX ring 6 and TX IRQ queue 1 of QDMA0. When it
+boots it reads the ring's address from the register and changes the 1024
+descriptors it expects there. A host that sends through the same ring or takes
+entries from the same IRQ queue loses its completions.
+
+Do not use either of them if the device tree enables the NPU. The ring keeps its
+1024 descriptors and both stay programmed, as the firmware needs. Nothing changes
+with the NPU disabled, which is the default.
+
+Read out of the vendor's firmware V1.001; the same was reported from a GN630V
+running the NPU (github.com/idiazraz/gn630v-alphawrt). Not verified on the
+GW040-NS.
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2833,7 +2833,10 @@
+ 	}
+ 	/* setup tx irqs */
+ 	airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX0,
+-			       TX_COHERENT_LOW_INT_MASK | INT_TX_MASK);
++			       TX_COHERENT_LOW_INT_MASK |
++			       (airoha_qdma_npu_txq(qdma) ?
++				INT_TX_MASK & ~TX_DONE_INT_MASK(AIROHA_EN7523_NPU_TX_IRQ) :
++				INT_TX_MASK));
+ 	airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX4,
+ 			       TX_COHERENT_HIGH_INT_MASK);
+ 
+@@ -6389,6 +6392,14 @@
+ 
+ 	eth->dev = &pdev->dev;
+ 
++	if (airoha_is(eth, en7523)) {
++		struct device_node *np;
++
++		np = of_find_compatible_node(NULL, NULL, "airoha,en7523-npu");
++		eth->npu_txq = np && of_device_is_available(np);
++		of_node_put(np);
++	}
++
+ 	err = dma_set_mask_and_coherent(eth->dev, DMA_BIT_MASK(32));
+ 	if (err) {
+ 		dev_err(eth->dev, "failed configuring DMA mask\n");
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -915,6 +915,9 @@
+ 
+ 	struct net_device *napi_dev;
+ 
++	/* the NPU of the EN7523 is in use, see airoha_qdma_get_txq() */
++	bool npu_txq;
++
+ 	struct airoha_qdma qdma[AIROHA_MAX_NUM_QDMA];
+ 	struct airoha_gdm_port **ports;
+ };
+@@ -949,9 +952,25 @@
+ #define airoha_qdma_get(qdma, offset, mask)			\
+ 	FIELD_GET((mask), airoha_qdma_rr((qdma), (offset)))
+ 
++/* The firmware of the EN7523 NPU takes TX ring 6 and TX IRQ queue 1 of QDMA0 for
++ * itself as soon as it boots. It finds them through the registers written here,
++ * so both are set up as usual, but the host must not touch them afterwards.
++ */
++#define AIROHA_EN7523_NPU_TXQ		6
++#define AIROHA_EN7523_NPU_TX_IRQ	1
++
++static inline bool airoha_qdma_npu_txq(struct airoha_qdma *qdma)
++{
++	return qdma->eth->npu_txq && qdma == &qdma->eth->qdma[0];
++}
++
+ static inline u16 airoha_qdma_get_txq(struct airoha_qdma *qdma, u16 qid)
+ {
+-	return qid % qdma->eth->soc->tx_ring;
++	qid %= qdma->eth->soc->tx_ring;
++	if (qid == AIROHA_EN7523_NPU_TXQ && airoha_qdma_npu_txq(qdma))
++		qid++;
++
++	return qid;
+ }
+ 
+ static inline bool airoha_is_lan_gdm_dev(struct airoha_gdm_dev *dev)

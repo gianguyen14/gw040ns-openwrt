@@ -28,6 +28,9 @@ and `0x8400f000`).
 | `0x30c140` | `0x1ec0c140` | boot scratch: core 0 checks it for `0xffffffff` before it clears bss |
 | `0x30c168..0x30c170` | | `set_npu_needed_info`: packet-buffer base (`code_phys + 0x200000`) and two values |
 
+The packet buffer that `npu.ko` hands over with command 9 is 22 MiB (`0x1600000`),
+taken from low memory by the stock kernel at boot.
+
 The firmware is an Andes-style RV32IMC core (custom CSRs `0x7c0..`, `0x9c0..`
 for memory attributes; capstone mis-decodes a few custom opcodes as
 `.byte`). Entry: the first `0x20` bytes are NOP vectors, init at `0x20`
@@ -145,11 +148,30 @@ values. Order at interface start:
 | 1 | set | 5 `DRIVER_MODEL` | band | 2 |
 | 2 | get | 3 `DBG_COUNTER` | 0, 1, 2 | address of the counters |
 | 3 | get | 5 `WCID_DBG_COUNTER` | 0, 1 | address of the counters |
-| 4 | set | 8 `PKT_BUF_ADDR` | 0 | 2 MiB coherent buffer |
-| 5 | set | 12 `IS_FORCE_TO_CPU` | 0 | 0 or 1 |
+| 4 | set | 8 block ack node address | 0 | 2 MiB coherent buffer |
+| 5 | set | 12 PCIe port type | 0 | 0 to 3, see below |
 | 6 | set | 0 `PCIE_ADDR` | 0, 1 | PCIe BAR address + register offset of the band's RX ring base |
 | 7 | set | 1 `DESC` | band | number of descriptors in the ring |
 | 8 | get | 4 `RXDESC_BASE` | band | returns the address of the descriptor ring |
+
+Before all of these, `npu.ko` sends set 9 (packet buffer address, 22 MiB) when it
+has booted the cores. Set 3 (every frame to the CPU) is sent only from a debug
+command of the Wi-Fi driver.
+
+PCIe port type, from the host's table and the window registers the firmware
+writes (`0x1fa90030/34` for port 0, `0x1fa90038/3c` for port 1):
+
+| value | MT7916 as seen on the two root ports |
+|---|---|
+| 0 | one link, port 0 |
+| 1 | one link, port 1 |
+| 2 | first function (`7906`) on port 0, second (`790a`) on port 1 |
+| 3 | first function on port 1, second on port 0: **the GW040-NS** |
+
+Interface 0 is band 0 and its RX ring register is reached through the BAR of the
+first function (`+0xd4540`); interface 1 is band 1 through the BAR of the second
+function (`+0xd8550`). The descriptor rings are in SRAM: interface 0 at
+`0x1e806020`, interface 1 at `0x1e800000`, 16 bytes per descriptor, at most 1536.
 
 The host then writes the returned address, and the count, to the RX ring
 registers of the MT7916. It allocates no buffers for that ring and never moves
@@ -173,13 +195,31 @@ At run time:
 The WCID field is 8 bits wide; the MT7916 has more than 256 WCIDs, so a host
 driver must keep stations with a higher number off the NPU path.
 
-**Command numbers 13 and up differ from the GPL enum.** Numbers 0 to 12 agree
-with `enum airoha_npu_wlan_set_cmd`. The stock EN7523 host uses 13 for the
-error retry count and 14 for BAR, where the enum has `PCIE_STATE` (13),
-`PCIE_PORT_TYPE` (14), `ERROR_RETRY_TIMES` (15) and `BAR_INFO` (16). The
-firmware file and this host driver come from the same image, so with that
-firmware the GPL numbers would send a BAR as an unknown or wrong command. A
-driver for this firmware needs its own numbers above 12.
+**The command numbers are not those of the GPL enum.** The firmware dispatches a
+set with wait flag through a table of 15 handlers at `0x1e900024`. What each does was
+read from the handler and from the strings it prints:
+
+| id | firmware | `enum airoha_npu_wlan_set_cmd` |
+|---|---|---|
+| 0 | PCIe address | same |
+| 1 | descriptor count | same |
+| 2 | nothing | `INIT_DONE` |
+| 3 | force to CPU, one flag per group of interfaces: 0 to 7, 8 to 15 | **differs** |
+| 4 | block ack window | same |
+| 5 | driver model | same |
+| 6 | station removed | same |
+| 7 | address per band, no caller found | - |
+| 8 | block ack node address | **differs** (`PKT_BUF_ADDR` there) |
+| 9 | packet buffer address | **differs** |
+| 10 | test without block ack | same |
+| 11 | PCIe link state, no caller found in the stock modules | **differs** |
+| 12 | PCIe port type | **differs** (`IS_FORCE_TO_CPU` there) |
+| 13 | error retry count | **differs** |
+| 14 | BAR | **differs** |
+
+An earlier version of this file said that 0 to 12 agree. That was wrong, it had been
+taken over from the enum without a look at the handlers. The project for the GN630V
+(section 7) found the same numbers on its own.
 
 ## 3. Firmware mailbox service
 
@@ -197,11 +237,12 @@ loads buffer/length/control of that core, and processes the control word:
   (`control |= 2`).
 
 Together with section 2.1 the value 6 is "done, status 1". Still `UNDECODED`:
-the callers of the handler registration function (`0x4054`) and the firmware's
-side of the command table. (No JAL, C.JAL,
+the callers of the handler registration function (`0x4054`). (No JAL, C.JAL,
 AUIPC+JALR, LUI+ADDI or pointer in the 60,552-byte image refers to `0x4054` or
-`0x3f5c`. The image has instructions with vendor encodings, for example major
-opcode `0x67` with funct3 6, that a standard RV32 disassembler cannot follow.) A twin must accept SEQ as the
+`0x3f5c`. The image has instructions with vendor encodings that a standard RV32
+disassembler cannot follow: major opcode `0x67` with funct3 1 and 2 is "branch if
+the register equals / does not equal a 5-bit constant", the other values of funct3
+are more branches of that kind.) A twin must accept SEQ as the
 trigger, keep these transitions, and let commands it does not implement time
 out (status 0), not succeed.
 
@@ -216,8 +257,11 @@ out (status 0), not succeed.
 - Packet metadata: `piNode[%d]->crsn`, `->foe`, `->pkt_len` are printed per
   packet. The NPU carries a CPU-reason and a FOE index with each packet
   (`INFERRED`: from the log format only).
-- It drives QDMA itself (`qdma_init`) and handles PCIe link state
-  (`pcie port%d link up`).
+- It drives QDMA itself (`qdma_init`): at boot it takes TX ring 6 of the LAN QDMA
+  (base `0x1fb541c0`, 1024 descriptors), rewrites the descriptors and moves the CPU
+  index; it uses TX interrupt queue 1. The host must leave both alone. It also uses
+  channel 0 of the GDMA at `0x1fb30000` for copies.
+- It handles PCIe link state (`pcie port%d link up`).
 - `wifi_mail_{get,set}_{wait,nowait}_operation`, `wifi_mail_set_wait_PCIE_state`
   and the fields `funcType`, `funcId`, `interfaceid`: the wifi_mail layer is the
   firmware's command table (`not support unknow funcType`).
@@ -240,3 +284,7 @@ the control-word transitions of section 3 for a *synthetic* firmware stub you
 write yourself (a handler that sets bit1), mark every run MODEL-TESTED, and
 return a timeout for any command without a stub. Do not reproduce the vendor
 firmware's behaviour beyond this.
+
+## 7. Comparison with other projects
+
+See `NPU-EXTERNAL-SOURCES.md`.

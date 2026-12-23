@@ -11,3 +11,5 @@
 950-49-airoha-eth-xpon-locking.patch
 950-50-net-xpon-omci-reuse-device-number.patch
 950-51-airoha-xpon-empty-ploam-fifo.patch
+950-52-net-airoha-en7523-leave-tx-ring-6-to-the-npu.patch
+950-53-airoha-ppe-en7523-wed-8-bit-station-number.patch

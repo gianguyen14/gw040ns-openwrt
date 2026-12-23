@@ -1,0 +1,41 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: ppe: EN7523: only 8-bit station numbers for the WED
+
+The WED of the EN7523 takes the number of the station in 8 bits, in the vendor
+driver and in what was seen to work on another board with this SoC and an MT7916
+(github.com/idiazraz/gn630v-alphawrt). 0x3ff, "look the station up", is a feature
+of later versions. The Wi-Fi driver passes the real number now; keep flows to a
+higher one on the CPU.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -740,9 +740,8 @@
+  * NBQ, with LAN QDMA channel 6 + ring, and the WED finds bss and wcid in the
+  * SP_TAG (etype) field. The vendor hw_nat fills the same fields for its WED
+  * traffic (GDM3, PSE_QOS, NBQ, etype); the channel numbers and the etype
+- * layout are those of the airoha_all driver. The vendor's wcid is 8 bits; the
+- * MT7916 driver passes 0x3ff ("look the station up by address"), which fits
+- * the field but is not confirmed for this SoC.
++ * layout are those of the airoha_all driver. The wcid is that of the station and
++ * has 8 bits, as in the vendor driver: a station above that stays on the CPU.
+  * Returns the etype value or a negative error.
+  */
+ static int airoha_ppe_en7523_set_wdma(struct airoha_eth *eth,
+@@ -753,7 +752,7 @@
+ 	int err;
+ 
+ 	if (info->idx > 1 || info->queue > 1 || info->bss > 0x3f ||
+-	    (info->wcid > 0xff && info->wcid != 0x3ff))
++	    info->wcid > 0xff)
+ 		return -EOPNOTSUPP;
+ 
+ 	err = airoha_wed_flow_prepare(info->idx);
+@@ -3567,7 +3566,7 @@
+ 		if (e->type == FLOW_TYPE_L4 &&
+ 		    airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) &&
+ 		    ring / 2 == wdma_idx &&
+-		    (wcid < 0 || id == wcid || id == 0x3ff)) {
++		    (wcid < 0 || id == wcid)) {
+ 			hlist_del_init(&e->list);
+ 			e->hash = 0xffff;
+ 			/* now for the slot just given up, and again below for

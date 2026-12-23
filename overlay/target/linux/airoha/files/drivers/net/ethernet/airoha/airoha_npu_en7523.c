@@ -6,15 +6,16 @@
  * airoha_all tree:
  *   Copyright (c) 2025 AIROHA Inc, Lorenzo Bianconi <lorenzo@kernel.org>
  *   EN7523 support by Matheus Sampaio Queiroga <srherobrine20@gmail.com>
- * The order of the Wi-Fi commands, their arguments, the command numbers from
- * 13 on and the descriptor layout were read out of the vendor's host modules
- * (docs/NPU-PROTOCOL-SPEC.md). Nothing here has run on hardware yet.
+ * The Wi-Fi commands, their numbers, order and arguments and the descriptor
+ * layout were read out of the vendor's host modules and the dispatch table of
+ * firmware V1.001 (docs/NPU-PROTOCOL-SPEC.md). The numbers from 7 on are not
+ * those of airoha_offload.h. Nothing here has run on hardware yet.
  *
  * The firmware is not part of this driver and cannot be redistributed. Without
  * airoha/en7523_npu_{rv32,data}.bin en7523_npu_start() fails and the Wi-Fi driver
  * keeps its own rings.
  *
- * All frames are sent to the host (IS_FORCE_TO_CPU): the PPE of this port does
+ * All frames are sent to the host (FORCE_TO_CPU): the PPE of this port does
  * not forward traffic that comes in from Wi-Fi, so the NPU must not hand frames
  * to it either.
  *
@@ -72,10 +73,12 @@
 
 #define NPU_CORES		4
 #define NPU_BOOT_READY		0xcccccccc
-#define NPU_BOOT_TIMEOUT_US	(10 * USEC_PER_SEC)
+#define NPU_BOOT_TIMEOUT_US	(40 * USEC_PER_SEC)	/* as airoha_all */
 #define NPU_MBOX_SIZE		224	/* the vendor always sends this much */
 #define NPU_MBOX_TIMEOUT_US	(50 * USEC_PER_MSEC)
-#define NPU_PKT_BUF_SIZE	0x200000
+/* what the vendor reserves; the firmware has no way to be told a size */
+#define NPU_PKT_BUF_SIZE	0x1600000
+#define NPU_BA_NODE_SIZE	0x200000
 
 /* operation, bits 7:4 of the first word; bits 3:0 are the band */
 #define NPU_OP_SET		1
@@ -83,12 +86,14 @@
 /* "set" commands */
 #define NPU_SET_PCIE_ADDR	0
 #define NPU_SET_DESC		1
+#define NPU_SET_FORCE_TO_CPU	3	/* per BSS, bit 3 is the band */
 #define NPU_SET_BA_WIN_SIZE	4
 #define NPU_SET_DRIVER_MODEL	5
 #define NPU_SET_DEL_STA		6
-#define NPU_SET_PKT_BUF_ADDR	8
-#define NPU_SET_FORCE_TO_CPU	12
-#define NPU_SET_BAR		14	/* 16 in the enum of airoha_offload.h */
+#define NPU_SET_BA_NODE_ADDR	8
+#define NPU_SET_PKT_BUF_ADDR	9
+#define NPU_SET_PCIE_PORT_TYPE	12
+#define NPU_SET_BAR		14
 /* "get" commands */
 #define NPU_GET_RXDESC_BASE	4
 
@@ -500,6 +505,15 @@ static int npu_boot(struct en7523_npu *npu)
 	iounmap(mem);
 	if (!err)
 		err = npu_load(npu, NPU_FW_DATA, npu->base, NPU_FW_DATA_MAX);
+	if (!err) {
+		/* the vendor hands this over cleared */
+		mem = ioremap_wc(npu->pkt_addr + NPU_PKT_BUF_SIZE,
+				 NPU_BA_NODE_SIZE);
+		if (!mem)
+			return -ENOMEM;
+		memset_io(mem, 0, NPU_BA_NODE_SIZE);
+		iounmap(mem);
+	}
 	if (err)
 		return err;
 
@@ -538,7 +552,28 @@ static int npu_boot(struct en7523_npu *npu)
 
 /* ---- interface to the Wi-Fi driver ---- */
 
+/* The commands of a start, in the order of the vendor */
+static int npu_setup(struct en7523_npu *npu, enum en7523_npu_port port)
+{
+	int i, err;
+
+	err = npu_set(npu, 0, NPU_SET_PKT_BUF_ADDR, npu->pkt_addr);
+	if (!err)	/* MT7916, both bands */
+		err = npu_set(npu, 0, NPU_SET_DRIVER_MODEL, 2);
+	if (!err)
+		err = npu_set(npu, 0, NPU_SET_BA_NODE_ADDR,
+			      npu->pkt_addr + NPU_PKT_BUF_SIZE);
+	if (!err)
+		err = npu_set(npu, 0, NPU_SET_PCIE_PORT_TYPE, port);
+	/* one flag for each band is what the firmware looks at */
+	for (i = 0; !err && i < EN7523_NPU_BANDS; i++)
+		err = npu_set(npu, i << 3, NPU_SET_FORCE_TO_CPU, 1);
+
+	return err;
+}
+
 struct en7523_npu *en7523_npu_start(struct device *dev,
+				    enum en7523_npu_port port,
 				    const struct en7523_npu_ops *ops, void *priv)
 {
 	struct platform_device *pdev;
@@ -583,11 +618,7 @@ struct en7523_npu *en7523_npu_start(struct device *dev,
 	for (i = 0; i < EN7523_NPU_BANDS; i++)
 		npu_rx_ring_setup(npu, i);
 
-	err = npu_set(npu, 0, NPU_SET_DRIVER_MODEL, 2);
-	if (!err)
-		err = npu_set(npu, 0, NPU_SET_PKT_BUF_ADDR, npu->pkt_addr);
-	if (!err)
-		err = npu_set(npu, 0, NPU_SET_FORCE_TO_CPU, 1);
+	err = npu_setup(npu, port);
 	if (err) {
 		/* refused, not timed out: still unusable */
 		npu_died(npu, "set-up failed");
@@ -619,7 +650,7 @@ int en7523_npu_rx_ring(struct en7523_npu *npu, int band, phys_addr_t ring_reg,
 	int err;
 
 	if (band < 0 || band >= EN7523_NPU_BANDS || !ndesc ||
-	    upper_32_bits(ring_reg))
+	    ndesc > EN7523_NPU_MAX_NDESC || upper_32_bits(ring_reg))
 		return -EINVAL;
 
 	mutex_lock(&npu->lock);
@@ -810,7 +841,7 @@ static int en7523_npu_probe(struct platform_device *pdev)
 	if (err)
 		return dev_err_probe(dev, err, "no reserved memory\n");
 	if (resource_size(&fw) < 2 * NPU_FW_RV32_MAX ||
-	    resource_size(&pkt) < NPU_PKT_BUF_SIZE)
+	    resource_size(&pkt) < NPU_PKT_BUF_SIZE + NPU_BA_NODE_SIZE)
 		return dev_err_probe(dev, -EINVAL, "reserved memory too small\n");
 	npu->fw_addr = fw.start;
 	npu->pkt_addr = pkt.start;

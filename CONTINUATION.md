@@ -5,7 +5,8 @@ Branch `feat/v1.3.0-hw-accel`. Read `GOAL.md` (target), `BACKLOG.md` (what is ne
 
 Images are not in the repository: `releases/gw040-ns-v1.3.0-rc*-UNPUBLISHED` next to
 it. rc1 is commit `c9d4f96`; its HW NAT must not be used (see `EVIDENCE.md`). rc2 is
-`d11b870`, confirmed by the twin side. Current: rc3, `docs/RELEASE-v1.3.0-rc3.md`. Next to it the
+`d11b870`, confirmed by the twin side. Current: rc3, `docs/RELEASE-v1.3.0-rc3.md`. Commits after
+`5ffeb6d` (NPU, WED) are **not** in rc3. Next to it the
 v1.2.1 candidate, branch `fix/v1.2-overlay-persistence`: only the fixes for lost settings.
 
 ## Reproduce

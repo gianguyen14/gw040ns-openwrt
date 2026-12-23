@@ -175,7 +175,7 @@ Not verified on hardware.
  void mt7915_init_txpower(struct mt7915_phy *phy);
 --- /dev/null
 +++ b/mt7915/npu.c
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,176 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/* RX data rings through the NPU of the EN7523. Experimental, not verified on
 + * hardware, off unless npu_enable=1. The driver's own rings stay as they are and
@@ -227,13 +227,37 @@ Not verified on hardware.
 +	.dead = mt7915_npu_dead,
 +};
 +
++/* The PCIe port is the slot of the root port. The chip has a function of its own
++ * for band 1 on the second port if both are wired.
++ */
++static int mt7915_npu_port(struct mt7915_dev *dev)
++{
++	struct pci_dev *rp, *rp2;
++	int slot;
++
++	rp = pcie_find_root_port(to_pci_dev(dev->mt76.dev));
++	if (!rp)
++		return -ENODEV;
++	slot = PCI_SLOT(rp->devfn);
++	if (slot > 1)
++		return -EINVAL;
++	if (!dev->hif2)
++		return slot ? EN7523_NPU_PORT1 : EN7523_NPU_PORT0;
++
++	rp2 = pcie_find_root_port(to_pci_dev(dev->hif2->dev));
++	if (!rp2 || PCI_SLOT(rp2->devfn) != !slot)
++		return -EINVAL;
++
++	return slot ? EN7523_NPU_PORT1_PORT0 : EN7523_NPU_PORT0_PORT1;
++}
++
 +/* After the queues are set up, before the RX DMA is started */
 +void mt7915_npu_init(struct mt7915_dev *dev)
 +{
 +	struct mt76_dev *mdev = &dev->mt76;
 +	u32 base[EN7523_NPU_BANDS];
 +	struct en7523_npu *npu;
-+	int i, err = 0;
++	int i, port, err = 0;
 +
 +	if (!npu_enable)
 +		return;
@@ -244,7 +268,13 @@ Not verified on hardware.
 +		return;
 +	}
 +
-+	npu = en7523_npu_start(mdev->dev, &mt7915_npu_ops, mdev);
++	port = mt7915_npu_port(dev);
++	if (port < 0) {
++		dev_info(mdev->dev, "NPU: unknown PCIe wiring\n");
++		return;
++	}
++
++	npu = en7523_npu_start(mdev->dev, port, &mt7915_npu_ops, mdev);
 +	if (IS_ERR(npu)) {
 +		dev_info(mdev->dev, "NPU not available (%ld)\n", PTR_ERR(npu));
 +		return;
@@ -252,8 +282,13 @@ Not verified on hardware.
 +
 +	for (i = 0; i < EN7523_NPU_BANDS && !err; i++) {
 +		struct mt76_queue *q = &mdev->q_rx[npu_rxq[i]];
-+		phys_addr_t reg = pci_resource_start(to_pci_dev(mdev->dev), 0) +
-+				  ((void __iomem *)q->regs - mdev->mmio.regs);
++		struct pci_dev *pdev;
++		phys_addr_t reg;
++
++		/* each band through its own link, as the vendor does */
++		pdev = to_pci_dev(i && dev->hif2 ? dev->hif2->dev : mdev->dev);
++		reg = pci_resource_start(pdev, 0) +
++		      ((void __iomem *)q->regs - mdev->mmio.regs);
 +
 +		err = en7523_npu_rx_ring(npu, i, reg, q->ndesc, &base[i]);
 +	}
