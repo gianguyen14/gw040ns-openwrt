@@ -38,15 +38,44 @@ What changed since v1.2.0, and why rc1 must not be used: `CHANGELOG.md` and
 
 ## Images
 
-IMAGES
+Built from commit `5b3cf5d2e7fa` (OpenWrt `9b95be917b28`, Linux 6.18.54), clean, with
+`scripts/build-private.sh`. `BUILDINFO`, the configurations, the patches and the licence of the Wi-Fi
+firmware are next to the images.
+
+| File | SHA-256 |
+|---|---|
+| `...-squashfs-sysupgrade.bin` (15,728,924 B) | `84b55093ec9e851bbe2f96dd3c9b667b5e052eeb68d133dba8452fe2dde7e371` |
+| `...-initramfs-kernel.bin`, RAM boot (9,915,379 B) | `ddba76284b88e2f36eb19d16bdb49795c9223923224c7ef4189eff3650bd8d81` |
+| `....manifest` | `0c03ae9fa5a0310283c5369e004afb7ea810b6726c82037aad223b7c03b5e7b6` |
 
 ## Offline results
 
-RESULTS
+No row here is a hardware result. "Twin" is the QEMU model of the board.
+
+| Test | On | Result |
+|---|---|---|
+| HDR2, CRC, FIT hashes, stock partitions read-only (RAM boot: all ten) | both images | pass |
+| Kernel end below the loader at 0x81800000 | sysupgrade / RAM boot | 9.42 / 3.42 MiB to spare |
+| Kernel modules and their dependencies | sysupgrade | 115 modules, none missing; same packages as rc2 |
+| `hil_validate.py`: `gw040ns-validate` in O5, everything at its default | sysupgrade | PASS=12 WARN=1 FAIL=0. The warning is the optics, which the twin has no values for |
+| `hil_overlay.py`: reboot, erased block, lost state, ECC error | sysupgrade | settings kept |
+| `hil_sysupgrade.py`: from v1.2.0, the v1.2.1 candidate, rc2 and rc3 | sysupgrade | settings kept over two boots, nothing written outside slot B |
+| `hil_sysupgrade.py`: with `-n`; back to v1.2.0 | sysupgrade | defaults back; v1.2.0 comes up (it resets some settings, see the changelog) |
+| `hil_lifecycle.py`: short signal loss, GPON and Wi-Fi drivers loaded again, WAN down and up, network restarted | sysupgrade | back in O5 each time |
+| `hil_omci_fuzz.py`: 3,000 OMCI and 500 PLOAM messages, broken or hostile | sysupgrade | back in O5, kernel log clean |
+| `hil_flow.py`, `hil_gpon_flow.py`, `hil_late_wb.py` (HW NAT, switched on for the test) | both images | pass |
+| `hil_wed.py`, 200 rounds, stand-in for mt7915e | sysupgrade | pass, no memory lost |
+| Controls that have to fail | rc1: HW NAT, settings on NAND; rc2: PLOAM, GPON driver loaded again | all fail |
+| Independent run of the same files on the twin side: three cold boots, upgrades, a damaged image, GPON, OMCI, PPPoE, emergency stop, Popup, controls | both images | 7 of 7 points pass, no defect found |
+| Source tests, fuzzers, patch round trip | commit | pass |
 
 ## Reproducibility
 
-REPRO
+rc3 was released without waiting for a second build of its commit on another machine. For rc2 that
+comparison was made: 1168 of 1174 files of the root file system were identical, all kernel
+modules included, see `docs/RELEASE-v1.3.0-rc2.md`. Two builds never have the same image hash, because
+OpenWrt makes a new signing key for each build tree. To compare a build of your own:
+`scripts/build-private.sh -c`, with the lists of file hashes in the `build-evidence` archive of the release.
 
 ## Before anyone calls this stable
 
