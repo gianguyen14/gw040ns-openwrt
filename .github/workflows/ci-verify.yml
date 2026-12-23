@@ -105,6 +105,9 @@ jobs:
       - name: EN7523 PPE digital-twin vectors and runner
         run: sh tests/test_twin_ppe.sh
 
+      - name: OMCI reservearea Proline auto-seed fail-closed tests
+        run: bash tests/test_omci_autoseed.sh
+
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
 
