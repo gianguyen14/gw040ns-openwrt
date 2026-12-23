@@ -18,11 +18,11 @@ serial numbers masked.
 | Stage | Where | Command | Time |
 |---|---|---|---|
 | S0 | stock firmware | table below, read-only | 10 min |
-| S1 | rc2 RAM-boot image, serial console | `gw040ns-silicon run` | 5 min |
+| S1 | rc3 RAM-boot image, serial console | `gw040ns-silicon run` | 5 min |
 | S1f | same image, a Linux PC with one cable to lan1 and the serial console | `sudo tests/twin/hil_flow.py --tty /dev/ttyUSB0 --iface eth0 --i-booted-from-ram` | 10 min |
 | S1w | same, last | `gw040ns-silicon run wed` | 1 min |
-| S2 | installed rc2, lab OLT/VLAN, UDP sender | `GW040NS_H01_TEST_VLAN=1 sh h01-arms.sh 'udp dport 5001' 1000` | 20 min |
-| S3 | installed rc2 | `gw040ns-validate`, then the checklist in `RELEASE-v1.3.0-rc2.md` | 60 min |
+| S2 | installed rc3, lab OLT/VLAN, UDP sender | `GW040NS_H01_TEST_VLAN=1 sh h01-arms.sh 'udp dport 5001' 1000` | 20 min |
+| S3 | installed rc3 | `gw040ns-validate`, then the HW rows of `V1.3.0-CHECKLIST.md` | 60 min |
 
 Copy `/tmp/gw040ns-silicon.tar.gz` off the device before a reboot. S1 cuts the
 network for a while (it unbinds the Ethernet driver): use the serial console, or
@@ -45,9 +45,9 @@ evidence of S1 is already saved.
 All of S0 is read-only. Do not write these values to any public place if they
 include MAC, serial or credentials (they should not).
 
-## Stage S1 — RAM-boot diagnostic image (rc2), no GPON, no flow
+## Stage S1 — RAM-boot diagnostic image (rc3), no GPON, no flow
 
-Image: the rc2 RAM-boot image (SHA-256 in `RELEASE-v1.3.0-rc2.md`).
+Image: the rc3 RAM-boot image (SHA-256 in `RELEASE-v1.3.0-rc3.md`).
 Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
 
 | # | Command | Settles |
@@ -128,7 +128,7 @@ is clean; stop on any oops, `not proven stopped` or lost client.
 
 Record CPU load of W2 against the same run with `en7523_wed=0`.
 
-## Performance runs (installed rc2, last)
+## Performance runs (installed rc3, last)
 
 Same server, cable and client for every row; 3 runs of 30 s, report the median.
 Record `mpstat -P ALL`, `/proc/softirqs`, temperature and `ethtool -S` before and
@@ -136,7 +136,7 @@ after. A number without its baseline is not a result.
 
 | # | Path | Compare |
 |---|---|---|
-| P1 | LAN to LAN, LAN to router (iperf3, both directions, 1 and 8 streams) | v1.2.0 and rc2 |
+| P1 | LAN to LAN, LAN to router (iperf3, both directions, 1 and 8 streams) | v1.2.0 and rc3 |
 | P2 | PPPoE upload and download, IPv4 and IPv6 | software flow offload; then HW NAT for upload |
 | P3 | Wi-Fi 5 GHz and 2.4 GHz, both directions | `en7523_wed` 0 and 1 |
 | P4 | ping under full upload and full download | idle ping; bufferbloat |

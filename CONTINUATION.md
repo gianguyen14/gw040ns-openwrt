@@ -4,10 +4,9 @@ Branch `feat/v1.3.0-hw-accel`. Read `GOAL.md` (target), `BACKLOG.md` (what is ne
 `BLOCKERS.md`, `EVIDENCE.md`, `HANDOFF.md`, `docs/V1.3.0-CHECKLIST.md` (every item).
 
 Images are not in the repository: `releases/gw040-ns-v1.3.0-rc*-UNPUBLISHED` next to
-it. rc1 is commit `c9d4f96`; its HW NAT must not be used (see `EVIDENCE.md`). rc2:
-`docs/RELEASE-v1.3.0-rc2.md` (commit `d11b870`). Fixes made since then are in
-`CHANGELOG.md` under "after v1.3.0-rc2" and have run in the twin on debug kernels, not yet
-in a candidate.
+it. rc1 is commit `c9d4f96`; its HW NAT must not be used (see `EVIDENCE.md`). rc2 is
+`d11b870`, confirmed by the twin side. Current: rc3, `docs/RELEASE-v1.3.0-rc3.md`. Next to it the
+v1.2.1 candidate, branch `fix/v1.2-overlay-persistence`: only the fixes for lost settings.
 
 ## Reproduce
 

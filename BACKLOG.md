@@ -5,8 +5,7 @@ Open work that needs no hardware, most important first. Done items move to
 
 | Pri | Task | Done when |
 |---|---|---|
-| 1 | Read the twin side's answer to rc2, fix what it finds | issues closed |
-| 1 | Next candidate with the fixes made after rc2 (`CHANGELOG.md`), once that answer is in | clean build, full regression on the images |
+| 1 | Read the twin side's answers to rc3 and to the v1.2.1 candidate (twin issues 12 and 13), fix what they find | issues closed |
 
 Waiting for a result from hardware or for the owner, not for work here:
 

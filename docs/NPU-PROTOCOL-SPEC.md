@@ -101,7 +101,7 @@ set for 5G and one for 2.4G; which ring is which is not decoded). Register block
 | `0x180`, `0x190` | ring base (DMA) |
 | `0x184`, `0x194` | descriptor count, 512 |
 | `0x188`, `0x198` | set to 0 at init, not used again (`INFERRED`: NPU index) |
-| `0x18c`, `0x19c` | host index, written after a descriptor is given back |
+| `0x18c`, `0x19c` | host index, written after every descriptor that is given back, inside the receive loop and after a barrier (`VERIFIED-STOCK-RE`) |
 
 NPU interrupts 0 and 1 (`SPI 118`, `119`) are ring 0 and 1.
 
