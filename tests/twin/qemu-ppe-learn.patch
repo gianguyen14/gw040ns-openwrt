@@ -1,4 +1,4 @@
-Subject: hw/misc: learn flows (ppe-learn), late write-back of real entries, FOE word 13, W25N01KV User Data I
+Subject: hw/misc: learn flows (ppe-learn), late write-back of real entries, both WEDs
 
 ppe-learn=on: a TCP/UDP packet without a bound entry leaves an UNBIND entry in
 the slot its hash selects, and the RX descriptor carries the slot and CPU
@@ -8,17 +8,12 @@ received on switch port N. ppe-wb-real-ms=N: a copy of an entry that forwarded a
 packet is written back N ms later to the address it had then. The hash, the
 choice between SRAM and DRAM and the FIN handling are choices of the model.
 
-FOE word 13 holds vlan2 in bits 15:0 and the low DMAC half in 31:16 (stock
-module: vlan2 at byte 52). The model had them the other way round.
-
-W25N01KV: User Data I, the spare bytes in the ECC codeword, is 804h-80Fh; 802h and
-803h have no ECC (datasheet W25N01KVxxxE rev. A, 7.2.4).
-
 hw/arm: wed-base=0x1fa02000 brings both WEDs and WDMAs at the addresses of the stock
 device tree, above the generic stub, and memory behind the first 2 MiB of both PCIe
 windows.
 
-Applies to the QEMU tree of the twin at 7f1664b.
+Applies to the QEMU tree of the twin at 2264219, which has FOE word 13, User Data I of the
+W25N01KV and the PLOAM FIFO right.
 
 --- a/hw/arm/en7523.c
 +++ b/hw/arm/en7523.c
@@ -51,15 +46,6 @@ Applies to the QEMU tree of the twin at 7f1664b.
      /* EN7523 FE + PPE1/2 (64B/80B) + QDMA0/QDMA1 + NIC backend */
 --- a/hw/misc/en7523_eth.c
 +++ b/hw/misc/en7523_eth.c
-@@ -89,7 +89,7 @@
- #define FOE_W_DATA                10
- #define FOE_W_L2C                 11 /* [31:16]=gem/etype, [15:0]=vlan1 */
- #define FOE_W_DMAC_HI             12
--#define FOE_W_VLAN2_DMAC_LO       13 /* [31:16]=vlan2, [15:0]=dmac[4:5] */
-+#define FOE_W_VLAN2_DMAC_LO       13 /* [31:16]=dmac[4:5], [15:0]=vlan2 (+52) */
- #define FOE_W_SMAC_HI             14
- #define FOE_W_PPP_SMAC_LO         15 /* [31:16]=smac[4:5], [15:0]=pppoe_sid */
- 
 @@ -392,9 +392,31 @@
      return reg & 0x3fffU;
  }
@@ -109,7 +95,7 @@ Applies to the QEMU tree of the twin at 7f1664b.
                  hit = true;
                  break;
              }
-@@ -464,12 +489,60 @@
+@@ -464,8 +489,56 @@
      }
      if (!hit) {
          s->ppe_pkt_misses++;
@@ -166,22 +152,6 @@ Applies to the QEMU tree of the twin at 7f1664b.
  
      /* Build rewritten frame: L2 + optional VLAN + optional PPPoE + IPv4 + L4 */
      uint16_t vlan1 = found[FOE_W_L2C] & 0xffffU;
--    uint16_t vlan2 = (found[FOE_W_VLAN2_DMAC_LO] >> 16) & 0xffffU;
-+    uint16_t vlan2 = found[FOE_W_VLAN2_DMAC_LO] & 0xffffU;
-     uint16_t ppp_sid = found[FOE_W_PPP_SMAC_LO] & 0xffffU;
-     uint16_t gem = (found[FOE_W_L2C] >> 16) & 0xffffU;
-     uint32_t fport = (found[FOE_W_IB2] >> 5) & 0xfU;
-@@ -498,8 +571,8 @@
-     out[p++] = (found[FOE_W_DMAC_HI] >> 16) & 0xffU;
-     out[p++] = (found[FOE_W_DMAC_HI] >> 8) & 0xffU;
-     out[p++] = found[FOE_W_DMAC_HI] & 0xffU;
--    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 8) & 0xffU;
--    out[p++] = found[FOE_W_VLAN2_DMAC_LO] & 0xffU;
-+    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 24) & 0xffU;
-+    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 16) & 0xffU;
-     /* SMAC */
-     out[p++] = (found[FOE_W_SMAC_HI] >> 24) & 0xffU;
-     out[p++] = (found[FOE_W_SMAC_HI] >> 16) & 0xffU;
 @@ -801,8 +874,12 @@
      cpu_physical_memory_write(buf_addr, buf, size);
      d.ctrl = cpu_to_le32(QDMA_DESC_DONE | ((uint32_t)size & QDMA_DESC_LEN_MASK));
@@ -258,32 +228,3 @@ Applies to the QEMU tree of the twin at 7f1664b.
      bool ppe_datapath;      /* enable packet-level 64B FOE lookup/rewrite */
      bool ppe_trace;
      int32_t ppe_wb_delay_ms;/* -1 = sync on EN 0->1; >=0 = QEMUTimer delay */
---- a/hw/misc/en7523_snfi.c
-+++ b/hw/misc/en7523_snfi.c
-@@ -222,7 +222,7 @@
-     /*
-      * W25N01KV datasheet (ECC-E=1): Sector 0 (0x000..0x1ff) and paired
-      * OOB user data UD1 (0x804..0x80f) share one ECC codeword. Programming
--     * UD1 in pass 1 (e.g. JFFS2 cleanmarker at OOB[2..9]) and Sector 0 in
-+     * UD1 in pass 1 (e.g. JFFS2 cleanmarker at OOB[2..9], of which [4..9] is UD1) and Sector 0 in
-      * pass 2 corrupts the parity codeword on-die -> uncorrectable ECC.
-      */
-     uint8_t prev = s->page_prog_flags[page];
-@@ -388,7 +388,7 @@
-                         if (pos < 512) {
-                             s->cache_dirty_sec0 = true;
-                         }
--                        if (pos >= 2050 && pos < 2064) {
-+                        if (pos >= 2052 && pos < 2064) {
-                             s->cache_dirty_ud1 = true;
-                         }
-                     }
-@@ -566,7 +566,7 @@
-             if (tmp[i] != 0xff) {
-                 if (pos < 512) {
-                     s->cache_dirty_sec0 = true;
--                } else if (pos >= 2050 && pos < 2064) {
-+                } else if (pos >= 2052 && pos < 2064) {
-                     s->cache_dirty_ud1 = true;
-                 }
-             }
