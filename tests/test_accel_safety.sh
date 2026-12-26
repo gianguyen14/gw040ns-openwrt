@@ -133,6 +133,9 @@ no grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)
 # 6. Userspace: no persistent enable, forced off at every boot before firewall
 no grep -qE "option (enabled|gpon_downstream)" "$B/etc/config/gw040ns_accel"
 grep -q '^START=18$' "$B/etc/init.d/gw040ns-accel"
+# rc.common takes any value for "yes", also 0: procd then replaces start() and the
+# script does nothing (v1.3.0-rc3: hw=1 stayed on after a reboot)
+! grep -n '^USE_PROCD=0' "$B"/etc/init.d/* || { echo "FAIL USE_PROCD=0 turns procd on"; exit 1; }
 grep -q 'gw040ns-accel apply boot' "$B/etc/init.d/gw040ns-accel"
 no grep -q 'uget enabled' "$B/usr/sbin/gw040ns-accel"
 grep -q 'wparam en7523_gpon_dir 1' "$B/usr/sbin/gw040ns-accel"

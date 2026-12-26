@@ -5,7 +5,6 @@
 # loss or a crash. Enable again at runtime with: gw040ns-accel enable
 
 START=18
-USE_PROCD=0
 
 start() {
 	/usr/sbin/gw040ns-accel apply boot
