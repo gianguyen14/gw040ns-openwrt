@@ -172,8 +172,16 @@ try:
 
     if not a.rc3:
         ok(g.stats()["engine"] == a.boot_en and g.stats()["sw_path"] == 1, "never set up: engine as at boot, software path")
-        out, rc, sec, good, n = busy("gw040ns-ppe-diag path %s" % hf.CIP)
-        ok(rc == "0" and good >= n - 2, "path: rc=%s, %d of %d answered while the PPE is passed by: %s" % (rc, good, n, out.strip().split("\n")[-1]))
+        # the other end of the PPPoE session answers pings, the LAN client does not
+        out, rc, sec, good, n = busy("gw040ns-ppe-diag path %s" % gf.REMOTE)
+        print("      path: %s" % [l for l in out.split("\n") if l])
+        ok(rc == "0" and "past the PPE 4/4" in out and good >= n - 2, "path: rc=%s, %d of %d answered while the PPE is passed by" % (rc, good, n))
+        if a.boot_en:       # a CPU port that does not take the packets of the GPON side
+            g.sh("echo 0 > %s/en7523_drain_port" % hf.P)
+            out, rc, sec, good, n = busy("gw040ns-ppe-diag path %s" % gf.REMOTE)
+            ok(rc == "1" and "do NOT enable" in out, "path: a CPU port that does not work is noticed (%d of %d answered)" % (good, n))
+            g.sh("echo 15 > %s/en7523_drain_port" % hf.P)
+            traffic("after that", ppe=False)
         ok("RC=0" in g.sh("gw040ns-accel disable; echo RC=$?", 60), "disable before the first enable")
     g.sh("dmesg -c >/dev/null")
     out, rc, sec, good, n = enable(600)

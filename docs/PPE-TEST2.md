@@ -91,7 +91,35 @@ Driver, patch `950-90`:
 
 ## 3. Kết quả kiểm thử (mô phỏng)
 
-@@RESULTS@@
+Tất cả là `MODEL-TESTED`. "Như modem" nghĩa là engine chạy từ lúc boot và gói vào một PPE đã dừng thì mất.
+
+| Kiểm thử | rc3 | test1 | bản này |
+|---|---|---|---|
+| Như modem, cổng SRAM cần `EN=1`: bật rồi tắt (`hil_ppe_fault.py --boot-en --port timeout`) | trạng thái lỗi của modem, 0/30 gói sau đó | bật được, sau khi tắt 0/30 gói | bật, tải lại firewall, tắt: không mất gói; 60/60 gói qua PPE |
+| Như modem, SRAM không bao giờ đọc được (`dead-read`) | - | - | enable thất bại, nêu lý do; mạng, O5, OMCI, PPPoE còn nguyên |
+| Engine tắt lúc boot, 5 kiểu cổng SRAM | hỏng khi cổng cần `EN=1` | đạt | đạt |
+| Đường tránh PPE (`gw040ns-ppe-diag path`) | - | - | `PASS`; nếu cổng CPU sai thì báo `FAIL` và tự trả lại |
+| Driver thật với mô hình thanh ghi, engine chạy và không chạy lúc boot (`test_ppe_gate_source.sh`) | trượt | - | đạt, không lúc nào gói bị gửi vào engine đã dừng |
+| Script `gw040ns-accel` (93 kiểm tra), `gw040ns-ppe-diag` (19) | - | - | đạt |
+| Reboot, mất điện khi `hw=1`; nâng cấp từ rc3 với `hw=1` | `hw=1` còn nguyên | về 0 | về 0 |
+| `gw040ns-ppe-diag port` trên ảnh RAM-boot | - | - | phân biệt đúng các kiểu cổng |
+| 18 bài test ảnh của rc3 | đạt | đạt | đạt |
+| 27 bài test mã nguồn | đạt | đạt | đạt |
+
+Lưu ý: tiêu chí của `hil_late_wb.py` đã đổi ở test1 (mốc 5 ms từng FAIL với tiêu chí cũ): SRAM giờ được xóa trước lần dừng cuối nên bài này chấm theo
+bộ đếm của driver. Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang, vì phần quang của twin luôn báo động.
+
+Trong lượt chạy chín máy ảo cùng lúc, hai ca (`--boot-en --port works`, `--port timeout`) hụt 1/30 gói khi HW NAT chưa chạy và bị tính FAIL. Chạy lại mỗi ca
+hai lần ở tải thấp hơn: cả bốn lần đạt. Nhiều khả năng do máy test quá tải, chưa chứng minh. Log cả hai lượt nằm trong gói.
+
+Ảnh (build từ commit `2c6c86d`; các commit sau chỉ sửa test và tài liệu):
+
+```
+88ae43fd959277fb4dd1f1502d2b5267d83ff651bb11a66a045f7b7e5c9925bd  squashfs-sysupgrade.bin
+3b2198bdee24ba96f2bac0ed336877fdda7ecdaef9a9bb74fe34be3dd3a77650  initramfs-kernel.bin
+```
+
+QEMU không cho biết tốc độ thật, không có Wi-Fi (chưa kiểm được fallback của Wi-Fi), và không chứng minh cổng SRAM hay PPE đã dừng của chip hoạt động ra sao.
 
 ## 4. Quy trình thử trên modem
 
