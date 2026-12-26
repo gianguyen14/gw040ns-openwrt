@@ -159,7 +159,7 @@ bảng đang chuyển gói (do bài test ghi từ bên ngoài). Với `--in-use 
 | Không quét bảng đã nghỉ | FAIL 4/4 | FAIL ở 15 ms |
 | Bỏ thời gian chờ | FAIL 2/4 | có lượt FAIL, có lượt PASS |
 | Không đổi bảng | FAIL 4/4 | FAIL |
-| Không đổi bảng, không chờ | FAIL 0/4 | FAIL |
+| Không đổi bảng, không chờ | FAIL 4/4: entry BIND nằm lại trong bảng đang dùng | FAIL |
 | Thấy lần ghi nhưng không xóa | FAIL 4/4 | FAIL |
 
 Một lần chạy không đủ để bắt lỗi "bỏ thời gian chờ": trong QEMU, riêng việc quét bảng đã có lúc lâu hơn 5 ms. Vì vậy bài này phải lặp lại nhiều lần.
