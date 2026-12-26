@@ -16,6 +16,10 @@ ppe-sram-stopped also takes timeout-read, timeout-table, timeout-table-late, tim
 dead-read and dead: when the
 port does not acknowledge. Which one is true of the SoC is not known.
 
+ppe-boot-en=on: as read on a GW040-NS, the PPE runs from the boot on with the ingress of
+both GDMs on it. A packet that is sent to it while it is stopped is lost, and so is one
+sent to the CPU port of the other GDM: that part is a guess.
+
 Applies to the QEMU tree of the twin at 2264219, which has FOE word 13, User Data I of the
 W25N01KV and the PLOAM FIFO right.
 
@@ -50,7 +54,43 @@ W25N01KV and the PLOAM FIFO right.
      /* EN7523 FE + PPE1/2 (64B/80B) + QDMA0/QDMA1 + NIC backend */
 --- a/hw/misc/en7523_eth.c
 +++ b/hw/misc/en7523_eth.c
-@@ -392,9 +392,31 @@
+@@ -340,6 +340,24 @@
+     en7523_qdma_update_irq(q);
+ }
+ 
++/*
++ * ppe-boot-en: as read on a GW040-NS, the engine runs from the boot on and both
++ * GDMs send to PPE1. What a stopped PPE does with a packet is not known; here it
++ * is lost, and so is one that is sent to the CPU port of the other GDM.
++ */
++static bool en7523_ingress_lost(EN7523EthState *s, int gdm)
++{
++    uint32_t fwd = s->fe_regs[(gdm ? REG_GDM2_FWD_CFG : REG_GDM1_FWD_CFG) >> 2] & 0xfU;
++
++    if (!s->ppe_boot_en) {
++        return false;
++    }
++    if (fwd == 4U) {
++        return !(s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] & PPE_GLO_CFG_EN);
++    }
++    return fwd != (gdm ? 5U : 0U);
++}
++
+ static void en7523_wan_sock_read(void *opaque)
+ {
+     EN7523EthState *s = opaque;
+@@ -365,7 +383,9 @@
+         if (s->wan_rx_len < 12 + flen) {
+             break;
+         }
+-        en7523_qdma1_deliver_rx(s, msg0, msg1, s->wan_rx_buf + 12, flen);
++        if (!en7523_ingress_lost(s, 1)) {
++            en7523_qdma1_deliver_rx(s, msg0, msg1, s->wan_rx_buf + 12, flen);
++        }
+         size_t rem = s->wan_rx_len - (12 + flen);
+         if (rem > 0) {
+             memmove(s->wan_rx_buf, s->wan_rx_buf + 12 + flen, rem);
+@@ -392,9 +412,31 @@
      return reg & 0x3fffU;
  }
  
@@ -82,7 +122,7 @@ W25N01KV and the PLOAM FIFO right.
      if (!s->ppe_datapath) {
          return false;
      }
-@@ -439,6 +461,8 @@
+@@ -439,6 +481,8 @@
              s->ppe_sram[0][i][FOE_W_ING_DIP] == dip &&
              s->ppe_sram[0][i][FOE_W_ING_PORTS] == ports) {
              memcpy(found, s->ppe_sram[0][i], sizeof(found));
@@ -91,7 +131,7 @@ W25N01KV and the PLOAM FIFO right.
              hit = true;
              break;
          }
-@@ -457,6 +481,7 @@
+@@ -457,6 +501,7 @@
              if (w[FOE_W_ING_SIP] == sip && w[FOE_W_ING_DIP] == dip &&
                  w[FOE_W_ING_PORTS] == ports) {
                  memcpy(found, w, sizeof(found));
@@ -99,7 +139,7 @@ W25N01KV and the PLOAM FIFO right.
                  hit = true;
                  break;
              }
-@@ -464,8 +489,56 @@
+@@ -464,8 +509,56 @@
      }
      if (!hit) {
          s->ppe_pkt_misses++;
@@ -156,7 +196,17 @@ W25N01KV and the PLOAM FIFO right.
  
      /* Build rewritten frame: L2 + optional VLAN + optional PPPoE + IPv4 + L4 */
      uint16_t vlan1 = found[FOE_W_L2C] & 0xffffU;
-@@ -801,8 +874,12 @@
+@@ -767,6 +860,9 @@
+ {
+     EN7523EthState *s = qemu_get_nic_opaque(nc);
+ 
++    if (en7523_ingress_lost(s, 0)) {
++        return size;
++    }
+     /* Packet-level PPE fast-path when EN=1 and GDM1_FWD_CFG -> PPE1 (4) */
+     if (en7523_ppe_try_forward(s, buf, size)) {
+         return size;
+@@ -801,8 +897,12 @@
      cpu_physical_memory_write(buf_addr, buf, size);
      d.ctrl = cpu_to_le32(QDMA_DESC_DONE | ((uint32_t)size & QDMA_DESC_LEN_MASK));
      uint32_t sptag = (s->rx_port >= 1 && s->rx_port <= 4) ? s->rx_port : 1U;
@@ -170,7 +220,7 @@ W25N01KV and the PLOAM FIFO right.
      cpu_physical_memory_write(daddr, &d, sizeof(d));
  
      q->rx_dma_idx[0] = next;
-@@ -848,6 +925,27 @@
+@@ -848,6 +948,27 @@
      }
  }
  
@@ -198,7 +248,7 @@ W25N01KV and the PLOAM FIFO right.
  static void en7523_ppe_wb_timer_cb(void *opaque)
  {
      EN7523PpeWbCtx *ctx = opaque;
-@@ -1017,6 +1115,9 @@
+@@ -1017,6 +1138,9 @@
          s->fe_regs[(base + PPE_OFF_GLO_CFG) >> 2] = v & ~PPE_GLO_CFG_BUSY;
          return;
      }
@@ -208,7 +258,7 @@ W25N01KV and the PLOAM FIFO right.
      if (rel == PPE_OFF_RAM_CTRL && (v & PPE_SRAM_CTRL_REQ)) {
          uint32_t idx = (v >> 8) & 0xffffU;
          bool is_80b = !!(s->fe_regs[(base + PPE_OFF_TB_CFG) >> 2] &
-@@ -1026,8 +1127,19 @@
+@@ -1026,8 +1150,19 @@
          int words = is_80b ? 20 : 16;
          bool is_silent = stopped && s->ppe_sram_stopped &&
                           strcmp(s->ppe_sram_stopped, "silent") == 0;
@@ -230,7 +280,7 @@ W25N01KV and the PLOAM FIFO right.
  
          if (s->ppe_ack_clear_on_req) {
              s->fe_regs[(base + PPE_OFF_RAM_CTRL) >> 2] = v & ~PPE_SRAM_CTRL_ACK;
-@@ -1250,6 +1362,8 @@
+@@ -1250,12 +1385,17 @@
                                            en7523_ppe_wb_timer_cb,
                                            &s->ppe_wb_ctx[i]);
      }
@@ -239,7 +289,24 @@ W25N01KV and the PLOAM FIFO right.
  
      en7523_eth_connect_wan(s);
      qemu_macaddr_default_if_unset(&s->conf.macaddr);
-@@ -1287,6 +1401,8 @@
+     s->nic = qemu_new_nic(&net_en7523_eth_info, &s->conf,
+                           object_get_typename(OBJECT(dev)), dev->id,
+                           &dev->mem_reentrancy_guard, s);
++    if (s->ppe_boot_en) {
++        s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] |= PPE_GLO_CFG_EN;
++    }
+ }
+ 
+ static void en7523_eth_finalize(Object *obj)
+@@ -1276,6 +1416,7 @@
+ 
+ static Property en7523_eth_properties[] = {
+     DEFINE_NIC_PROPERTIES(EN7523EthState, conf),
++    DEFINE_PROP_BOOL("ppe-boot-en", EN7523EthState, ppe_boot_en, false),
+     DEFINE_PROP_STRING("ppe-sram-stopped", EN7523EthState, ppe_sram_stopped),
+     DEFINE_PROP_STRING("ppe-mtu-mode", EN7523EthState, ppe_mtu_mode),
+     DEFINE_PROP_STRING("ppe-wb-phase", EN7523EthState, ppe_wb_phase),
+@@ -1287,6 +1428,8 @@
      DEFINE_PROP_BOOL("ppe-aging-wb", EN7523EthState, ppe_aging_wb, false),
      DEFINE_PROP_BOOL("ppe-datapath", EN7523EthState, ppe_datapath, true),
      DEFINE_PROP_BOOL("ppe-trace", EN7523EthState, ppe_trace, false),
@@ -250,17 +317,18 @@ W25N01KV and the PLOAM FIFO right.
      DEFINE_PROP_UINT32("ppe-wb-repeat", EN7523EthState, ppe_wb_repeat, 1),
 --- a/include/hw/misc/en7523_eth.h
 +++ b/include/hw/misc/en7523_eth.h
-@@ -54,7 +54,8 @@
+@@ -54,7 +54,9 @@
      uint64_t ppe_sram_writes;
  
      /* Configurable PPE profiles & timed fault injection */
 -    char *ppe_sram_stopped; /* "works" | "silent" | "timeout" */
 +    bool ppe_tb_seen;
++    bool ppe_boot_en;       /* engine on from the boot on; a stopped one loses packets */
 +    char *ppe_sram_stopped; /* "works" | "silent" | "timeout[-read|-table|-both]" | "dead" */
      char *ppe_mtu_mode;     /* "vlyr" (H-A stock) | "fport" (H-B upstream) */
      char *ppe_wb_phase;     /* "on-stop" | "on-reprobe" | "post-enable-aging" */
      bool ppe_busy_covers_wb;
-@@ -62,6 +63,13 @@
+@@ -62,6 +64,13 @@
      bool ppe_force_busy_stuck;
      bool ppe_late_wb;       /* adverse: delayed DRAM WB */
      bool ppe_aging_wb;      /* exp7: TB_CFG[11:6] aging WB without packet */

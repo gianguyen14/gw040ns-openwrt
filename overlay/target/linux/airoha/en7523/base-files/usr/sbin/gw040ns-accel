@@ -22,7 +22,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-ppe-test1	# test build, not a release
+BUILD=v1.3.0-ppe-test2	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -194,6 +194,13 @@ preflight() {
 	return 0
 }
 
+# The engine as it was at boot: on the board it runs from the boot on, with an empty
+# table that is not ours and every packet going through it to the CPU. A kernel
+# that does not say so must have it stopped.
+engine_as_found() {
+	[ "$DBG_engine" = "${DBG_engine_at_boot:-0}" ] && [ "$DBG_running" != 1 ]
+}
+
 # Kernel-verified off state: write 0 (the kernel stops the engine, wipes, reads back
 # and puts the registers back before it returns), then check that nothing is
 # forwarded in hardware. A wipe that was not verified is a failure, also when the
@@ -205,14 +212,14 @@ kernel_off() {
 	ensure_debugfs
 	# Cannot confirm anything without the PPE status: do not report success.
 	[ -r "$DBG" ] || { WHY="PPE debugfs not readable; disable cannot be verified"; return 1; }
-	dbg_read ready engine sw_path bound fault fault_reason
+	dbg_read ready engine engine_at_boot running sw_path bound fault fault_reason
 	[ "$werr" = 0 ] || {
 		WHY="kernel reports en7523_hw_offload=0 as not verified (fault: ${DBG_fault_reason:-unknown}, engine=${DBG_engine:-?}, sw_path=${DBG_sw_path:-?})"
 		return 1
 	}
 	case "$(rparam en7523_hw_offload)" in N|0) ;; *) WHY="en7523_hw_offload does not read back as 0"; return 1 ;; esac
 	case "$DBG_ready" in 0|1) ;; *) WHY="PPE 'ready' is '${DBG_ready:-missing}'; disable cannot be verified"; return 1 ;; esac
-	if [ "$DBG_engine" != 0 ]; then
+	if ! engine_as_found; then
 		[ "$DBG_ready" = 0 ] && WHY="PPE engine on while not set up; disable cannot be verified" || WHY="PPE engine still running"
 		return 1
 	fi
@@ -487,9 +494,9 @@ do_validate() {
 	*) bad "$orp stale PPE entries found while running; keep HW NAT off" ;;
 	esac
 	if [ "$hw" != Y ] && [ "$hw" != 1 ] && [ "$(dbg_get ready)" = 1 ]; then
-		dbg_read engine bound sw_path
-		[ "$DBG_engine" = 0 ] && [ "$DBG_bound" = 0 ] && [ "$DBG_sw_path" = 1 ] &&
-			ok "Offload off: PPE engine stopped, 0 entries bound, registers as before the PPE was set up" ||
+		dbg_read engine engine_at_boot running bound sw_path
+		engine_as_found && [ "$DBG_bound" = 0 ] && [ "$DBG_sw_path" = 1 ] &&
+			ok "Offload off: 0 entries bound, engine (now $DBG_engine, at boot ${DBG_engine_at_boot:-0}) and registers as before the PPE was set up" ||
 			bad "Offload off but engine=$DBG_engine bound=$DBG_bound sw_path=${DBG_sw_path:-missing}"
 	fi
 

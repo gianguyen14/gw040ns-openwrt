@@ -210,6 +210,16 @@ reset_dev; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/' "$D/dbg"
 check "disable before PPE init (v1.2.0 state)" disable 0 ""
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/;s/^engine 0/engine 1/' "$D/dbg"
 check "disable: engine on while PPE not ready is inconsistent -> FAIL-CLOSED" disable 1 "cannot be verified"
+# as read on the modem: the engine runs from the boot on, HW NAT has never been on
+boot_en() { sed -i 's/^engine 0/engine 1/' "$D/dbg"; echo "engine_at_boot 1" >> "$D/dbg"; }
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; boot_en; sed -i 's/^ready 1/ready 0/' "$D/dbg"
+check "disable: engine on since the boot, PPE never set up" disable 0 "verified"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; boot_en
+check "disable: engine back to running as at boot" disable 0 "verified"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; boot_en; sed -i 's/^running 0/running 1/' "$D/dbg"
+check "disable: still running for HW NAT -> FAIL-CLOSED" disable 1 "still running"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; echo "engine_at_boot 1" >> "$D/dbg"
+check "disable: engine ran at boot, is stopped now -> FAIL-CLOSED" disable 1 "FAIL-CLOSED"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^sw_path 1/sw_path 0/' "$D/dbg"
 check "disable: registers not put back -> FAIL-CLOSED" disable 1 "software path not proven"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^fault 0/fault 1/;s/^fault_reason .*/fault_reason sram-port/' "$D/dbg"

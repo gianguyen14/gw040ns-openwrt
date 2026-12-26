@@ -13,7 +13,7 @@ airoha_ppe_flow_offload_destroy airoha_ppe_en7523_alloc_tables airoha_ppe_en7523
 airoha_ppe_en7523_sync_flush airoha_ppe_en7523_engine_resume airoha_ppe_en7523_wdma_drop
 airoha_ppe_deinit airoha_ppe_en7523_retired_dirty airoha_ppe_hw_to_sw_idx
 airoha_ppe_hw_init airoha_ppe_en7523_setup airoha_ppe_en7523_scan airoha_ppe_en7523_running
-airoha_ppe_en7523_sw_path""".split()
+airoha_ppe_en7523_sw_path airoha_ppe_en7523_open_ingress""".split()
 # parts of the driver that are not under test, provided by shim.h
 STUBS = """airoha_ppe_find_pending_flow_by_skb airoha_ppe_foe_flow_stats_update
 airoha_ppe_foe_get_entry_hash airoha_ppe_get_timestamp airoha_ppe_foe_set_bridge_addrs

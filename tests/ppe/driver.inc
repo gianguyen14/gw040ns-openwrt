@@ -378,19 +378,24 @@ struct airoha_ppe {
 	enum en7523_ppe_fault en7523_fault_reason;
 	/* engine on only to give the CPU access to the SRAM, gate_lock */
 	bool en7523_port_open;
-	/* registers before and after airoha_ppe_hw_init(), EN clear in both */
+	/* registers before and after airoha_ppe_hw_init(), EN clear in both; the
+	 * engine and its table as they were found
+	 */
 	bool en7523_regs_saved;
+	bool en7523_boot_engine;
+	u32 en7523_boot_tb_base;
+	/* off, and everything back as it was found */
+	bool en7523_at_rest;
 	u32 en7523_regs_off[EN7523_PPE_NUM_REGS];
 	u32 en7523_regs_on[EN7523_PPE_NUM_REGS];
 	/* SRAM table in use since the last engine start (en7523_sram) */
 	bool en7523_sram_on;
 	/* set by airoha_ppe_deinit() under gate_lock: no new flush work */
 	bool en7523_dead;
-	/* en7523_drain=1: GDM1/GDM2 ingress currently pointed at en7523_drain_port */
 	/* SRAM flush failed at probe, engine isolated: PPE unusable, Ethernet ok */
 	int en7523_init_err;
+	/* GDM1/GDM2 ingress is on the CPU ports */
 	bool en7523_gdm_redirected;
-	u32 en7523_gdm_saved[2];
 	u32 en7523_gdm_target[2];
 	u32 en7523_last_stale;		/* bound after the last wipe */
 	u32 en7523_last_unread;		/* SRAM entries it could not read */
@@ -437,7 +442,7 @@ struct airoha_ppe {
 
 static unsigned int en7523_offload = BIT(0);
 
-static unsigned int en7523_drain;
+static unsigned int en7523_drain = 1;
 
 static unsigned int en7523_drain_port = EN7523_DRAIN_PORT_AUTO;
 
@@ -554,13 +559,23 @@ void airoha_ppe_flow_block_released(struct airoha_eth *eth);
 static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
 					   struct flow_cls_offload *f);
 
+static u32 airoha_ppe_en7523_cpu_port(struct airoha_ppe *ppe, int i);
+
 static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect);
+
+void airoha_ppe_en7523_open_ingress(struct airoha_eth *eth, int gdm_idx);
 
 static void airoha_ppe_en7523_save_regs(struct airoha_ppe *ppe, u32 *val);
 
 static void airoha_ppe_en7523_load_regs(struct airoha_ppe *ppe, const u32 *val);
 
+static bool airoha_ppe_en7523_as_found(struct airoha_ppe *ppe);
+
+static bool airoha_ppe_en7523_bypassed(struct airoha_ppe *ppe);
+
 bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe);
+
+static void airoha_ppe_en7523_restore(struct airoha_ppe *ppe);
 
 static void airoha_ppe_en7523_latch_fault(struct airoha_ppe *ppe,
 					  enum en7523_ppe_fault why);
@@ -1467,8 +1482,22 @@ static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
 	return 0;
 }
 
+static u32 airoha_ppe_en7523_cpu_port(struct airoha_ppe *ppe, int i)
+{
+	unsigned int want = READ_ONCE(en7523_drain_port);
+	u32 fport = FE_PSE_PORT_GDM1 + i;
+	u32 mask = DFT_CPORT_MASK(fport);
+
+	if (want == FE_PSE_PORT_CDM1 || want == FE_PSE_PORT_CDM2)
+		return want;
+
+	return (airoha_fe_rr(ppe->eth, REG_PPE_DFT_CPORT(0, fport)) & mask) >>
+	       __ffs(mask);
+}
+
 static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect)
 {
+	const u32 on_ppe = EN7523_GDM_FQ_ALL(FE_PSE_PORT_PPE1);
 	struct airoha_eth *eth = ppe->eth;
 	int i;
 
@@ -1476,34 +1505,18 @@ static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect
 
 	if (redirect == ppe->en7523_gdm_redirected)
 		return;
-	if (redirect) {
-		unsigned int want = READ_ONCE(en7523_drain_port);
-
-		for (i = 0; i < 2; i++) {
-			u32 fport = FE_PSE_PORT_GDM1 + i;
-			u32 mask = DFT_CPORT_MASK(fport);
-
-			if (want == FE_PSE_PORT_CDM1 || want == FE_PSE_PORT_CDM2)
-				ppe->en7523_gdm_target[i] = want;
-			else
-				ppe->en7523_gdm_target[i] =
-					(airoha_fe_rr(eth, REG_PPE_DFT_CPORT(0, fport)) & mask) >>
-					__ffs(mask);
-		}
-	}
 
 	for (i = 0; i < 2; i++) {
 		u32 reg = REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i);
-		u32 cur = airoha_fe_rr(eth, reg);
+		u32 cur = airoha_fe_rr(eth, reg) & EN7523_GDM_FQ_MASK;
 
 		if (redirect) {
-			ppe->en7523_gdm_saved[i] = cur & EN7523_GDM_FQ_MASK;
-			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
-				      EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i]));
-		} else if ((cur & EN7523_GDM_FQ_MASK) ==
-			   EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i])) {
-			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
-				      ppe->en7523_gdm_saved[i]);
+			ppe->en7523_gdm_target[i] = airoha_ppe_en7523_cpu_port(ppe, i);
+			if (cur == on_ppe)
+				airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
+					      EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i]));
+		} else if (cur == EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i])) {
+			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK, on_ppe);
 		}
 	}
 	/* make the posted writes visible before the next PPE register access */
@@ -1512,6 +1525,23 @@ static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect
 	ppe->en7523_gdm_redirected = redirect;
 	if (redirect && en7523_drain_us)
 		udelay(min(en7523_drain_us, 1000U));
+}
+
+void airoha_ppe_en7523_open_ingress(struct airoha_eth *eth, int gdm_idx)
+{
+	struct airoha_ppe *ppe = eth->ppe;
+	u32 port = FE_PSE_PORT_PPE1;
+	unsigned long flags;
+	int i = gdm_idx - AIROHA_GDM1_IDX;
+
+	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
+	if (ppe->en7523_gdm_redirected) {
+		port = airoha_ppe_en7523_cpu_port(ppe, i);
+		ppe->en7523_gdm_target[i] = port;
+	}
+	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(gdm_idx), EN7523_GDM_FQ_MASK,
+		      EN7523_GDM_FQ_ALL(port));
+	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 }
 
 static void airoha_ppe_en7523_save_regs(struct airoha_ppe *ppe, u32 *val)
@@ -1534,20 +1564,29 @@ static void airoha_ppe_en7523_load_regs(struct airoha_ppe *ppe, const u32 *val)
 		airoha_fe_wr(ppe->eth, en7523_ppe_regs[i], val[i]);
 }
 
-bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe)
+static bool airoha_ppe_en7523_as_found(struct airoha_ppe *ppe)
 {
+	u32 val;
 	int i;
 
 	if (READ_ONCE(ppe->en7523_port_open) ||
-	    READ_ONCE(ppe->en7523_gdm_redirected) ||
-	    airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)) &
-	    (PPE_GLO_CFG_EN_MASK | PPE_GLO_CFG_BUSY_MASK))
+	    READ_ONCE(ppe->en7523_gdm_redirected))
 		return false;
 	if (!ppe->en7523_regs_saved)
-		return true;
-	for (i = 0; i < EN7523_PPE_NUM_REGS; i++) {
-		u32 val = airoha_fe_rr(ppe->eth, en7523_ppe_regs[i]);
+		return true;	/* nothing was changed */
 
+	val = airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0));
+	/* an engine that runs may well be busy */
+	if (!!(val & PPE_GLO_CFG_EN_MASK) != ppe->en7523_boot_engine ||
+	    (!ppe->en7523_boot_engine && val & PPE_GLO_CFG_BUSY_MASK))
+		return false;
+	if (ppe->en7523_boot_engine &&
+	    airoha_fe_rr(ppe->eth, REG_PPE_TB_BASE(0)) != ppe->en7523_boot_tb_base)
+		return false;
+	for (i = 0; i < EN7523_PPE_NUM_REGS; i++) {
+		val = airoha_fe_rr(ppe->eth, en7523_ppe_regs[i]);
+		if (!i)
+			val &= ~(PPE_GLO_CFG_EN_MASK | PPE_GLO_CFG_BUSY_MASK);
 		if (val == ppe->en7523_regs_off[i])
 			continue;
 		dev_warn_ratelimited(ppe->eth->dev,
@@ -1558,6 +1597,45 @@ bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe)
 	}
 
 	return true;
+}
+
+static bool airoha_ppe_en7523_bypassed(struct airoha_ppe *ppe)
+{
+	int i;
+
+	if (READ_ONCE(ppe->en7523_port_open) ||
+	    !READ_ONCE(ppe->en7523_gdm_redirected) ||
+	    airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)) &
+	    (PPE_GLO_CFG_EN_MASK | PPE_GLO_CFG_BUSY_MASK))
+		return false;
+	for (i = 0; i < 2; i++)
+		if ((airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i)) &
+		     EN7523_GDM_FQ_MASK) == EN7523_GDM_FQ_ALL(FE_PSE_PORT_PPE1))
+			return false;
+
+	return true;
+}
+
+bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe)
+{
+	return airoha_ppe_en7523_as_found(ppe) || airoha_ppe_en7523_bypassed(ppe);
+}
+
+static void airoha_ppe_en7523_restore(struct airoha_ppe *ppe)
+{
+	lockdep_assert_held(&ppe->en7523_gate_lock);
+	if (!ppe->en7523_regs_saved)
+		return;
+	airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_off);
+	/* a stopped engine goes on pointing at a zeroed table of ours */
+	if (ppe->en7523_boot_engine) {
+		airoha_fe_wr(ppe->eth, REG_PPE_TB_BASE(0),
+			     ppe->en7523_boot_tb_base);
+		airoha_fe_set(ppe->eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
+	}
+	/* engine first, ingress last */
+	wmb();
+	airoha_ppe_en7523_gdm_redirect(ppe, false);
 }
 
 static void airoha_ppe_en7523_latch_fault(struct airoha_ppe *ppe,
@@ -1582,8 +1660,15 @@ static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
 	 */
 	if (ppe->en7523_port_open)
 		return;
-	if (on)
+	if (on) {
 		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_on);
+		/* the table it was found with may be back in there */
+		airoha_fe_wr(eth, REG_PPE_TB_BASE(0), ppe->foe_dma +
+			     airoha_ppe_get_total_sram_num_entries(ppe) *
+			     sizeof(struct airoha_foe_entry));
+	} else {
+		ppe->en7523_at_rest = false;
+	}
 
 	/* aging bits are what hw_init programs; setting them again is a no-op
 	 * when they are already set, so restoring is unconditional
@@ -1638,7 +1723,8 @@ bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
 
 bool airoha_ppe_en7523_running(struct airoha_ppe *ppe)
 {
-	return airoha_ppe_en7523_engine_on(ppe) &&
+	return READ_ONCE(ppe->en7523_ready) &&
+	       airoha_ppe_en7523_engine_on(ppe) &&
 	       !READ_ONCE(ppe->en7523_port_open) &&
 	       !READ_ONCE(ppe->en7523_quiesced) &&
 	       !READ_ONCE(ppe->en7523_fault);
@@ -1653,6 +1739,10 @@ static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
 
 	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
 	ppe->en7523_quiesce_gen++;
+	if (ppe->en7523_at_rest) {
+		spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+		return;
+	}
 	WRITE_ONCE(ppe->en7523_quiesced, true);
 	airoha_ppe_en7523_engine_write(ppe, false);
 	/* under gate_lock: airoha_ppe_deinit() sets dead under it too and
@@ -2093,6 +2183,7 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 
 	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
 	gen = ++ppe->en7523_quiesce_gen;
+	ppe->en7523_at_rest = false;
 	WRITE_ONCE(ppe->en7523_quiesced, true);
 	airoha_ppe_en7523_engine_write(ppe, false);
 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
@@ -2196,17 +2287,29 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 				      msecs_to_jiffies(EN7523_PPE_AUDIT_MS));
 		resumed = true;
 	}
-	/* engine left off: back to the v1.2.0 state (PPE1 ingress, EN=0) */
-	if (!resumed) {
+	/* Left off: back to what was found. Not with an engine that was found
+	 * running when it is not known what the tables hold: it stays stopped and
+	 * the ingress stays on the CPU ports, until a reboot.
+	 */
+	if (!resumed && !ppe->en7523_fault) {
+		airoha_ppe_en7523_restore(ppe);
+		if (airoha_ppe_en7523_as_found(ppe)) {
+			/* A stop request that came during this flush has queued
+			 * its own; one that comes now has nothing to stop.
+			 */
+			ppe->en7523_at_rest = true;
+		} else {
+			why = EN7523_FAULT_REGS;
+			airoha_ppe_en7523_latch_fault(ppe, why);
+			airoha_ppe_en7523_engine_write(ppe, false);
+			err = -EIO;
+		}
+	} else if (!resumed && !ppe->en7523_boot_engine) {
+		airoha_ppe_en7523_restore(ppe);
+	} else if (!resumed) {
 		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_off);
-		airoha_ppe_en7523_gdm_redirect(ppe, false);
 	}
 	sw_path = !resumed && airoha_ppe_en7523_sw_path(ppe);
-	if (!why && !resumed && !sw_path) {
-		why = EN7523_FAULT_REGS;
-		airoha_ppe_en7523_latch_fault(ppe, why);
-		err = -EIO;
-	}
 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 
 	atomic64_inc(&ppe->en7523_stats.flush_runs);
@@ -2375,7 +2478,7 @@ static int airoha_ppe_en7523_sync_flush(void)
 	 */
 	mutex_lock(&flow_offload_mutex);
 	ppe = READ_ONCE(en7523_ppe);
-	/* Never initialised: PPE engine off since FE reset (v1.2.0 state) */
+	/* Never set up: the hardware is as it was found, nothing of ours in it */
 	if (ppe && READ_ONCE(ppe->en7523_ready)) {
 		mutex_lock(&ppe->en7523_flush_mutex);
 		err = airoha_ppe_en7523_flush(ppe);
@@ -2623,8 +2726,17 @@ static int airoha_ppe_en7523_setup(struct airoha_eth *eth)
 	err = airoha_ppe_en7523_alloc_tables(ppe);
 	if (err)
 		return err;
-	/* what to go back to when the PPE is off */
+	/* What to go back to when the PPE is off. The engine is found running, with
+	 * all the traffic going through it: stop it before its registers and its
+	 * table are changed.
+	 */
+	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
 	airoha_ppe_en7523_save_regs(ppe, ppe->en7523_regs_off);
+	ppe->en7523_boot_tb_base = airoha_fe_rr(eth, REG_PPE_TB_BASE(0));
+	ppe->en7523_boot_engine = airoha_ppe_en7523_engine_on(ppe);
+	airoha_ppe_en7523_engine_write(ppe, false);
+	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+	airoha_ppe_en7523_wait_idle(ppe);
 	airoha_ppe_hw_init(ppe);	/* leaves the engine off */
 	airoha_ppe_en7523_save_regs(ppe, ppe->en7523_regs_on);
 	ppe->en7523_regs_saved = true;
@@ -2690,12 +2802,18 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
 		if (!airoha_ppe_en7523_wait_idle(eth->ppe) ||
 		    airoha_ppe_en7523_busy(eth->ppe))
 			en7523_foe_buf.leak = true;
-		spin_lock_irq(&eth->ppe->en7523_gate_lock);
-		airoha_ppe_en7523_gdm_redirect(eth->ppe, false);
-		spin_unlock_irq(&eth->ppe->en7523_gate_lock);
 	}
 	cancel_work_sync(&eth->ppe->en7523_flush_work);
 	cancel_delayed_work_sync(&eth->ppe->en7523_audit_work);
+	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready)) {
+		/* the next probe finds what this one found */
+		spin_lock_irq(&eth->ppe->en7523_gate_lock);
+		if (!en7523_foe_buf.leak && !eth->ppe->en7523_at_rest &&
+		    (!READ_ONCE(eth->ppe->en7523_fault) ||
+		     !eth->ppe->en7523_boot_engine))
+			airoha_ppe_en7523_restore(eth->ppe);
+		spin_unlock_irq(&eth->ppe->en7523_gate_lock);
+	}
 
 	rhashtable_destroy(&eth->ppe->l2_flows);
 	rhashtable_destroy(&eth->flow_table);

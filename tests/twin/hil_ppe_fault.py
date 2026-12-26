@@ -12,6 +12,8 @@ the connection when HW NAT is tried on a PPE whose SRAM port behaves like PORT?
   timeout, timeout-table, timeout-both, dead
           not even the writes at probe are answered: locked from the boot on
 
+--boot-en the engine runs from the boot on and both GDMs send to it, as read on hardware; a
+          packet that is sent to it while it is stopped is lost (that part is a guess)
 --rc3     negative control: v1.3.0-rc3. With timeout-read it must show the state read on
           hardware, with timeout-table-late nearly the same after the next wipe; with the last group it does not start at all, so those
           are not what the hardware does
@@ -32,17 +34,20 @@ ap = argparse.ArgumentParser()
 for o in ("qemu", "olt", "kernel", "dtb", "nand", "port"):
     ap.add_argument("--" + o, required=True)
 ap.add_argument("--rc3", action="store_true")
+ap.add_argument("--boot-en", action="store_true")
 a = ap.parse_args()
 a.one_port = True
 init = gf.Full.__init__
-gf.Full.__init__ = lambda s, a_, x=(): init(s, a_, [*x, "-global", "en7523-eth.ppe-sram-stopped=" + a.port])
+gf.Full.__init__ = lambda s, a_, x=(): init(s, a_, [*x, "-global", "en7523-eth.ppe-sram-stopped=" + a.port,
+                                                       "-global", "en7523-eth.ppe-boot-en=" + ("on" if a.boot_en else "off")])
 errs = []
 ok = lambda c, w: (print("  %s %s" % ("ok  " if c else "BAD ", w), flush=True), hf.expect(errs, c, w))
 g, wan, olt, p, o5 = gf.bring_up(a, accel=False)
 KEYS = ("engine", "quiesced", "fault", "bound", "bound_gpon_upstream", "last_stale", "flush_verify_fail", "wipe_retry", "flushed_entries")
 ENV = "GW040NS_ACCEL_OMCICTL=/tmp/omcictl "
 seq = [0]
-PROBE = ("timeout", "timeout-table", "timeout-both", "dead")
+# with the engine running at boot the port answers at probe in all of them but these
+PROBE = ("dead",) if a.boot_en else ("timeout", "timeout-table", "timeout-both", "dead")
 
 
 class Done(Exception):
@@ -165,6 +170,11 @@ try:
         ok("RC=1" in r and "tc filters on pppoe-wan ingress" in r, "preflight refuses a real filter")
         g.sh("tc filter del dev pppoe-wan ingress")
 
+    if not a.rc3:
+        ok(g.stats()["engine"] == a.boot_en and g.stats()["sw_path"] == 1, "never set up: engine as at boot, software path")
+        out, rc, sec, good, n = busy("gw040ns-ppe-diag path %s" % hf.CIP)
+        ok(rc == "0" and good >= n - 2, "path: rc=%s, %d of %d answered while the PPE is passed by: %s" % (rc, good, n, out.strip().split("\n")[-1]))
+        ok("RC=0" in g.sh("gw040ns-accel disable; echo RC=$?", 60), "disable before the first enable")
     g.sh("dmesg -c >/dev/null")
     out, rc, sec, good, n = enable(600)
     print("      enable: rc=%s, %.0f s, %d of %d answered: %s" % (rc, sec, good, n, out.strip().split("\n")))
@@ -188,7 +198,9 @@ try:
             ok(fw() == "1 1 Y" or fw() == "1 1 1", "rc3: hw=1 on flash, switch on: %s" % fw())
             t0 = time.time(); g.sh("cat %s >/dev/null" % hf.DBG)
             print("      one read of the status: %.1f s, %s kernel lines so far" % (time.time() - t0, g.val("dmesg | wc -l")))
-            print("      traffic afterwards: %d of %d answered, %d by the PPE" % traffic("", 30))
+            r = traffic("", 30)
+            print("      traffic afterwards: %d of %d answered, %d by the PPE" % r)
+            ok((r[0] == 0) == a.boot_en, "rc3: the connection is " + ("lost, as on hardware" if a.boot_en else "still there"))
             out, rc, sec, good, n = busy("gw040ns-accel disable")
             print("      disable: rc=%s, %.0f s, %d of %d answered: %s" % (rc, sec, good, n, out.strip().split("\n")[1:3]))
             ok(rc != "0", "rc3: disable fails")
@@ -212,11 +224,16 @@ try:
         r = g.sh(ENV + "gw040ns-accel validate; echo RC=$?", 90)
         ok("Bound HW flows: %d" % s["bound"] in r or "[PASS] Bound HW flows" in r, "validate counts them")
         services("with HW NAT")
+        # every flow goes and has to come back
+        out, rc, sec, good, n = busy("fw4 reload; sleep 2")
+        ok(good >= n - 3, "firewall reload: %d of %d answered" % (good, n))
+        g.pump(5); traffic("HW NAT after the reload", 60, ppe=True)
         ok("kept on" in g.sh("gw040ns-accel keep"), "keep")
         out, rc, sec, good, n = busy("gw040ns-accel disable")
         ok(rc == "0", "disable: rc=%s, %.0f s, %d of %d answered" % (rc, sec, good, n))
         s = state()
-        ok(s["engine"] == 0 and s["sw_path"] == 1 and s["bound"] == 0 and s["fault"] == 0 and fw().startswith("0 0"), "off, registers as before, firewall on software")
+        ok(s["engine"] == a.boot_en and s["running"] == 0 and s["sw_path"] == 1 and s["bound"] == 0 and s["fault"] == 0 and fw().startswith("0 0"),
+           "off, engine and registers as before, firewall on software")
         traffic("after disable", ppe=False)
         # nobody says keep; and the kernel side goes away under the watcher
         enable(12)
@@ -224,7 +241,7 @@ try:
         t0 = time.time()
         while time.time() - t0 < 90 and not fw().startswith("0 0"):
             g.pump(2)
-        ok(fw().startswith("0 0") and g.stats()["engine"] == 0, "the trial ended by itself")
+        ok(fw().startswith("0 0") and g.stats()["engine"] == a.boot_en and g.stats()["running"] == 0, "the trial ended by itself")
         enable(600); g.sh("echo 0 > %s/en7523_hw_offload" % hf.P)
         t0 = time.time()
         while time.time() - t0 < 90 and not fw().startswith("0 0"):

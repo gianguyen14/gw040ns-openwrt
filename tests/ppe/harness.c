@@ -41,6 +41,14 @@ static bool sram_timeout, busy_stuck, sram_silent, learn_always;
 enum { PORT_ALWAYS, PORT_NEEDS_EN, PORT_READ_NEEDS_EN, PORT_NEEDS_TABLE, PORT_NEEDS_BOTH, PORT_MODES };
 static int port_mode = PORT_NEEDS_BOTH;
 static int port_refused;
+/* As read on the modem: the engine runs from the boot on, on a table that is not the
+ * driver's, and the ingress of both GDMs is on the PPE. A packet that is sent to a
+ * stopped PPE counts as lost: the moments in which that can happen are counted. */
+#define BOOT_TB 0x01234000
+#define ON_PPE 0x4444
+static bool boot_engine;
+static int black_hole;
+static u32 gdm(int i) { return reg[REG_GDM_FWD_CFG(1 + i) / 4] & 0xffff; }
 static bool port_dead(u32 v)
 {
 	bool en = reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK;
@@ -56,6 +64,7 @@ static bool port_dead(u32 v)
 }
 struct wb { u64 due; u32 dma; int slot; u32 w[W]; struct wb *next; } *wbs;
 static int landed;
+static struct airoha_ppe *ppe;
 static void (*sleep_hook)(void);
 static int advance_skip;	/* sleeps before sleep_hook is called */
 
@@ -100,6 +109,8 @@ static void advance(u64 us)
 		if (!sram[9][0])
 			sram[9][0] = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_UNBIND);
 	}
+	if (ppe && ppe->en7523_gate_lock.held)
+		return;		/* the other side waits for the lock */
 	if (sleep_hook && advance_skip) {
 		advance_skip--;
 	} else if (sleep_hook) {
@@ -141,6 +152,9 @@ static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 v)
 		v |= PPE_SRAM_CTRL_ACK_MASK;
 	}
 	reg[off / 4] = v;
+	if (boot_engine && !(reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK) &&
+	    (gdm(0) == ON_PPE || gdm(1) == ON_PPE))
+		black_hole++;
 }
 
 /* ---- the driver around the gate ---- */
@@ -150,7 +164,6 @@ static const struct airoha_eth_soc_data soc = { en7523, 1, N_SRAM, 16384, 4 };
 static struct airoha_gdm_dev lan_dev, pon_dev = { AIROHA_PRIV_F_XPON_MANAGED };
 static struct airoha_gdm_port gdm1 = { { &lan_dev } }, gdm2 = { { &pon_dev } };
 static struct airoha_eth eth = { .dev = &dev, .soc = &soc, .ports = { &gdm1, &gdm2 }, .state = 1 << DEV_STATE_REGISTERED };
-static struct airoha_ppe *ppe;
 static struct airoha_flow_table_entry *offer;	/* flow the next packet belongs to */
 static int nflows;
 #ifdef OLD_DRIVER
@@ -190,8 +203,9 @@ static void *walk_next(struct rhashtable_iter *i)
 #endif
 }
 
-static bool engine(void) { return airoha_fe_rr(&eth, REG_PPE_GLO_CFG(0)) & PPE_GLO_CFG_EN_MASK; }
 static u32 tb(void) { return airoha_fe_rr(&eth, REG_PPE_TB_BASE(0)); }
+/* runs on a table of the driver, not just as it was found */
+static bool engine(void) { return airoha_fe_rr(&eth, REG_PPE_GLO_CFG(0)) & PPE_GLO_CFG_EN_MASK && tb() != BOOT_TB; }
 static void works(void)
 {
 	if (ppe->en7523_flush_work.pending) {
@@ -216,6 +230,7 @@ static void pass(u64 ms)	/* time passes and the work queue runs */
 
 /* values that are not the driver's, to see that it puts them back */
 #define TB_CFG_RESET 0x00400001
+#define GLO_RESET (0x400 | boot_engine)
 static void setup_raw(void)
 {
 	while (wbs) { struct wb *w = wbs; wbs = w->next; free(w); }
@@ -229,12 +244,18 @@ static void setup_raw(void)
 	ppe->eth = &eth; eth.ppe = ppe; en7523_ppe = ppe;
 	ppe->foe_flow = calloc(N_SRAM + 16384, sizeof(*ppe->foe_flow));
 	ppe->foe = airoha_ppe_en7523_foe_alloc(&dev, TABLE_BYTES, &ppe->foe_dma);
-	en7523_hw_offload = true; en7523_drain = 0; en7523_age_off = 0;
+	en7523_hw_offload = true; en7523_age_off = 0;
 #ifndef OLD_DRIVER
 	en7523_sram = 0;
 #endif
 	reg[REG_PPE_TB_CFG(0) / 4] = TB_CFG_RESET;
-	reg[REG_PPE_GLO_CFG(0) / 4] = 0x400;
+	reg[REG_PPE_GLO_CFG(0) / 4] = GLO_RESET;
+	reg[REG_PPE_TB_BASE(0) / 4] = boot_engine ? BOOT_TB : 0;
+	reg[REG_GDM_FWD_CFG(1) / 4] = 0x07f00000 | ON_PPE;
+	reg[REG_GDM_FWD_CFG(2) / 4] = 0x17f10000 | ON_PPE;
+	airoha_fe_rmw(&eth, REG_PPE_DFT_CPORT(0, FE_PSE_PORT_GDM1), DFT_CPORT_MASK(FE_PSE_PORT_GDM1), FE_PSE_PORT_CDM1 << __ffs(DFT_CPORT_MASK(FE_PSE_PORT_GDM1)));
+	airoha_fe_rmw(&eth, REG_PPE_DFT_CPORT(0, FE_PSE_PORT_GDM2), DFT_CPORT_MASK(FE_PSE_PORT_GDM2), FE_PSE_PORT_CDM2 << __ffs(DFT_CPORT_MASK(FE_PSE_PORT_GDM2)));
+	black_hole = 0;
 	nflows = 0;
 }
 /* the first start, as the driver under test does it */
@@ -414,7 +435,7 @@ static void t_port_dead(void)
 	s = look();
 	CHECK(!s.engine && s.fault && !s.stale && !s.bound && s.sw && !en7523_hw_offload);
 	CHECK(ppe->en7523_fault_reason == EN7523_FAULT_SRAM_PORT && ppe->en7523_last_unread == N_SRAM);
-	CHECK(reg[REG_PPE_TB_CFG(0) / 4] == TB_CFG_RESET && reg[REG_PPE_GLO_CFG(0) / 4] == 0x400);
+	CHECK(reg[REG_PPE_TB_CFG(0) / 4] == TB_CFG_RESET && (boot_engine ? !(reg[REG_PPE_GLO_CFG(0) / 4] & 1) && !gdm(0) && gdm(1) == 0x5555 : reg[REG_PPE_GLO_CFG(0) / 4] == 0x400));
 	CHECK(airoha_ppe_en7523_sync_flush() == -EIO && look().sw);
 	sram_timeout = false;			/* locked all the same */
 	switch_on(); CHECK(airoha_ppe_en7523_engine_resume() == -EIO && !engine());
@@ -546,6 +567,42 @@ static void t_window_write(void)
 		/* the first one comes within the settle time, that is what it is for */
 		CHECK(ms[i] < 20 ? engine() && stat(wipe_retry) : ppe->en7523_fault && !engine());
 	}
+}
+/* off is off as it was found, engine and table included, however often */
+static void t_as_found(void)
+{
+	u32 before[ARRAY_SIZE(reg)];
+
+	setup_raw(); memcpy(before, reg, sizeof(reg));
+	CHECK(look().sw);
+	for (int i = 0; i < 3; i++) {
+		switch_on(); CHECK(!start() && engine() && gdm(0) == ON_PPE && gdm(1) == ON_PPE);
+		CHECK(!look().sw);
+		bind(flow(), SLOT); packet(SLOT, i == 2 ? 3000 : 5);
+		en7523_hw_offload = false; CHECK(!airoha_ppe_en7523_sync_flush() && look().sw);
+		for (unsigned r = 0; r < sizeof(reg); r += 4)
+			if (reg[r / 4] != before[r / 4] && (boot_engine || r != REG_PPE_TB_BASE(0)) && (r < REG_PPE_RAM_CTRL(0) || r > REG_PPE_RAM_ENTRY(0, W))) {
+				printf("  0x%x: %08x, was %08x\n", r, reg[r / 4], before[r / 4]); fails++;
+			}
+		/* a link event finds nothing to stop; a write that comes late, no table in use */
+		airoha_ppe_en7523_quiesce(ppe);
+		CHECK(!ppe->en7523_flush_work.pending && look().sw);
+		pass(4000); CHECK(!packet(SLOT, -1) && !engine());
+	}
+	CHECK(!black_hole);
+}
+/* a port that is closed and opened while the PPE is stopped, and after */
+static void t_open_stopped(void)
+{
+	setup_raw(); reg[REG_GDM_FWD_CFG(2) / 4] = 0x17f1ffff;	/* closed */
+	sram_timeout = true; CHECK(start() == -EIO);
+	CHECK(!engine() && gdm(1) == 0xffff);
+	airoha_ppe_en7523_open_ingress(&eth, 2); airoha_ppe_en7523_open_ingress(&eth, 1);
+	if (boot_engine)
+		CHECK(gdm(0) == 0 && gdm(1) == 0x5555 && look().sw);
+	setup(); airoha_ppe_en7523_open_ingress(&eth, 2);
+	CHECK(gdm(1) == ON_PPE);
+	CHECK(!black_hole);
 }
 static void t_not_registered(void)
 {
@@ -781,6 +838,9 @@ static void t_remove_during_flush(void)
 	CHECK(!engine());
 	pass(2000);
 	CHECK(!engine());
+	/* cancel_work_sync() of the shim cannot wait for the flush below it, so that
+	 * one ran on after the registers were put back */
+	black_hole = 0;
 }
 static void t_busy_stuck(void)
 {
@@ -871,6 +931,8 @@ int main(int argc, char **argv)
 		{ "never left alone: enable fails without a fault", t_never_quiet },
 		{ "engine learns while the port is open", t_learns },
 		{ "late write from the time the port was open", t_window_write },
+		{ "off is as it was found", t_as_found },
+		{ "a port is opened while the PPE is stopped", t_open_stopped },
 		{ "enable without a registered device", t_not_registered },
 #endif
 		{ "bind, wipe, bind again", t_normal },
@@ -899,12 +961,22 @@ int main(int argc, char **argv)
 
 	quiet = !getenv("VERBOSE");
 	setbuf(stdout, NULL);
-	for (unsigned i = 0; i < ARRAY_SIZE(t); i++) {
+	for (unsigned k = 0; k < 2 * ARRAY_SIZE(t); k++) {
+		unsigned i = k % ARRAY_SIZE(t);
+
+		if (!i)
+			printf("-- engine %s at boot\n", k ? "running, as on the modem" : "stopped");
+		boot_engine = k >= ARRAY_SIZE(t);
 		fails = landed = 0; cur = t[i].name;
 #ifdef OLD_PORT
 		port_mode = PORT_ALWAYS;	/* the old driver starts with no other */
 #endif
 		setup(); t[i].fn();
+#ifdef NEW_DRIVER
+		CHECK(!black_hole);
+#endif
+		if (black_hole && !quiet)
+			printf("    ingress on a stopped PPE\n");
 		printf("%s %s\n", fails ? "FAIL" : "ok  ", t[i].name);
 		bad += fails;
 	}

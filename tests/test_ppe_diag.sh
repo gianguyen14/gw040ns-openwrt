@@ -44,5 +44,24 @@ mk rootfs N 0 1 0;            check "engine left running: FAIL" 1 "engine not st
 mk rootfs N 0 0 1;            check "fault after run: FAIL" 1 "fault latched" busy
 mk rootfs N 0 0 0; : > "$D/params/en7523_hw_offload"; check "offload state unreadable: refused" 1 "must be off" busy
 
+mk rootfs N 0 1 0; echo "engine_at_boot 1" >> "$D/res"; check "engine found running, left running" 0 "" busy
+mk rootfs N 0 0 0; echo "engine_at_boot 1" >> "$D/res"; check "engine found running, left stopped: FAIL" 1 "engine not stopped" busy
+
+# path: ping answers a, b, c of 4 before, during and after
+pcheck() {	# name want_rc pattern sw_path a b c
+	mk overlay N 0 0 0; printf 'gdm1_fwd 1 -> 2 -> 1\nsw_path %s\n' "$4" > "$D/res"; mkdir "$D/bin"
+	printf '%s\n' "$5" "$6" "$7" > "$D/n"
+	printf '#!/bin/sh\nn=$(head -n 1 %s/n); sed -i 1d %s/n; echo "4 packets transmitted, $n packets received, 0%% packet loss"\n' "$D" "$D" > "$D/bin/ping"
+	printf '#!/bin/sh\n:\n' > "$D/bin/sleep"; chmod +x "$D/bin/ping" "$D/bin/sleep"
+	PATH="$D/bin:$PATH" check "path: $1" "$2" "$3" path 192.0.2.1
+}
+pcheck "connection stays" 0 "^PASS" 1 4 4 4
+pcheck "no answer past the PPE: FAIL, do not enable" 1 "do NOT enable" 1 4 0 4
+pcheck "ingress not put back: FAIL" 1 "not put back" 0 4 4 4
+pcheck "nothing answers to begin with: refused" 1 "does not answer now" 1 0 0 0
+pcheck "nothing afterwards: FAIL" 1 "no connection afterwards" 1 4 4 0
+mk overlay N 0 0 0; check "path: without a host" 1 "needs a HOST" path
+mk overlay Y 0 0 0; check "path: HW NAT on" 1 "is on" path 192.0.2.1
+
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

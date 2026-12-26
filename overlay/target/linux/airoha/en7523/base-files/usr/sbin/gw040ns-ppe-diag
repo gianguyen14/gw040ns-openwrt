@@ -8,10 +8,17 @@
 #   gw040ns-ppe-diag sram   wipe, read back and self-test of the table
 #   gw040ns-ppe-diag busy   the same, plus BUSY samples around PPE_GLO_CFG.EN
 #
+#   gw040ns-ppe-diag path HOST
+#                           not only for the RAM-boot image, and with GPON up: do
+#                           the packets still get through when they pass the PPE by,
+#                           as they do while it is stopped? Pings HOST during 5 s of
+#                           that; the kernel ends it by itself. Do this before the
+#                           first "gw040ns-accel enable".
+#
 # What it does: initialises the PPE tables if needed, wipes and verifies the
 # whole FOE table, then (busy only) sets EN for about 20 ms with the verified
 # empty table, clears it, and wipes and verifies again. The engine ends
-# stopped. There is no traffic offload and no packet is bound.
+# stopped, or running if it was found running. There is no traffic offload and no packet is bound.
 # What it does not do: it cannot show write-back behaviour (no bound flow).
 #
 # Refuses unless ALL of these hold:
@@ -30,10 +37,30 @@ SYSMOD=${GW040NS_PPE_SYSMOD:-/sys/module}
 die() { echo "gw040ns-ppe-diag: refused: $*" >&2; exit 1; }
 
 cmd=$1
-case "$cmd" in port|sram|busy) ;; *) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+case "$cmd" in port|sram|busy|path) ;; *) sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 
 mountpoint -q /sys/kernel/debug 2>/dev/null || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 [ -w "$DIAG" ] || die "$DIAG not writable (kernel without 950-40 exp4, or debugfs missing)"
+
+if [ "$cmd" = path ]; then
+	host=$2
+	[ -n "$host" ] || die "path needs a HOST to ping"
+	case "$(cat "$PARAMS/en7523_hw_offload" 2>/dev/null)" in N|0) ;; *) die "HW NAT is on or unknown" ;; esac
+	got() { ping -c 4 -W 1 "$host" 2>/dev/null | sed -n 's/.* \([0-9]*\) packets received.*/\1/p'; }
+	b=$(got); [ "${b:-0}" -ge 3 ] || die "$host does not answer now (${b:-0} of 4)"
+	echo "gw040ns-ppe-diag: packets pass the PPE by for 5 s"
+	(echo "path 5" > "$DIAG") 2>/dev/null &
+	pid=$!; sleep 1; d=$(got); wait "$pid"; rc=$?
+	a=$(got)
+	[ "$rc" = 0 ] || { echo "gw040ns-ppe-diag: the kernel refused" >&2; exit 1; }
+	cat "$RES"
+	echo "answered: before $b/4, past the PPE ${d:-0}/4, after ${a:-0}/4"
+	[ "$(awk '$1 == "sw_path" {print $2}' "$RES")" = 1 ] || { echo "gw040ns-ppe-diag: FAIL: ingress not put back, reboot" >&2; exit 1; }
+	[ "${d:-0}" -ge 3 ] || { echo "gw040ns-ppe-diag: FAIL: do NOT enable HW NAT, the connection would break while the PPE is stopped" >&2; exit 1; }
+	[ "${a:-0}" -ge 3 ] || { echo "gw040ns-ppe-diag: FAIL: no connection afterwards, reboot" >&2; exit 1; }
+	echo "PASS: the connection stays while the PPE is passed by"
+	exit 0
+fi
 
 root=$(awk '$2 == "/" {t = $3} END {print t}' "$MOUNTS")
 case "$root" in rootfs|tmpfs|ramfs) ;; *) die "root filesystem is '${root:-unknown}', not RAM: this is not a RAM-boot image" ;; esac
@@ -47,7 +74,7 @@ case "$off" in N|0) ;; *) die "en7523_hw_offload is '${off:-unreadable}', must b
 # "port" is for finding out why the port made the PPE lock itself
 [ "$cmd" = port ] || [ "$(awk '$1 == "fault" {print $2}' "$DBG" 2>/dev/null)" != 1 ] || die "PPE fault latched; reboot"
 
-echo "gw040ns-ppe-diag: running '$cmd' (engine ends stopped; reboot to roll back)"
+echo "gw040ns-ppe-diag: running '$cmd' (engine ends stopped, or as it was at boot; reboot to roll back)"
 if ! echo "$cmd" > "$DIAG"; then
 	echo "gw040ns-ppe-diag: the kernel refused or the gate failed:" >&2
 	cat "$RES" >&2
@@ -55,6 +82,7 @@ if ! echo "$cmd" > "$DIAG"; then
 fi
 cat "$RES"
 f=$(awk '$1 == "engine_on_at_end" {print $2}' "$RES")
-[ "$f" = 0 ] || { echo "gw040ns-ppe-diag: FAIL: engine not stopped at the end" >&2; exit 1; }
+b=$(awk '$1 == "engine_at_boot" {print $2}' "$RES")
+[ "$f" = "${b:-0}" ] || { echo "gw040ns-ppe-diag: FAIL: engine not stopped at the end" >&2; exit 1; }
 [ "$cmd" = port ] || [ "$(awk '$1 == "fault" {print $2}' "$RES")" = 0 ] || { echo "gw040ns-ppe-diag: FAIL: fault latched" >&2; exit 1; }
 exit 0
