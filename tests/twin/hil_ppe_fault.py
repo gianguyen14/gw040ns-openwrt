@@ -18,6 +18,7 @@ the connection when HW NAT is tried on a PPE whose SRAM port behaves like PORT?
           tried: unicast on the PPE, the rest partly not, one class closed
 --plain-twin  the twin with its patches 0001 to 0013 and nothing else: ports works, timeout,
           timeout-read, timeout-table and timeout-both only
+--en-survives  with --plain-twin: the twin has its patch 0014 too, and keeps EN over the FE reset itself
 --rc3     negative control: v1.3.0-rc3. With timeout-read it must show the state read on
           hardware, with timeout-table-late nearly the same after the next wipe; with the last group it does not start at all, so those
           are not what the hardware does
@@ -42,10 +43,11 @@ ap.add_argument("--rc3", action="store_true")
 ap.add_argument("--boot-en", action="store_true")
 ap.add_argument("--mixed", action="store_true")
 ap.add_argument("--plain-twin", action="store_true")
+ap.add_argument("--en-survives", action="store_true")
 a = ap.parse_args()
 a.one_port = True
 init = gf.Full.__init__
-a.keep_en = a.boot_en and a.plain_twin
+a.keep_en = a.boot_en and a.plain_twin and not a.en_survives
 props = hf.port_props(a.port, a.boot_en, not a.plain_twin)
 gf.Full.__init__ = lambda s, a_, x=(): init(s, a_, [*x, *props])
 errs = []

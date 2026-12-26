@@ -127,7 +127,9 @@ Trên QEMU với patch 0001 đến 0013 **nguyên bản**, không thêm gì:
 | 18 bài test ảnh của rc3 | đạt; `late_wb` FAIL ở lượt đầu vì tiêu chí, chạy lại PASS (xem dưới) |
 
 0013 xóa `EN` khi driver reset lõi FE, nên `ppe-boot-en` của nó hết tác dụng khi driver đã khởi động. Log trên modem ghi `engine_at_boot 1` ở đúng chỗ đó.
-Với 0013 nguyên bản, bài test đặt lại `EN` từ bên ngoài ngay sau lệnh reset.
+Với 0013 nguyên bản, bài test đặt lại `EN` từ bên ngoài ngay sau lệnh reset. Patch 0014 của twin đã sửa
+điểm này. Trên QEMU 0001 đến 0014 nguyên bản, không can thiệp `EN`: `timeout`, `works` hỗn hợp và `timeout-read` hỗn hợp đều PASS, 0 gói mất; test2 với
+cấu hình hỗn hợp vẫn FAIL (5 gói mất, có lớp gói còn trỏ vào PPE đã dừng). 0013 và 0014 coi cổng đóng là `7`; driver dùng `0xf` (`FE_PSE_PORT_DROP`), `7` là CDM4.
 
 Trên 0013 cộng `tests/twin/qemu-ppe-learn.patch` (thêm các kiểu lỗi, giữ `EN` qua reset, cổng đóng là `0xf`). "Hỗn hợp" là `GDM1=07f04000`, `GDM2=17f1455f`:
 
