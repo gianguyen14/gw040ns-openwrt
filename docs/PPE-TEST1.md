@@ -91,11 +91,14 @@ Tất cả là `MODEL-TESTED`. Cột "rc3" là đối chứng âm: ảnh hoặc 
 | Reboot và mất điện khi `hw=1` (`hil_ppe_reboot.py`) | `hw=1` còn nguyên | luôn về 0 |
 | Nâng cấp từ rc3 với `hw=1` trên flash (`hil_sysupgrade.py --hwnat`) | - | về 0 ngay lần boot đầu, giữ cấu hình |
 | `gw040ns-ppe-diag port` trên ảnh RAM-boot (`hil_ppe_diag.py`) | - | phân biệt đúng các kiểu cổng |
-| 18 bài test ảnh của rc3 (GPON, OMCI, PLOAM, overlay, WED, nâng cấp, hạ cấp về rc3…) | đạt | đạt 18 |
+| 18 bài test ảnh của rc3 (GPON, OMCI, PLOAM, overlay, WED, nâng cấp, hạ cấp về rc3…) | đạt | đạt 18, `late_wb` sau khi đổi tiêu chí (xem dưới) |
 | 27 bài test mã nguồn | đạt | đạt 27 |
 
-Hai lưu ý. `hil_late_wb.py` được sửa cách nhận biết thời điểm ghi trễ, vì SRAM giờ được xóa trước lần
-dừng cuối; kết quả nay lấy từ bộ đếm của driver. Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang,
+Hai lưu ý. **`hil_late_wb.py` ban đầu FAIL ở mốc trễ 5 ms trên chính ảnh này và chỉ đạt sau khi tiêu chí chấm được đổi**; ảnh không đổi.
+Bài cũ suy ra "ghi trước hay sau khi xóa" từ thứ tự ghi thanh ghi, và đòi khóa PPE nếu ghi sau. SRAM giờ được xóa
+trước lần dừng cuối nên thứ tự đó không còn nói lên điều này. Tiêu chí mới dùng bộ đếm của driver: ở 5 ms lần ghi trễ phải bị phát hiện
+trong thời gian chờ và bị xóa lại (`late_writeback=1`, không còn entry nào BIND), bật lại được; ở 2500 và 4000 ms vẫn phải khóa PPE như cũ.
+Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang,
 vì phần quang của twin luôn báo động; preflight trong ảnh không đổi.
 
 So với ảnh rc3 đã phát hành: cùng danh sách gói, mọi module kernel (kể cả Wi-Fi và GPON) giống từng byte; khác ở
