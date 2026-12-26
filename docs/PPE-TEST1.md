@@ -77,9 +77,38 @@ Driver, patch `950-90`:
 
 ## 3. Kết quả kiểm thử (mô phỏng)
 
-@@RESULTS@@
+Tất cả là `MODEL-TESTED`. Cột "rc3" là đối chứng âm: ảnh hoặc driver rc3 không sửa gì.
 
-QEMU không cho biết tốc độ thật, không có Wi-Fi, và không chứng minh cổng SRAM của chip hoạt động ra sao.
+| Kiểm thử | rc3 | bản này |
+|---|---|---|
+| Driver thật với mô hình thanh ghi (`test_ppe_gate_source.sh`), cổng SRAM kiểu lỗi trên modem | hỏng: 512 "stale", disable lỗi | đạt, kể cả 600 chuỗi ngẫu nhiên |
+| Script `gw040ns-accel` (89 kiểm tra) | trượt 25, gồm trạng thái đọc trên modem | đạt 89 |
+| Ảnh đầy đủ, PPPoE qua GPON, đọc SRAM cần `EN=1` (`hil_ppe_fault.py --port timeout-read`) | đúng từng số liệu của modem; enable báo thành công | bật được, 60/60 gói qua PPE; bật, tắt, hết giờ thử: không mất gói |
+| Như trên, cổng chỉ cần bảng SRAM (`timeout-table-late`) | hỏng ở lần xóa kế tiếp | đạt |
+| Như trên, cổng không bao giờ đọc được (`dead-read`) | - | enable thất bại, nêu lý do; 650/650 yêu cầu trong lúc thử vẫn được trả lời; O5, OMCI, PPPoE, LAN còn nguyên |
+| PPE đã khóa từ lúc boot (`timeout`) | từ chối enable | từ chối enable, mạng bình thường |
+| `clsact` rỗng / có filter thật | từ chối cả hai | cho qua / từ chối |
+| Reboot và mất điện khi `hw=1` (`hil_ppe_reboot.py`) | `hw=1` còn nguyên | luôn về 0 |
+| Nâng cấp từ rc3 với `hw=1` trên flash (`hil_sysupgrade.py --hwnat`) | - | về 0 ngay lần boot đầu, giữ cấu hình |
+| `gw040ns-ppe-diag port` trên ảnh RAM-boot (`hil_ppe_diag.py`) | - | phân biệt đúng các kiểu cổng |
+| 18 bài test ảnh của rc3 (GPON, OMCI, PLOAM, overlay, WED, nâng cấp, hạ cấp về rc3…) | đạt | đạt 18 |
+| 27 bài test mã nguồn | đạt | đạt 27 |
+
+Hai lưu ý. `hil_late_wb.py` được sửa cách nhận biết thời điểm ghi trễ, vì SRAM giờ được xóa trước lần
+dừng cuối; kết quả nay lấy từ bộ đếm của driver. Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang,
+vì phần quang của twin luôn báo động; preflight trong ảnh không đổi.
+
+So với ảnh rc3 đã phát hành: cùng danh sách gói, mọi module kernel (kể cả Wi-Fi và GPON) giống từng byte; khác ở
+kernel (driver Ethernet/PPE), các file `gw040ns-*`, trang LuCI, và vài thư viện do đường dẫn build khác.
+
+Ảnh (build từ commit `518b490`; các commit sau chỉ sửa test và tài liệu):
+
+```
+e109c6367fb6c6ef71cb3a06432da858c6d3693c8af9baa912f8c3cf4963da60  squashfs-sysupgrade.bin
+068af48899adca0f0bd4c57a5c6441a59da57befe9602f865a56eba1b8a2f1fa  initramfs-kernel.bin
+```
+
+QEMU không cho biết tốc độ thật, không có Wi-Fi (chưa kiểm được fallback của Wi-Fi), và không chứng minh cổng SRAM của chip hoạt động ra sao.
 
 ## 4. Quy trình thử trên modem
 

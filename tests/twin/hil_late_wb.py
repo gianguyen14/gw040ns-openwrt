@@ -97,15 +97,19 @@ def main():
         verdict = ""
         if a.expect:
             ok = r["fired"] == 1 and not r["oops"]
-            ok &= r["after"] == (d >= 2000)           # else the run proves nothing
+            if a.expect == "old":
+                ok &= r["after"] == (d >= 2000)       # else the run proves nothing
             if a.expect == "old" and r["after"]:
                 ok &= r["bound"] >= 1                 # the control shows the hazard
             if a.expect == "new":
                 ok &= r["bound"] == 0 and len(set(r["tb"])) > 1
-                if r["after"]:                           # seen, and refused next time
+                # The SRAM is wiped before the last stop (950-90), so the order of register
+                # writes says nothing here. The counters of the driver do: every write must
+                # have been seen, the short one in the settle time, the others afterwards
+                if d >= 2000:                            # seen, and refused next time
                     ok &= r["dirty"] > 0 and r["fault"] == 1 and r["again"] != "0"
-                else:
-                    ok &= r["fault"] == 0 and r["again"] == "0"
+                else:                                    # seen, wiped again, no harm
+                    ok &= r["late"] >= 1 and r["dirty"] == 0 and r["fault"] == 0 and r["again"] == "0"
             bad += not ok
             verdict = "PASS" if ok else "FAIL"
         print("delay %4d ms: fired=%d after_wipe=%d bound_after=%d retired_dirty=%s late_writeback=%d "
