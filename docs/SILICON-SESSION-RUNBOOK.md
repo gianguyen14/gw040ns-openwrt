@@ -52,7 +52,8 @@ Boot from RAM only (`HDR2/FIT`, R7/R8 rules); reboot undoes everything.
 
 | # | Command | Settles |
 |---|---|---|
-| S1.1 | `gw040ns-ppe-diag sram` | SRAM port works with the engine stopped (removes `sram_silent`/`sram_timeout`) |
+| S1.0 | `gw040ns-ppe-diag port` (image with 950-90) | with which of EN and the SRAM table the port answers writes and reads (H-14) |
+| S1.1 | `gw040ns-ppe-diag sram` | wipe, read-back and self-test pass. With 950-90 the engine is on for this, so it says nothing about a stopped engine |
 | S1.2 | `gw040ns-ppe-diag busy` | `BUSY` on an idle engine and how long it takes to clear after `EN=0` |
 | S1.3 | read `ppe_mtu_regs` (debugfs) after first offload init | MTU words the driver wrote; compare with S0.4 |
 | S1.4 | `devmem` readback of every register the driver writes in `hw_init` (list in `HW-NAT-OPEN-ISSUES.md`) | MMIO write-then-read for each, which register bits are read-only/ignored |

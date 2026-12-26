@@ -123,6 +123,12 @@ authoritative in `ppe_ref_model.py`.
 | `sram_silent` | yes | full | bounded | ACK, no data | **violates** | holds (fault latched, offload stays off) |
 | `sram_timeout` | yes | full | bounded | no ACK | holds (fault; code review) | holds (fault) |
 
+What was read on hardware with v1.3.0-rc3 fits `sram_timeout` for reads only
+(`timeout-read` in the QEMU property `ppe-sram-stopped`), or a port that needs the SRAM
+table on, if that table is on after a reset (`timeout-table-late`). It does not fit a
+port that also refuses the writes at probe (`timeout`, `timeout-table`,
+`timeout-both`): there rc3 locks the PPE at boot and `enable` is refused.
+
 These are model results (`tests/model_ppe_gate.py`, `ppe_ref_model.py`),
 **not hardware evidence**.
 

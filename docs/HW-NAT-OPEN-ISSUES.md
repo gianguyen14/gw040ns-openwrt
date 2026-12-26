@@ -1,7 +1,9 @@
 # EN7523 hardware NAT: open issues (v1.3.0-rc1 working tree)
 
 HW NAT is **off by default, non-persistent (off after every boot) and
-experimental**. Nothing here has been run on a GW040-NS. Stable v1.2.0 is not
+experimental**. It was tried once on a GW040-NS, with v1.3.0-rc3: it did not start and
+the Internet connection was lost until a reboot (H-27). The fixes since then have
+not been run on hardware ([`PPE-TEST1.md`](PPE-TEST1.md)). Stable v1.2.0 is not
 affected: with `en7523_hw_offload=0` the datapath is the v1.2.0 one.
 
 Labels: `VERIFIED-HW` (seen on the modem), `VERIFIED-STOCK-RE` (stock
@@ -33,7 +35,7 @@ modem), `DEFERRED`.
 | H-11 | P1 | IPv4 TCP/UDP checksum and NAT rewrite done by the PPE | INFERRED | BLOCKED |
 | H-12 | P2 | `preflight` did not refuse when `tc` was missing or failed; the image had no `tc` | VERIFIED-SRC | FIXED (exp4b), tested |
 | H-13 | P2 | The twin forwards single flows and offers slots only with `tests/twin/qemu-ppe-learn.patch`; hash, slot choice and FIN handling are choices of the model | n/a | OPEN (twin); the real driver runs against it with real connections (`hil_flow.py`, `hil_gpon_flow.py`) |
-| H-14 | P1 | Nothing on silicon yet: SRAM port with EN=0 and idle BUSY behaviour are unmeasured | UNVERIFIED | BLOCKED: RAM-boot diagnostic image (`gw040ns-ppe-diag`) prepared, not run |
+| H-14 | P1 | When does the SRAM port answer? The rc3 run excludes "never with EN=0" (the writes at probe went through); "no reads with EN=0" fits; the rc3 image shows exactly the values read on the board. "Not with the SRAM table off" fits only if the table is on after a reset and no flow was bound | `VERIFIED-HW` (the state), `INFERRED` (the cause) | OPEN: `gw040ns-ppe-diag port` measures it. 950-90 needs neither, it uses the port with both on, as stock |
 | H-15 | P1 | Stop sequence A (EN only) vs B (steer GDM ingress away first, `en7523_drain`) is unmeasured; the target port for B is stock-inferred | `UNVERIFIED`; knob and model order `MODEL-TESTED` | BLOCKED on `tests/hw/h01-measure.sh` (`docs/HW-NAT-H01-AB-PLAN.md`) |
 | H-16 | P1 | Reprobe/unbind after a leaked FOE table: built-in driver keeps the refusal; module build would not | `VERIFIED-SRC` | MITIGATED, residual noted in the plan §5 |
 | H-17 | P1 | PPE egress MTU written as 18 for a port that is down when the PPE is initialised; field-to-port mapping on EN7523 unverified | `VERIFIED-SRC` (defect), `UNVERIFIED` (register meaning) | FIXED: 950-44 writes limits that hold for both readings; which reading is right stays open, it no longer matters for safety |
@@ -46,6 +48,13 @@ modem), `DEFERRED`.
 | H-24 | P0 | No flow towards GPON could bind: xPON netdev looked up with the wrong index. The guard of `en7523_diag` against a running GPON never worked for the same reason | `MODEL-TESTED` (rc1 fails) | FIXED (950-46) |
 | H-25 | P1 | A closed connection, and every idle one after 30 s, wiped the whole table; above about 3 per second the engine was off all the time | `MODEL-TESTED` | FIXED (950-46) for entries the hardware ended itself. Many bound flows removed at once still do this; traffic then uses the CPU |
 | H-26 | P1 | A flush could restart the engine after `remove()`; parameter handlers could use a freed PPE; 32-bit jiffies in the rest time | `VERIFIED-SRC`, `MODEL-TESTED` | FIXED (950-46) |
+| H-27 | P0 | rc3 on hardware: engine 0, fault 1, 512 "stale" entries, disable fails. The driver used the SRAM port in a state in which stock never uses it, and counted every unreadable entry as bound | `VERIFIED-HW` (state), `MODEL-TESTED` (rc3 driver and image reproduce it) | FIXED in the model (950-90); hardware validation pending |
+| H-28 | P0 | `gw040ns-accel enable` reported success with the engine off: the write of 1 set nothing up before the first flow | `VERIFIED-HW`, `VERIFIED-SRC` | FIXED (950-90, script), tested |
+| H-29 | P0 | `flow_offloading_hw=1` survived every reboot: `USE_PROCD=0` in the init script selects procd, so the script never ran | `VERIFIED-HW` (seen), `VERIFIED-SRC`, reproduced with the rc3 image | FIXED, tested |
+| H-30 | P2 | Preflight took the empty `clsact` of bridger for SQM | `VERIFIED-HW`, `VERIFIED-SRC` | FIXED: the filters decide, tested |
+| H-31 | P1 | Registers the stock module programs and rc3 did not: bind limits (0 after reset), the IP protocol list, bits of `PPE_GLO_CFG` | `VERIFIED-STOCK-RE` | FIXED (950-90); effect on hardware pending |
+| H-32 | P1 | Hash configuration differs from stock (`TB_HASH_CFG` bits 24, 28, 29). Not changed: the software index of an entry depends on it | `VERIFIED-STOCK-RE` | OPEN |
+| H-33 | P0 | Why the Internet connection was lost in the rc3 run is not known. With a dead port the CPU path keeps forwarding in the model | `UNVERIFIED` | OPEN: trial with automatic return, registers put back, no console flood |
 
 ## 2. P0
 

@@ -150,7 +150,7 @@ What this means for 950-40:
 
 | Stock fact | Consequence for 950-40 |
 |---|---|
-| SRAM port used only with EN=1 | Use with EN=0 is **unverified**. exp3 adds a canary self-test and fails closed. Upstream's probe-time `airoha_ppe_flush_sram_entries()` already writes the SRAM with EN=0, so a GW040-NS dmesg without "failed to flush SRAM entry" would show that *writes* are ACKed while stopped. |
+| SRAM port used only with EN=1 | rc3 used it with EN=0 and with the SRAM table off, and on hardware the port did not answer. 950-90 uses it like stock. Before that: use with EN=0 was **unverified**. exp3 adds a canary self-test and fails closed. Upstream's probe-time `airoha_ppe_flush_sram_entries()` already writes the SRAM with EN=0, so a GW040-NS dmesg without "failed to flush SRAM entry" would show that *writes* are ACKed while stopped. |
 | BUSY never used | BUSY semantics are unknown. exp3 adds a 20 ms settle gap plus a second read-back, and counts `late_writeback`. |
 | Deletes in place under traffic | The vendor relies on a write-back never restoring a deleted entry. That is consistent with an **ib1-only** write-back (INFERRED). Under a full-entry write-back profile, stock deletes would be unreliable too (twin vector PPE-BIND-01). |
 | SRAM wiped at init | exp3: the first engine start goes through the same wipe + verify gate. Before exp3, `hw_init` started the engine on whatever the SRAM held. |

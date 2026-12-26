@@ -273,6 +273,18 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
     instead of logging up to 1,500 timeouts.
   - **Teardown.** `airoha_ppe_deinit()` marks the gate dead under the gate
     lock before `cancel_work_sync()`, so no flush work is queued after it.
+- **SRAM port (950-90).** The text above describes exp2 and exp3, which used the port
+  with the engine stopped. On hardware the port did not answer that way. Now the
+  engine is stopped, the DRAM table is replaced by an empty one, and the engine then
+  runs only for the SRAM wipe, read-back and self-test, with the SRAM table on, no
+  learning on a miss, no aging and binds refused. After that it is stopped again and
+  the DRAM table is verified. Unreadable entries are counted in `last_unreadable`,
+  not in `last_stale`.
+- **Off means off (950-90).** When the engine stays off, 13 PPE registers get the values
+  they had before the set-up and are read back (`sw_path`). Writing `0` fails when
+  the wipe or the registers cannot be verified.
+- **On means running (950-90).** Writing `1` sets the PPE up and returns 0 only when the
+  engine runs (`running`). A latched fault turns the switch off; `fault_reason` says why.
 - **Upstream only.** `airoha_ppe_flow_offload_replace()` accepts a flow only when
   its ingress device is an airoha LAN GDM port, either directly or through a DSA
   user port. Everything else stays on the CPU path: GPON→LAN, PPPoE or VLAN over
@@ -365,8 +377,9 @@ LuCI: **Network → Hardware Acceleration**.
 4. `gw040ns-bootflag stock && reboot`: VNPT stock firmware (Slot A).
 
 At every boot, `/etc/init.d/gw040ns-accel` (S18, before the firewall at S19)
-writes `en7523_hw_offload=0` and resets `flow_offloading_hw=0` if a previous
-runtime enable left it at 1. Failsafe mode runs neither script. The kernel
+writes `en7523_hw_offload=0` and resets `flow_offloading_hw=0` if it is 1 (up to
+v1.3.0-rc3 this script never ran). `enable` only stages the firewall option in `/tmp`,
+and goes back to software after 180 s unless `gw040ns-accel keep` is given. Failsafe mode runs neither script. The kernel
 default is off, so LAN, SSH, LuCI and failsafe keep the v1.2.0 behaviour.
 
 ---
@@ -509,7 +522,7 @@ built to fail closed, never open, whichever profile turns out true.
 | 1 | `PPE_GLO_CFG_EN`=0 **under traffic** stops all lookups | stock clears EN only at module exit, after redirecting GDM forwarding away from the PPE | v1.2.0 already runs with EN=0 and LAN GDM → PPE1 [HW, static]; under traffic unknown | enable once, `disable` under iperf: no stall, `engine 0`, `bound 0` |
 | 2 | BUSY (bit 31) covers in-flight write-back | stock never reads BUSY | settle 20 ms + re-read; counted in `late_writeback` | `late_writeback`/`engine_busy_timeout` after a few cycles |
 | 3 | write-back width (full vs ib1) | stock deletes entries in place under traffic → ib1-only likely [INFERRED] | full + unbounded is the one **residual** profile | fw4 reload under traffic, then `bound` must fall to 0 |
-| 4 | SRAM port with EN=0 | stock uses it only with EN=1; upstream probe flush writes it with EN=0 | self-test fails → `fault` latched, offload stays off (v1.2.0 path) | `dmesg` probe flush has no timeouts; after one enable `sram_selftest_fail 0` |
+| 4 | SRAM port with EN=0 | stock uses it only with EN=1; upstream probe flush writes it with EN=0 | rc3 on hardware: port did not answer, fault latched. 950-90 uses it with EN=1 | `gw040ns-ppe-diag port` on the RAM-boot image |
 | 5 | runtime stop/restart is safe for other PPE state | stock never restarts at runtime | only the table is reinitialised | throughput after `disable`/`enable` |
 | 6 | `TB_HASH_CFG` BIT(24) (stock sets it on HIR 12) | EN7523 = HIR 12 [INFERRED from thermal.ko] | not set by 950-40: hash placement/capacity only | read-only `devmem 0x1fb50e50` |
 | 7 | QDMA GEM/T-CONT hardware-forward path, PPPoE, IPv6 | — | see §9 | see §9 |
