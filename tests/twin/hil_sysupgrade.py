@@ -5,11 +5,13 @@ the real tools of the running image: do the settings survive, is the image in sl
 what was given, and was nothing outside slot B written?
 
 usage: hil_sysupgrade.py --qemu QEMU --nand BASE --old OLD.bin --new NEW.bin [-n]
-                         [--downgrade]
+                         [--downgrade] [--hwnat]
   --nand       raw image (2048+96) with the partition layout of the board. It is
                copied; its slot B is replaced by OLD, its slot A by NEW, which is where
                the running system takes the file from
   -n           sysupgrade -n: the settings must be gone
+  --hwnat      OLD leaves flow_offloading_hw=1 on flash, as "enable" of v1.3.0-rc3 does: NEW must
+               have it off from the first boot on
   --downgrade  NEW is older than v1.3.0-rc2. Those overwrite settings at the first boot
                and lose the overlay at the second: only see that it comes up
 
@@ -67,6 +69,7 @@ def main():
         ap.add_argument("--" + o, required=True)
     ap.add_argument("-n", dest="wipe", action="store_true")
     ap.add_argument("--downgrade", action="store_true")
+    ap.add_argument("--hwnat", action="store_true")
     a = ap.parse_args()
     a.one_port, errs = True, []
     ok = lambda c, w: hf.expect(errs, c, w)
@@ -90,6 +93,8 @@ def main():
              "uci -q get network.lan || { touch /etc/config/network; uci set network.lan=interface; }")
         for k, v in SET.items():
             g.sh("uci set %s=%s" % (k, v[0]))
+        if a.hwnat:
+            g.sh("uci set firewall.@defaults[0].flow_offloading_hw=1")
         g.sh("uci commit; sync")
         for k, v in SET.items():
             ok(g.val("uci get " + k) == v[0], "old image: %s not stored" % k)

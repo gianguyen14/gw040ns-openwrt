@@ -108,6 +108,11 @@ class Guest:
                 break
         else:
             raise SystemExit("FAIL: no shell on the console")
+        # S18gw040ns-accel switches HW NAT off: not after the test has switched it on
+        for _ in range(60):
+            if "N=0" not in self.sh("echo N=$( (dmesg; logread 2>/dev/null) | grep -c 'init complete')"):
+                break
+            self.pump(2)
         for l in SETUP.replace("SRV", self.srv).strip().splitlines():
             self.sh(l)
         self.sh("echo 0 > %s/en7523_hw_offload" % P)

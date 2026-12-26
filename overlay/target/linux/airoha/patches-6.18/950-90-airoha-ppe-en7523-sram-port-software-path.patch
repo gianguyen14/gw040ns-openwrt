@@ -7,8 +7,8 @@ a port that did not acknowledge: a single refused read made all of them count as
 bound, while the wipe itself found none (flushed_entries 0).
 
 - The port was used with the engine stopped or with the SRAM table switched off.
-  The vendor module only uses it with both on. Do the same: after the DRAM table
-  has been replaced by an empty one, run the engine for the time of the wipe, with
+  The vendor module only uses it with both on. Do the same: with an empty DRAM
+  table that is used for nothing else, run the engine for the time of the wipe, with
   binds refused, no learning on a miss and no aging. Wipe, read-back and self-test
   stay, and a port that still refuses still locks the PPE until reboot.
 - Count "unreadable" apart from "bound", and keep the reason of a fault.
@@ -465,23 +465,91 @@ Tested against a register model only, not on hardware.
   */
  #define EN7523_SRAM_CANARY	0x7523c0deU
  
-@@ -2977,6 +3082,115 @@ static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe *ppe)
- 	return ok;
+@@ -3003,17 +3108,23 @@ static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe *ppe)
+  * state): a timeout is not quiescence.
+  */
+ #define EN7523_FOE_TABLES	4
++/* One more, outside of the ring: what the engine sees while it only runs for the
++ * SRAM port. A write that comes late from then must not hit the table that is
++ * used next.
++ */
++#define EN7523_FOE_PORT_TABLE	EN7523_FOE_TABLES
++#define EN7523_FOE_ALL		(EN7523_FOE_TABLES + 1)
+ #define EN7523_PPE_RETIRE_MS	1000
+ #define EN7523_PPE_AUDIT_MS	1000
+ 
+ static struct {
+-	void *cpu[EN7523_FOE_TABLES];
+-	dma_addr_t dma[EN7523_FOE_TABLES];
++	void *cpu[EN7523_FOE_ALL];
++	dma_addr_t dma[EN7523_FOE_ALL];
+ 	/* valid for the tables that have been retired at least once; 64 bits
+ 	 * because the next wipe may be further away than half a jiffies wrap
+ 	 */
+-	u64 retired[EN7523_FOE_TABLES];
+-	bool armed[EN7523_FOE_TABLES];
++	u64 retired[EN7523_FOE_ALL];
++	bool armed[EN7523_FOE_ALL];
+ 	size_t size;
+ 	unsigned int active;
+ 	bool leak;
+@@ -3023,7 +3134,7 @@ static bool airoha_ppe_en7523_have_tables(void)
+ {
+ 	int i;
+ 
+-	for (i = 0; i < EN7523_FOE_TABLES; i++)
++	for (i = 0; i < EN7523_FOE_ALL; i++)
+ 		if (!en7523_foe_buf.cpu[i])
+ 			return false;
+ 
+@@ -3051,7 +3162,7 @@ static u32 airoha_ppe_en7523_retired_scan(struct airoha_ppe *ppe, int t)
+ 
+ 	lockdep_assert_held(&ppe->en7523_flush_mutex);
+ 
+-	for (k = 0; k < EN7523_FOE_TABLES; k++) {
++	for (k = 0; k < EN7523_FOE_ALL; k++) {
+ 		struct airoha_foe_entry *hwe = en7523_foe_buf.cpu[k];
+ 
+ 		if ((t >= 0 && k != t) || k == en7523_foe_buf.active ||
+@@ -3165,16 +3276,176 @@ static void airoha_ppe_en7523_requeue_all(struct airoha_ppe *ppe)
+ 	spin_unlock_bh(&ppe_lock);
  }
  
++const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why)
++{
++	static const char * const name[] = {
++		[EN7523_FAULT_NONE] = "none",
++		[EN7523_FAULT_PROBE] = "probe",
++		[EN7523_FAULT_MEMORY] = "memory",
++		[EN7523_FAULT_TABLE] = "table",
++		[EN7523_FAULT_SRAM_PORT] = "sram-port",
++		[EN7523_FAULT_SRAM_SELFTEST] = "sram-selftest",
++		[EN7523_FAULT_STALE] = "stale",
++		[EN7523_FAULT_BUSY] = "busy",
++		[EN7523_FAULT_ORPHAN] = "orphan",
++		[EN7523_FAULT_REGS] = "registers",
++	};
++
++	return why < ARRAY_SIZE(name) ? name[why] : "?";
++}
++
 +/* Let the CPU at the SRAM: engine and SRAM table on, as the vendor module has
-+ * them when it uses the port. The DRAM table is a new, empty one and binds are
++ * them when it uses the port. It sees an empty DRAM table of its own and binds are
 + * refused, so a packet can only miss and go to the CPU as before. A miss does
 + * not make an entry, and nothing ages.
 + */
 +static void airoha_ppe_en7523_port(struct airoha_ppe *ppe, bool open)
 +{
++	u32 sram = airoha_ppe_get_total_sram_num_entries(ppe) *
++		   sizeof(struct airoha_foe_entry);
 +	struct airoha_eth *eth = ppe->eth;
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
 +	if (open && !ppe->en7523_dead) {
 +		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_on);
++		airoha_fe_wr(eth, REG_PPE_TB_BASE(0),
++			     en7523_foe_buf.dma[EN7523_FOE_PORT_TABLE] + sram);
 +		airoha_fe_rmw(eth, REG_PPE_TB_CFG(0),
 +			      EN7523_PPE_SRAM_TABLE_EN_MASK |
 +			      PPE_TB_CFG_SEARCH_MISS_MASK | EN7523_PPE_AGE_MASK,
@@ -491,9 +559,38 @@ Tested against a register model only, not on hardware.
 +		ppe->en7523_port_open = true;
 +	} else {
 +		airoha_fe_clear(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
++		airoha_fe_wr(eth, REG_PPE_TB_BASE(0),
++			     en7523_foe_buf.dma[en7523_foe_buf.active] + sram);
 +		ppe->en7523_port_open = false;
 +	}
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++}
++
++/* Close the port and look at what the engine wrote meanwhile. Returns the number
++ * of entries that forward something: there must be none. From here on the table
++ * is one of the retired ones, a later write into it is a late write-back.
++ */
++static u32 airoha_ppe_en7523_port_close(struct airoha_ppe *ppe, u32 *learned)
++{
++	struct airoha_foe_entry *hwe = en7523_foe_buf.cpu[EN7523_FOE_PORT_TABLE];
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe), bound = 0;
++
++	airoha_ppe_en7523_port(ppe, false);
++	airoha_ppe_en7523_wait_idle(ppe);
++	for (i = airoha_ppe_get_total_sram_num_entries(ppe); i < n; i++) {
++		u32 ib1 = READ_ONCE(hwe[i].ib1);
++
++		if (!ib1)
++			continue;
++		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1) ==
++		    AIROHA_FOE_STATE_UNBIND)
++			(*learned)++;
++		else
++			bound++;
++	}
++	airoha_ppe_en7523_retire(EN7523_FOE_PORT_TABLE);
++
++	return bound;
 +}
 +
 +/* en7523_flush_mutex held, port open. Zero (or only read) all SRAM entries.
@@ -568,39 +665,12 @@ Tested against a register model only, not on hardware.
 +	}
 +	if (!*unread && !live)
 +		*selftest = airoha_ppe_en7523_sram_selftest(ppe);
-+	airoha_ppe_en7523_port(ppe, false);
++	live += airoha_ppe_en7523_port_close(ppe, &learned);
 +	if (*unread)
 +		atomic64_inc(&ppe->en7523_stats.sram_port_fail);
 +	atomic64_add(learned, &ppe->en7523_stats.port_learned);
-+	/* what the open port let in must be out before the DRAM is checked */
-+	airoha_ppe_en7523_wait_idle(ppe);
 +
 +	return live;
-+}
-+
- /* A write-back that escaped both the BUSY window and the first read-back
-  * must show up within this gap (hardware profile LATE_WB_BOUNDED).
-  */
-@@ -3165,16 +3379,36 @@ static void airoha_ppe_en7523_requeue_all(struct airoha_ppe *ppe)
- 	spin_unlock_bh(&ppe_lock);
- }
- 
-+const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why)
-+{
-+	static const char * const name[] = {
-+		[EN7523_FAULT_NONE] = "none",
-+		[EN7523_FAULT_PROBE] = "probe",
-+		[EN7523_FAULT_MEMORY] = "memory",
-+		[EN7523_FAULT_TABLE] = "table",
-+		[EN7523_FAULT_SRAM_PORT] = "sram-port",
-+		[EN7523_FAULT_SRAM_SELFTEST] = "sram-selftest",
-+		[EN7523_FAULT_STALE] = "stale",
-+		[EN7523_FAULT_BUSY] = "busy",
-+		[EN7523_FAULT_ORPHAN] = "orphan",
-+		[EN7523_FAULT_REGS] = "registers",
-+	};
-+
-+	return why < ARRAY_SIZE(name) ? name[why] : "?";
 +}
 +
  /* Process context, en7523_flush_mutex held. Stop the engine, wipe the
@@ -621,7 +691,7 @@ Tested against a register model only, not on hardware.
  	int try, err = 0, switch_err;
  	unsigned int retired;
  
-@@ -3188,18 +3422,29 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3188,18 +3459,29 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  
  	airoha_ppe_en7523_wait_idle(ppe);
  
@@ -656,7 +726,18 @@ Tested against a register model only, not on hardware.
  		}
  		live = airoha_ppe_en7523_count_live(ppe);
  		if (!live) {
-@@ -3229,30 +3474,36 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3213,6 +3495,10 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+ 				airoha_ppe_en7523_retire(retired);
+ 				live = max(live, 1U);
+ 			}
++			if (airoha_ppe_en7523_retired_scan(ppe, EN7523_FOE_PORT_TABLE)) {
++				airoha_ppe_en7523_retire(EN7523_FOE_PORT_TABLE);
++				live = max(live, 1U);
++			}
+ 			/* a table retired by an earlier wipe has had its
+ 			 * settle time: this write is later than that
+ 			 */
+@@ -3229,30 +3515,36 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  			break;
  		airoha_ppe_en7523_wait_idle(ppe);
  	}
@@ -703,7 +784,7 @@ Tested against a register model only, not on hardware.
  		airoha_ppe_en7523_engine_write(ppe, false);
  		err = -EIO;
  	} else if (gen == ppe->en7523_quiesce_gen &&
-@@ -3265,8 +3516,16 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3265,8 +3557,16 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  		resumed = true;
  	}
  	/* engine left off: back to the v1.2.0 state (PPE1 ingress, EN=0) */
@@ -721,7 +802,7 @@ Tested against a register model only, not on hardware.
  	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
  
  	atomic64_inc(&ppe->en7523_stats.flush_runs);
-@@ -3274,8 +3533,9 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3274,8 +3574,9 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  	if (err) {
  		atomic64_inc(&ppe->en7523_stats.flush_verify_fail);
  		dev_crit(ppe->eth->dev,
@@ -733,7 +814,7 @@ Tested against a register model only, not on hardware.
  	} else {
  		dev_info(ppe->eth->dev,
  			 "EN7523 PPE: wiped table (%u bound), verified; engine %s\n",
-@@ -3377,7 +3637,9 @@ static void airoha_ppe_en7523_audit_work(struct work_struct *work)
+@@ -3377,7 +3678,9 @@ static void airoha_ppe_en7523_audit_work(struct work_struct *work)
  		if (!READ_ONCE(ppe->en7523_quiesced) &&
  		    airoha_ppe_en7523_slot_orphan(ppe, suspect)) {
  			orphan = true;
@@ -744,7 +825,7 @@ Tested against a register model only, not on hardware.
  			airoha_ppe_en7523_quiesce(ppe);
  		}
  		spin_unlock_bh(&ppe_lock);
-@@ -3460,44 +3722,79 @@ static int airoha_ppe_en7523_sync_flush(void)
+@@ -3460,44 +3763,79 @@ static int airoha_ppe_en7523_sync_flush(void)
  	return err;
  }
  
@@ -837,7 +918,7 @@ Tested against a register model only, not on hardware.
  	spin_lock_bh(&ppe_lock);
  	for (i = 0; i < n; i++) {
  		struct airoha_foe_entry *hwe;
-@@ -3510,8 +3807,8 @@ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up)
+@@ -3510,8 +3848,8 @@ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up)
  		hwe = i < sram_num_entries ?
  		      airoha_ppe_foe_get_entry_locked(ppe, i) :
  		      ppe->foe + i * sizeof(*hwe);
@@ -848,7 +929,16 @@ Tested against a register model only, not on hardware.
  			continue;
  		}
  		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) !=
-@@ -3657,6 +3954,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
+@@ -3646,7 +3984,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
+ {
+ 	int i;
+ 
+-	for (i = 0; i < EN7523_FOE_TABLES; i++) {
++	for (i = 0; i < EN7523_FOE_ALL; i++) {
+ 		if (en7523_foe_buf.cpu[i])
+ 			continue;
+ 		en7523_foe_buf.cpu[i] =
+@@ -3657,6 +3995,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
  			dev_err(ppe->eth->dev, "EN7523 PPE unavailable: no memory for FOE table %d, HW NAT locked, Ethernet continues on the CPU path\n",
  				i);
  			ppe->en7523_init_err = -ENOMEM;
@@ -856,7 +946,7 @@ Tested against a register model only, not on hardware.
  			WRITE_ONCE(ppe->en7523_fault, true);
  			/* the engine has seen none of them; table 0 stays, it
  			 * is the host's shadow
-@@ -3752,6 +4050,112 @@ static bool airoha_ppe_en7523_gpon_in_use(struct airoha_eth *eth)
+@@ -3752,6 +4091,113 @@ static bool airoha_ppe_en7523_gpon_in_use(struct airoha_eth *eth)
  	return used;
  }
  
@@ -920,6 +1010,7 @@ Tested against a register model only, not on hardware.
 +	struct airoha_eth *eth = ppe->eth;
 +	int i, n = 0, err = 0;
 +	unsigned long flags;
++	u32 learned = 0;
 +
 +	if (READ_ONCE(en7523_hw_offload))
 +		return -EBUSY;
@@ -949,7 +1040,7 @@ Tested against a register model only, not on hardware.
 +						   0x5a000000 + (i << 16),
 +						   en7523_diag_out + n,
 +						   sizeof(en7523_diag_out) - n);
-+	airoha_ppe_en7523_port(ppe, false);
++	airoha_ppe_en7523_port_close(ppe, &learned);
 +	/* clears the entry, verifies, and puts the registers back */
 +	err = airoha_ppe_en7523_flush(ppe);
 +	scnprintf(en7523_diag_out + n, sizeof(en7523_diag_out) - n,
@@ -969,7 +1060,7 @@ Tested against a register model only, not on hardware.
  static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
  {
  	struct airoha_eth *eth = ppe->eth;
-@@ -3864,6 +4268,8 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
+@@ -3864,6 +4310,8 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
  		err = airoha_ppe_en7523_diag_run(ppe, false);
  	else if (!strcmp(cmd, "busy"))
  		err = airoha_ppe_en7523_diag_run(ppe, true);
@@ -978,7 +1069,7 @@ Tested against a register model only, not on hardware.
  	else
  		err = -EINVAL;
  	mutex_unlock(&en7523_diag_lock);
-@@ -3938,34 +4344,51 @@ static int airoha_ppe_wait_for_npu_init(struct airoha_eth *eth)
+@@ -3938,34 +4386,51 @@ static int airoha_ppe_wait_for_npu_init(struct airoha_eth *eth)
  	return err;
  }
  
@@ -1052,7 +1143,7 @@ Tested against a register model only, not on hardware.
  
  	npu = airoha_ppe_npu_get(eth);
  	dev_info(eth->dev, "Setting up PPE offload\n");
-@@ -4256,6 +4679,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
+@@ -4256,6 +4721,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
  			return err;
  		}
  		ppe->en7523_init_err = err;
@@ -1060,7 +1151,7 @@ Tested against a register model only, not on hardware.
  		WRITE_ONCE(ppe->en7523_fault, true);
  		dev_err(eth->dev, "EN7523 PPE unavailable (SRAM flush err %d): engine proven stopped, HW NAT locked, Ethernet continues on the CPU path; reboot to retry\n",
  			err);
-@@ -4345,8 +4769,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -4345,8 +4811,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  	 * en7523_foe_buf). The engine must still not keep looking up /
  	 * writing back into it.
  	 */

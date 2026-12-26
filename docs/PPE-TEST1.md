@@ -58,8 +58,8 @@ ghi lại ở H-32 vì phần mềm tính chỉ số entry theo chế độ hi�
 
 Driver, patch `950-90`:
 
-- Cổng SRAM chỉ được dùng khi `EN=1` và bảng SRAM bật. Trước đó bảng DRAM đã được thay bằng bảng rỗng,
-  bind bị từ chối, không học luồng mới. Xóa, đọc lại và tự kiểm tra vẫn đủ như cũ.
+- Cổng SRAM chỉ được dùng khi `EN=1` và bảng SRAM bật. Lúc đó engine chỉ thấy một bảng DRAM
+  rỗng dành riêng, bind bị từ chối, không học luồng mới. Xóa, đọc lại và tự kiểm tra vẫn đủ như cũ.
 - "Không đọc được" đếm riêng (`last_unreadable`), không lẫn với "còn BIND" (`last_stale`).
 - Ghi `1` khởi tạo ngay và chỉ thành công khi engine thật sự chạy.
 - Khi engine dừng, 13 thanh ghi PPE trở về giá trị trước khởi tạo và được đọc lại (`sw_path`).

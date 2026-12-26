@@ -59,9 +59,12 @@ static int landed;
 static void (*sleep_hook)(void);
 static int advance_skip;	/* sleeps before sleep_hook is called */
 
+#ifndef EN7523_FOE_ALL
+#define EN7523_FOE_ALL EN7523_FOE_TABLES
+#endif
 static u32 *foe_ptr(u32 dma, int slot)
 {
-	for (int i = 0; i < EN7523_FOE_TABLES; i++)
+	for (int i = 0; i < EN7523_FOE_ALL; i++)
 		if (en7523_foe_buf.cpu[i] && en7523_foe_buf.dma[i] == dma)
 			return (u32 *)((char *)en7523_foe_buf.cpu[i] + slot * 64);
 	return NULL;
@@ -216,7 +219,7 @@ static void pass(u64 ms)	/* time passes and the work queue runs */
 static void setup_raw(void)
 {
 	while (wbs) { struct wb *w = wbs; wbs = w->next; free(w); }
-	for (int i = 0; i < EN7523_FOE_TABLES; i++)
+	for (int i = 0; i < EN7523_FOE_ALL; i++)
 		free(en7523_foe_buf.cpu[i]);
 	memset(&en7523_foe_buf, 0, sizeof(en7523_foe_buf));
 	memset(reg, 0, sizeof(reg)); memset(sram, 0, sizeof(sram));
@@ -515,6 +518,35 @@ static void t_learns(void)
 	CHECK(!start() && engine() && !ppe->en7523_fault && stat(port_learned) > 0);
 	wipe(); CHECK(engine());
 }
+/* A write of the time the port was open that comes late, after 5 ms to 3 s: never into
+ * the table in use, and found by the next wipe at the latest */
+static u32 window_tb;
+static void hook_window(void)
+{
+	struct wb *w;
+
+	if (!ppe->en7523_port_open) { sleep_hook = hook_window; return; }
+	window_tb = tb();
+	w = calloc(1, sizeof(*w));
+	w->due = now_us + calls * 1000ULL; w->slot = SLOT; w->w[0] = 2 << 28;
+	w->dma = tb() - N_SRAM * 64; w->next = wbs; wbs = w;
+}
+static void t_window_write(void)
+{
+	static const int ms[] = { 5, 100, 500, 1500, 3000 };
+
+	for (int i = 0; i < 5; i++) {
+		setup(); calls = ms[i]; window_tb = 0; sleep_hook = hook_window;
+		wipe();
+		CHECK(window_tb && window_tb != tb());
+		pass(ms[i] + 100);
+		CHECK(!hw_state(SLOT) && !packet(SLOT, -1));
+		CHECK(!wbs);
+		wipe();
+		/* the first one comes within the settle time, that is what it is for */
+		CHECK(ms[i] < 20 ? engine() && stat(wipe_retry) : ppe->en7523_fault && !engine());
+	}
+}
 static void t_not_registered(void)
 {
 	setup_raw(); eth.state = 0;
@@ -761,7 +793,7 @@ static void t_busy_stuck(void)
 }
 static void t_no_memory(void)
 {
-	for (int i = 0; i < EN7523_FOE_TABLES; i++)
+	for (int i = 0; i < EN7523_FOE_ALL; i++)
 		free(en7523_foe_buf.cpu[i]);
 	memset(&en7523_foe_buf, 0, sizeof(en7523_foe_buf));
 	dma_live = 0;
@@ -838,6 +870,7 @@ int main(int argc, char **argv)
 		{ "stop request while the SRAM port is open", t_stop_in_window },
 		{ "never left alone: enable fails without a fault", t_never_quiet },
 		{ "engine learns while the port is open", t_learns },
+		{ "late write from the time the port was open", t_window_write },
 		{ "enable without a registered device", t_not_registered },
 #endif
 		{ "bind, wipe, bind again", t_normal },

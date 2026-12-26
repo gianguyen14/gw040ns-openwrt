@@ -5,8 +5,7 @@
   flash    hw=1 is on flash, as an "enable" of v1.3.0-rc3 leaves it, or a "Save & Apply" in
            LuCI while HW NAT is on: both must be off after the boot
   cut      hw=1 is only staged, then the power goes: nothing on flash
-  first    the first boot after a sysupgrade that brought hw=1 along (init script not
-           enabled yet when the firewall starts?)
+(the first boot after an upgrade: hil_sysupgrade.py --hwnat)
 
 usage: hil_ppe_reboot.py --qemu QEMU --kernel Image --dtb DTB --nand NAND
 MODEL-TESTED only."""
@@ -43,10 +42,6 @@ print("  " + (g.val("logread | grep gw040ns-accel | head -2 | cut -c1-150 | tr '
 g.sh("uci set %s=1; sync" % OPT); look(g, "hw=1 staged", False)
 g.close()
 g = Box(a); look(g, "power cut with hw=1 staged")
-# as sysupgrade does it: the files come back before the uci-defaults run
-g.sh("uci set %s=1; uci commit firewall; rm -f /etc/rc.d/S18gw040ns-accel; cp /rom/etc/uci-defaults/98_gw040ns_accel /etc/uci-defaults/; sync; sleep 3; sync" % OPT)
-g.close()
-g = Box(a); look(g, "first boot after an upgrade, hw=1")
 g.close()
 errs += hf.KLOG
 print("RESULT %s%s (MODEL-TESTED)" % ("FAIL" if errs else "PASS", "".join("\n  - " + e for e in errs)))

@@ -53,7 +53,9 @@ def boot(a, extra, cmds, done, limit=120):
 
 def case(a, delay, post):
     """One offload on/off cycle with a write 'delay' ms after the stop."""
-    cmds = ("dmesg -n 1; mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null; "
+    # S18gw040ns-accel switches HW NAT off once during the boot
+    cmds = ("while ! (dmesg; logread 2>/dev/null) | grep -q 'init complete'; do sleep 1; done\n"
+            "dmesg -n 1; mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null; "
             "echo sram > /sys/kernel/debug/ppe/en7523_diag\n"
             "echo 1 > %s/en7523_hw_offload; echo ON_RC=$?\n"
             "echo 0 > %s/en7523_hw_offload; echo OFF_RC=$?\n"
