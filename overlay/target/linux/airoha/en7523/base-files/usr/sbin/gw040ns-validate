@@ -90,6 +90,8 @@ if [ "$accel_en" = "1" ]; then
 	[ "$fw_sw" = "1" ] && [ "$fw_hw" = "1" ] && \
 		ok "Experimental EN7523 PPE offload enabled (sw=1 hw=1)" || \
 		bad "gw040ns_accel enabled but firewall offload sw=$fw_sw hw=$fw_hw"
+elif [ "$fw_hw" != "0" ]; then
+	bad "Firewall asks for hardware offload (hw=$fw_hw) but the PPE switch is off (run: gw040ns-accel disable)"
 else
 	[ "$fw_sw" = "1" ] && [ "$fw_hw" = "0" ] && \
 		ok "Software flow offload enabled (hw_offload disabled, v1.2.0 path)" || \
@@ -124,6 +126,8 @@ if command -v gw040ns-accel >/dev/null 2>&1; then
 			bad "gw040ns-accel validate failed (rc=$accel_rc; run: gw040ns-accel disable)"
 		fi
 	else
+		ppe_fault=$(awk '$1 == "fault" {print $2; exit}' /sys/kernel/debug/ppe/en7523_accel 2>/dev/null)
+		[ "$ppe_fault" != "1" ] || bad "PPE fault latched, HW NAT locked until reboot (see the status above)"
 		p=$(cat /sys/module/airoha_eth/parameters/en7523_hw_offload 2>/dev/null || echo "?")
 		[ "$p" = "N" ] || [ "$p" = "0" ] && \
 			ok "PPE offload switch off (en7523_hw_offload=$p), v1.2.0 datapath" || \

@@ -150,6 +150,8 @@ static int quiet = 1;
 #define dev_warn dev_msg
 #define dev_err dev_msg
 #define dev_crit dev_msg
+#define dev_err_ratelimited dev_msg
+#define dev_warn_ratelimited dev_msg
 static int fail_dma_at = -1, dma_live;
 static void *dma_alloc_coherent(struct device *d, size_t n, dma_addr_t *h, gfp_t g)
 {
@@ -177,7 +179,7 @@ static const struct rhashtable_params airoha_flow_table_params, airoha_l2_flow_t
 struct flow_cls_offload { unsigned long cookie; };
 
 /* ---- the SoC ---- */
-enum { en7523 = 0x7523 };
+enum { en7523 = 0x7523, en7581 = 0x7581, an7583 = 0x7583 };
 struct airoha_npu_ops { int (*ppe_deinit)(void *); };
 struct airoha_npu { struct airoha_npu_ops ops; };
 #define airoha_npu_put(n) do { } while (0)
@@ -188,7 +190,10 @@ struct airoha_eth {
 	struct device *dev; const struct airoha_eth_soc_data *soc; struct airoha_npu *npu;
 	struct airoha_ppe *ppe; struct rhashtable flow_table;
 	struct airoha_gdm_port *ports[4];
+	unsigned long state;
 };
+enum { DEV_STATE_REGISTERED = 1 };
+#define test_bit(n, p) (*(p) >> (n) & 1)
 #define airoha_is(e, v) ((e)->soc->version == (v))
 struct airoha_ppe_dev { int unused; };
 struct airoha_foe_stats { int unused; };
@@ -204,5 +209,10 @@ struct airoha_xpon_tx_info { u16 gem_port_id; u8 tcont, queue; };
 static struct airoha_xpon_tx_info gpon_service;	/* GEM 0: none (or no O5) */
 static int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *d, bool v, u16 vid, struct airoha_xpon_tx_info *x)
 { *x = gpon_service; return x->gem_port_id ? 0 : -ENOENT; }
+#define airoha_ppe_set_cpu_port(d, p, f) do { (void)(p); (void)(f); } while (0)
+#define airoha_ppe_set_mtu(d) do { } while (0)
+#define airoha_is_lan_gdm_dev(d) (!((d)->flags & AIROHA_PRIV_F_XPON_MANAGED))
+#define airoha_get_fe_port(d) 1
+#define airoha_ppe_get_num_stats_entries(p) (-EOPNOTSUPP)
 static bool wed_allowed = true;
 #define airoha_wed_flow_allowed(i) wed_allowed

@@ -21,6 +21,18 @@ function row(label, value) {
 
 function isOn(v) { return v === 'Y' || v === '1' || v === 1 || v === true; }
 
+/* what the engine does, not what was asked for */
+function statusText(st) {
+	var p = st.ppe || {}, left = parseInt(st.trial_left);
+	if (p.fault == '1')
+		return _('LOCKED until reboot (%s), software datapath').format(p.fault_reason || '?');
+	if (!isOn(st.hw_offload))
+		return st.fw_flow_offloading_hw == '1' ? _('Off, but the firewall still asks for it: press Disable') : _('Disabled - software datapath');
+	if (p.running != '1')
+		return _('Switched on, engine not running');
+	return isNaN(left) ? _('RUNNING (experimental)') : _('RUNNING, trial: %d s left').format(left);
+}
+
 return view.extend({
 	load: function() { return getStatus(); },
 
@@ -28,14 +40,16 @@ return view.extend({
 		var p = st.ppe || {};
 		return E('table', { 'class': 'table', 'id': 'accel-status' }, [
 			row(_('Available (kernel 950-40)'), st.available ? _('yes') : _('no')),
-			row(_('Status'), isOn(st.hw_offload) ? _('ENABLED (experimental)') : _('Disabled - v1.2.0 software datapath')),
+			row(_('Status'), statusText(st)),
 			row(_('Flow kinds mask'), st.offload_mask + '  (1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP)'),
 			row(_('GPON offload'), st.gpon_dir == '1' ? _('LAN to GPON (upstream) only') : _('off')),
 			row(_('Persistent across reboot'), _('no - always off after boot')),
 			row(_('Firewall offload'), 'software=' + st.fw_flow_offloading + ' hardware=' + st.fw_flow_offloading_hw),
 			row(_('PPE initialised'), p.ready),
 			row(_('PPE engine running'), p.engine),
-			row(_('Fail-closed fault latched (reboot to clear)'), p.fault == '1' ? _('YES - PPE held off') : _('no')),
+			row(_('Registers as without the PPE'), p.sw_path),
+			row(_('Fail-closed fault latched (reboot to clear)'), p.fault == '1' ? _('YES - PPE held off') + ': ' + p.fault_reason : _('no')),
+			row(_('Last wipe: still bound / unreadable'), (p.last_stale || 0) + ' / ' + (p.last_unreadable || 0)),
 			row(_('Active HW flows'), p.bound),
 			row(_('Active GPON upstream HW flows'), p.bound_gpon_upstream),
 			row(_('Software fallback: PCP-dependent VLAN'), p.gpon_pcp_reject),
@@ -78,15 +92,18 @@ return view.extend({
 				'Host-programmed PPE flow offload (patch 950-40). ' +
 				'EXPERIMENTAL and disabled by default: it has not been validated on physical hardware. ' +
 				'Only LAN to GPON (upstream) flows are offloaded. It is never re-enabled automatically: every boot starts with it off. ' +
-				'Disable restores the software path immediately; a reboot restores the exact v1.2.0 datapath. ' +
+				'Enable starts a trial of 3 minutes: check the Internet and press Keep, or it goes back to software by itself. ' +
+				'Disable restores the software path immediately. ' +
 				'Wi-Fi (NPU/WHNAT) acceleration is not available on EN7523 with mt76.')),
 			E('div', { 'class': 'cbi-section' }, [ this.renderTable(st) ]),
 			E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', { 'class': 'btn cbi-button cbi-button-apply',
 					'click': ui.createHandlerFn(this, function() {
-						if (confirm(_('Enable experimental EN7523 hardware offload until the next reboot?')))
+						if (confirm(_('Try the experimental EN7523 hardware offload for 3 minutes?')))
 							return self.runAction('enable');
-					}) }, _('Enable (this boot only)')), ' ',
+					}) }, _('Try for 3 minutes')), ' ',
+				E('button', { 'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, function() { return self.runAction('keep'); }) }, _('Keep until reboot')), ' ',
 				E('button', { 'class': 'btn cbi-button cbi-button-reset',
 					'click': ui.createHandlerFn(this, function() { return self.runAction('disable'); }) }, _('Disable now')), ' ',
 				E('button', { 'class': 'btn cbi-button',

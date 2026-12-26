@@ -35,10 +35,29 @@ static void *walk_next(struct rhashtable_iter *i);
 
 /* ---- hardware ---- */
 static u32 reg[0x3000 / 4], sram[N_SRAM][W], port[W];
-static bool sram_timeout, busy_stuck;
+static bool sram_timeout, busy_stuck, sram_silent, learn_always;
+/* When the SRAM port does not acknowledge. All of them give the state seen on
+ * hardware with v1.3.0-rc3; which one is true is not known. */
+enum { PORT_ALWAYS, PORT_NEEDS_EN, PORT_READ_NEEDS_EN, PORT_NEEDS_TABLE, PORT_NEEDS_BOTH, PORT_MODES };
+static int port_mode = PORT_NEEDS_BOTH;
+static int port_refused;
+static bool port_dead(u32 v)
+{
+	bool en = reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK;
+	bool table = reg[REG_PPE_TB_CFG(0) / 4] & EN7523_PPE_SRAM_TABLE_EN_MASK;
+
+	switch (port_mode) {
+	case PORT_NEEDS_EN: return !en;
+	case PORT_READ_NEEDS_EN: return !en && !(v & PPE_SRAM_CTRL_WR_MASK);
+	case PORT_NEEDS_TABLE: return !table;
+	case PORT_NEEDS_BOTH: return !en || !table;
+	}
+	return false;
+}
 struct wb { u64 due; u32 dma; int slot; u32 w[W]; struct wb *next; } *wbs;
 static int landed;
 static void (*sleep_hook)(void);
+static int advance_skip;	/* sleeps before sleep_hook is called */
 
 static u32 *foe_ptr(u32 dma, int slot)
 {
@@ -70,7 +89,17 @@ static void advance(u64 us)
 		free(w);
 	}
 	now_us = end;
-	if (sleep_hook) {
+	if (learn_always && reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK) {
+		u32 *e = foe_ptr(reg[REG_PPE_TB_BASE(0) / 4] - N_SRAM * 64, 5000);
+
+		if (e && !e[0])
+			e[0] = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_UNBIND);
+		if (!sram[9][0])
+			sram[9][0] = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_UNBIND);
+	}
+	if (sleep_hook && advance_skip) {
+		advance_skip--;
+	} else if (sleep_hook) {
 		void (*h)(void) = sleep_hook;
 		sleep_hook = NULL; h();
 	}
@@ -93,10 +122,16 @@ static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 v)
 		port[(off - REG_PPE_RAM_ENTRY(0, 0)) / 4] = v;
 		return;
 	}
-	if (off == REG_PPE_RAM_CTRL(0) && !sram_timeout) {
+	if (off == REG_PPE_RAM_CTRL(0))
+		advance(1);
+	if (off == REG_PPE_RAM_CTRL(0) && port_dead(v))
+		port_refused++;
+	else if (off == REG_PPE_RAM_CTRL(0) && !sram_timeout) {
 		u32 i = FIELD_GET(PPE_SRAM_CTRL_ENTRY_MASK, v);
 
-		if (v & PPE_SRAM_CTRL_WR_MASK)
+		if (sram_silent)
+			;
+		else if (v & PPE_SRAM_CTRL_WR_MASK)
 			memcpy(sram[i], port, 64);
 		else
 			memcpy(port, sram[i], 64);
@@ -111,7 +146,7 @@ static const struct airoha_eth_soc_data soc = { en7523, 1, N_SRAM, 16384, 4 };
 /* as airoha_alloc_gdm_port() does it: GDM n is ports[n - 1] */
 static struct airoha_gdm_dev lan_dev, pon_dev = { AIROHA_PRIV_F_XPON_MANAGED };
 static struct airoha_gdm_port gdm1 = { { &lan_dev } }, gdm2 = { { &pon_dev } };
-static struct airoha_eth eth = { .dev = &dev, .soc = &soc, .ports = { &gdm1, &gdm2 } };
+static struct airoha_eth eth = { .dev = &dev, .soc = &soc, .ports = { &gdm1, &gdm2 }, .state = 1 << DEV_STATE_REGISTERED };
 static struct airoha_ppe *ppe;
 static struct airoha_flow_table_entry *offer;	/* flow the next packet belongs to */
 static int nflows;
@@ -176,14 +211,16 @@ static void pass(u64 ms)	/* time passes and the work queue runs */
 	}
 }
 
-static void setup(void)
+/* values that are not the driver's, to see that it puts them back */
+#define TB_CFG_RESET 0x00400001
+static void setup_raw(void)
 {
 	while (wbs) { struct wb *w = wbs; wbs = w->next; free(w); }
 	for (int i = 0; i < EN7523_FOE_TABLES; i++)
 		free(en7523_foe_buf.cpu[i]);
 	memset(&en7523_foe_buf, 0, sizeof(en7523_foe_buf));
 	memset(reg, 0, sizeof(reg)); memset(sram, 0, sizeof(sram));
-	sram_timeout = busy_stuck = false; sleep_hook = NULL; dma_live = 0; max_sleep_ms = 0;
+	sram_timeout = busy_stuck = sram_silent = learn_always = false; port_refused = 0; sleep_hook = NULL; dma_live = 0; max_sleep_ms = 0;
 	if (ppe) { free(ppe->foe_flow); free(ppe); }
 	ppe = calloc(1, sizeof(*ppe));
 	ppe->eth = &eth; eth.ppe = ppe; en7523_ppe = ppe;
@@ -193,14 +230,33 @@ static void setup(void)
 #ifndef OLD_DRIVER
 	en7523_sram = 0;
 #endif
+	reg[REG_PPE_TB_CFG(0) / 4] = TB_CFG_RESET;
+	reg[REG_PPE_GLO_CFG(0) / 4] = 0x400;
+	nflows = 0;
+}
+/* the first start, as the driver under test does it */
+static int start(void)
+{
+	int err;
+
+#ifdef NO_airoha_ppe_en7523_setup
 	mutex_lock(&flow_offload_mutex);
 	assert(!airoha_ppe_en7523_alloc_tables(ppe));
+	airoha_ppe_hw_init(ppe);
+	ppe->en7523_ready = true;
+	mutex_lock(&ppe->en7523_flush_mutex);
+	err = airoha_ppe_en7523_flush(ppe);
+	mutex_unlock(&ppe->en7523_flush_mutex);
 	mutex_unlock(&flow_offload_mutex);
-	airoha_fe_wr(&eth, REG_PPE_TB_BASE(0), ppe->foe_dma + N_SRAM * 64);
-	airoha_fe_wr(&eth, REG_PPE_TB_CFG(0), EN7523_PPE_SRAM_TABLE_EN_MASK);
-	ppe->en7523_ready = true; nflows = 0;
-	ppe->en7523_flush_work.pending = true;
-	pass(0);
+#else
+	err = airoha_ppe_en7523_engine_resume();
+#endif
+	return err;
+}
+static void setup(void)
+{
+	setup_raw();
+	assert(!start());
 	assert(engine());
 }
 
@@ -288,6 +344,186 @@ static void t_normal(void)
 	pass(1500);
 	CHECK(!ppe->en7523_fault);
 }
+#ifndef NO_airoha_ppe_en7523_setup
+#define NEW_DRIVER
+#endif
+struct seen { bool engine, quiesced, fault, sw; u32 stale, bound, gpon, unread; };
+static struct seen look(void)
+{
+	struct seen s = { engine(), ppe->en7523_quiesced, ppe->en7523_fault };
+
+	s.stale = ppe->en7523_last_stale;
+#ifdef NEW_DRIVER
+	airoha_ppe_en7523_scan(ppe, &s.bound, &s.gpon, &s.unread);
+	s.sw = airoha_ppe_en7523_sw_path(ppe);
+#else
+	airoha_ppe_en7523_scan(ppe, &s.bound, &s.gpon);
+#endif
+	return s;
+}
+/* The run on hardware: ready 1, engine 0, quiesced 1, fault 1, bound 512,
+ * bound_gpon_upstream 0, last_stale 512, flushed 0. With each of the ways in which
+ * the port may refuse, the engine has to start, stop and start again. */
+static void t_silicon(void)
+{
+	static const char *const name[] = { "always works", "needs EN", "reads need EN", "needs the table", "needs both" };
+
+	for (port_mode = 0; port_mode < PORT_MODES; port_mode++) {
+		struct airoha_flow_table_entry *e;
+		struct seen s;
+		int err, off;
+
+		setup_raw();
+		err = start();
+		if (!err)
+			wipe();		/* e.g. the first closed connection */
+		s = look();
+		printf("    port %-16s start %3d, then engine %d quiesced %d fault %d last_stale %u bound %u gpon %u flushed %ld verify_fail %ld wipe_retry %ld flush_runs %ld",
+		       name[port_mode], err, s.engine, s.quiesced, s.fault, s.stale, s.bound, s.gpon, stat(flushed_entries),
+		       stat(flush_verify_fail), stat(wipe_retry), stat(flush_runs));
+		CHECK(!err && s.engine && !s.quiesced && !s.fault && !s.stale && !s.bound);
+		if (engine()) {
+			e = flow();
+			CHECK(bind(e, SLOT) && packet(SLOT, 0));
+			pass(1100);
+			CHECK(look().bound == 1 && !ppe->en7523_fault);
+		}
+		en7523_hw_offload = false;
+		off = airoha_ppe_en7523_sync_flush();
+		printf(", off %d\n", off);
+		CHECK(!off && !engine() && !look().bound && !ppe->en7523_fault);
+		CHECK(!packet(SLOT, -1));
+		CHECK(port_refused == 0);
+	}
+	port_mode = PORT_NEEDS_BOTH;
+}
+#ifdef NEW_DRIVER
+static void switch_on(void) { en7523_hw_offload = true; }
+/* A port that is dead for good: the write fails, the switch says off, the
+ * registers are the old ones, and switching off reports that the wipe is
+ * still not verified. */
+static void t_port_dead(void)
+{
+	struct seen s;
+
+	setup_raw(); sram_timeout = true;
+	CHECK(start() == -EIO);
+	s = look();
+	CHECK(!s.engine && s.fault && !s.stale && !s.bound && s.sw && !en7523_hw_offload);
+	CHECK(ppe->en7523_fault_reason == EN7523_FAULT_SRAM_PORT && ppe->en7523_last_unread == N_SRAM);
+	CHECK(reg[REG_PPE_TB_CFG(0) / 4] == TB_CFG_RESET && reg[REG_PPE_GLO_CFG(0) / 4] == 0x400);
+	CHECK(airoha_ppe_en7523_sync_flush() == -EIO && look().sw);
+	sram_timeout = false;			/* locked all the same */
+	switch_on(); CHECK(airoha_ppe_en7523_engine_resume() == -EIO && !engine());
+	CHECK(!airoha_ppe_en7523_sync_flush() && ppe->en7523_fault);
+	CHECK(ppe->en7523_fault_reason == EN7523_FAULT_SRAM_PORT);
+}
+/* fails while running: the flow must not go on in hardware */
+static void t_port_dies(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	bind(e, SLOT); sram_timeout = true;
+	destroy(e); CHECK(!engine()); pass(50);
+	CHECK(!engine() && ppe->en7523_fault && !en7523_hw_offload && look().sw);
+	CHECK(!bind(flow(), SLOT + 1) && !packet(SLOT, -1));
+	CHECK(airoha_ppe_en7523_sync_flush() == -EIO && look().sw);
+}
+static void t_silent(void)
+{
+	setup_raw(); sram_silent = true;
+	CHECK(start() == -EIO && ppe->en7523_fault_reason == EN7523_FAULT_SRAM_SELFTEST);
+	CHECK(!engine() && look().sw);
+}
+/* real leftovers in the SRAM are found, counted and wiped */
+static void t_sram_leftover(void)
+{
+	setup_raw();
+	for (int i = 0; i < 5; i++)
+		sram[i * 100][0] = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_BIND);
+	CHECK(!start() && engine() && stat(flushed_entries) == 5);
+	for (int i = 0; i < N_SRAM; i++)
+		CHECK(!sram[i][0]);
+}
+static void t_busy_off(void)
+{
+	bind(flow(), SLOT); busy_stuck = true;
+	en7523_hw_offload = false;
+	CHECK(airoha_ppe_en7523_sync_flush() == -EIO);	/* not proven off */
+	CHECK(!look().sw && ppe->en7523_fault_reason == EN7523_FAULT_BUSY);
+	busy_stuck = false;
+	CHECK(!airoha_ppe_en7523_sync_flush() && look().sw && ppe->en7523_fault);
+}
+static void t_registers(void)
+{
+	u32 before[ARRAY_SIZE(reg)], glo;
+	int i;
+
+	setup_raw(); memcpy(before, reg, sizeof(reg));
+	CHECK(!start());
+	glo = reg[REG_PPE_GLO_CFG(0) / 4];
+	CHECK((glo & 0x3ffff) == 0x38743);	/* the vendor's value */
+	for (i = 0; i < 3; i++) {
+		en7523_hw_offload = false;
+		CHECK(!airoha_ppe_en7523_sync_flush());
+		for (unsigned r = 0xe00; r < 0xf00; r += 4)
+			if (r != REG_PPE_TB_BASE(0) && reg[r / 4] != before[r / 4]) {
+				printf("  0x%x: %08x, was %08x\n", r, reg[r / 4], before[r / 4]); fails++;
+			}
+		switch_on(); CHECK(!airoha_ppe_en7523_engine_resume() && engine());
+		CHECK(reg[REG_PPE_GLO_CFG(0) / 4] == glo);
+	}
+	reg[REG_PPE_BIND_LIMIT0(0) / 4] = 5;	/* a register that does not take the value */
+	CHECK(!look().sw);
+}
+/* requests that come while the SRAM port is open */
+static int in_window;
+static void hook_quiesce(void) { in_window = ppe->en7523_port_open; airoha_ppe_en7523_quiesce(ppe); }
+static void t_stop_in_window(void)
+{
+	int seen = 0;
+
+	/* the port is used some 1500 times per wipe */
+	for (int n = 0; n < 1700; n += n < 40 ? 1 : 83) {
+		struct airoha_flow_table_entry *e;
+
+		setup(); e = flow(); bind(e, SLOT);
+		airoha_ppe_en7523_quiesce(ppe);
+		in_window = 0; sleep_hook = hook_quiesce;
+		advance_skip = n; pass(200);
+		seen += in_window;
+		sleep_hook = NULL; advance_skip = 0;
+		CHECK(engine() && !ppe->en7523_fault && !packet(SLOT, -1));
+	}
+	CHECK(seen > 10);
+}
+static int calls;
+static void hook_always(void) { calls++; airoha_ppe_en7523_quiesce(ppe); sleep_hook = hook_always; }
+static void t_never_quiet(void)
+{
+	setup_raw(); calls = 0; sleep_hook = hook_always;
+	CHECK(start() == -EAGAIN && calls);	/* not "enabled" */
+	sleep_hook = NULL; pass(100);
+	CHECK(!engine() && !en7523_hw_offload && !ppe->en7523_fault && look().sw);
+	switch_on(); CHECK(!airoha_ppe_en7523_engine_resume() && engine());
+}
+/* An engine that learns even though a miss should not make it: learned entries
+ * forward nothing, and are no reason to lock the PPE */
+static void t_learns(void)
+{
+	setup_raw(); learn_always = true;
+	CHECK(!start() && engine() && !ppe->en7523_fault && stat(port_learned) > 0);
+	wipe(); CHECK(engine());
+}
+static void t_not_registered(void)
+{
+	setup_raw(); eth.state = 0;
+	CHECK(start() == -EAGAIN);
+	en7523_hw_offload = true; en7523_ppe = NULL;
+	CHECK(airoha_ppe_en7523_engine_resume() == -ENODEV);
+	eth.state = 1 << DEV_STATE_REGISTERED;
+}
+#endif
 /* C3: a write into a retired table: nothing moves any more */
 static void t_error_path(void)
 {
@@ -591,6 +827,19 @@ static long fuzz(unsigned seed, int hold_ms, bool use_sram, int *faults)
 int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*fn)(void); } t[] = {
+		{ "state seen on hardware: start, wipe, off", t_silicon },
+#ifdef NEW_DRIVER
+		{ "SRAM port dead: enable fails, software path back", t_port_dead },
+		{ "SRAM port dies while flows are bound", t_port_dies },
+		{ "SRAM port acknowledges but moves no data", t_silent },
+		{ "real leftovers in the SRAM", t_sram_leftover },
+		{ "off is not proven while BUSY is set", t_busy_off },
+		{ "registers: vendor values on, old values off", t_registers },
+		{ "stop request while the SRAM port is open", t_stop_in_window },
+		{ "never left alone: enable fails without a fault", t_never_quiet },
+		{ "engine learns while the port is open", t_learns },
+		{ "enable without a registered device", t_not_registered },
+#endif
 		{ "bind, wipe, bind again", t_normal },
 		{ "C1 write into a table that is in use again", t_reused_table },
 		{ "C2 many wipes in a row", t_many_wipes },
@@ -619,6 +868,9 @@ int main(int argc, char **argv)
 	setbuf(stdout, NULL);
 	for (unsigned i = 0; i < ARRAY_SIZE(t); i++) {
 		fails = landed = 0; cur = t[i].name;
+#ifdef OLD_PORT
+		port_mode = PORT_ALWAYS;	/* the old driver starts with no other */
+#endif
 		setup(); t[i].fn();
 		printf("%s %s\n", fails ? "FAIL" : "ok  ", t[i].name);
 		bad += fails;

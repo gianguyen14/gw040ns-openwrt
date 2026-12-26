@@ -7,7 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ACCEL=overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel
+# ACCEL: another version of the script, as a negative control
+ACCEL=${ACCEL:-overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel}
 SH=sh
 command -v busybox >/dev/null 2>&1 && SH="busybox sh"	# OpenWrt runs ash
 # Fake tools are passed by absolute path: a busybox built with standalone
@@ -41,8 +42,13 @@ reset_dev() {
 	cat > "$D/dbg" <<-'EOF'
 	ready 1
 	engine 0
+	running 0
+	sw_path 1
 	quiesced 1
 	fault 0
+	fault_reason none
+	last_stale 0
+	last_unreadable 0
 	bound 0
 	bound_gpon_upstream 0
 	flush_verify_fail 0
@@ -61,12 +67,15 @@ reset_dev() {
 	#!/bin/sh
 	[ "\$1" = -q ] && shift
 	case "\$1" in
-		get) case "\$2" in *flow_offloading_hw) cat "$D/fw_hw";; *) echo 1;; esac ;;
-		set) case "\$2" in *flow_offloading_hw=*) echo "\${2#*=}" > "$D/fw_hw";; esac ;;
+		get) case "\$2" in *flow_offloading_hw) cat "$D/fw_staged" 2>/dev/null || cat "$D/fw_hw";; *) echo 1;; esac ;;
+		set) case "\$2" in *flow_offloading_hw=*) echo "\${2#*=}" > "$D/fw_staged";; esac ;;
+		commit) [ ! -e "$D/fw_staged" ] || mv "$D/fw_staged" "$D/fw_hw" ;;
 	esac
 	EOF
 	printf '#!/bin/sh\nexit 0\n' > "$D/bin/logger"
 	printf '#!/bin/sh\nexit 0\n' > "$D/bin/tc"
+	printf '#!/bin/sh\nexit 0\n' > "$D/bin/fwinit"
+	printf '#!/bin/sh\n[ -e %s/nft_fail ] || echo "flags offload;"\n' "$D" > "$D/bin/nft"
 	chmod +x "$D/bin/"*
 }
 
@@ -87,6 +96,7 @@ run() {
 		GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" \
 		GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" \
 		GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/tc" \
+		GW040NS_ACCEL_RUN="$D/run" GW040NS_ACCEL_FWINIT="$D/bin/fwinit" GW040NS_ACCEL_TICK=0.05 \
 		$SH "$ACCEL" "$@" 2>&1
 }
 
@@ -143,6 +153,31 @@ expect "SQM/cake on WAN" refuse "shaping"
 reset_dev; rm "$D/params/en7523_hw_offload"; expect "not a v1.3.0 kernel" refuse "no en7523_hw_offload"
 reset_dev; printf '#!/bin/sh\nexit 1\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
 expect "tc fails (was ignored)" refuse "tc qdisc show failed"
+# mktc QDISC [HOOK FILTER [RC]]: qdisc on pon0, filters in HOOK
+mktc() {
+	printf '%s\n' "$1" > "$D/tc_q"; printf '%s\n' "${3:-}" > "$D/tc_f"
+	cat > "$D/bin/tc" <<-EOF
+	#!/bin/sh
+	[ "\$4" = pon0 ] || exit 0
+	case "\$1" in
+	qdisc) cat "$D/tc_q" ;;
+	filter) [ "\$5" != "${2:-none}" ] || { cat "$D/tc_f"; exit ${4:-0}; } ;;
+	esac
+	EOF
+	chmod +x "$D/bin/tc"
+}
+CLSACT='qdisc clsact ffff: parent ffff:fff1'
+reset_dev; mktc "$CLSACT"; expect "empty clsact, as bridger leaves it (was refused)" ok
+reset_dev; mktc 'qdisc ingress ffff: parent ffff:fff1 ----------------'; expect "empty ingress qdisc" ok
+reset_dev; mktc "$CLSACT" ingress 'filter protocol all pref 1 matchall chain 0'; expect "clsact with an ingress filter" refuse "tc filters on pon0 ingress"
+reset_dev; mktc "$CLSACT" egress 'filter protocol ip pref 1 bpf chain 0'; expect "clsact with an egress filter" refuse "tc filters on pon0 egress"
+reset_dev; mktc 'qdisc ingress ffff: parent ffff:fff1' ingress 'filter protocol all pref 10 u32 action mirred egress redirect dev ifb4pon0'; expect "SQM ingress redirect to an ifb" refuse "tc filters"
+reset_dev; mktc "$CLSACT" ingress 'RTNETLINK answers: Operation not supported' 2; expect "filters cannot be listed" refuse "tc filter show failed"
+reset_dev; mktc "$CLSACT ingress_block 1"; expect "filters in a shared block" refuse "shared tc block"
+for q in cake htb hfsc tbf ets prio; do
+	reset_dev; mktc "qdisc $q 1: root
+$CLSACT"; expect "$q next to an empty clsact" refuse "shaping"
+done
 reset_dev; printf '#!/bin/sh\n[ -e "%s/net/$4" ] || { echo "Cannot find device \\"$4\\"" >&2; exit 1; }\ncase "$4" in pon0) echo "qdisc noqueue 0: dev pon0 root refcnt 2";; *) echo "qdisc fq_codel 0: dev $4 root refcnt 2 limit 10240p flows 1024";; esac\nexit 0\n' "$D" > "$D/bin/tc"; chmod +x "$D/bin/tc"
 : > "$D/net/bonding_masters"
 expect "stock qdisc output (noqueue/fq_codel); a non-device entry in /sys/class/net is not queried" ok
@@ -175,6 +210,10 @@ reset_dev; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/' "$D/dbg"
 check "disable before PPE init (v1.2.0 state)" disable 0 ""
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/;s/^engine 0/engine 1/' "$D/dbg"
 check "disable: engine on while PPE not ready is inconsistent -> FAIL-CLOSED" disable 1 "cannot be verified"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^sw_path 1/sw_path 0/' "$D/dbg"
+check "disable: registers not put back -> FAIL-CLOSED" disable 1 "software path not proven"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^fault 0/fault 1/;s/^fault_reason .*/fault_reason sram-port/' "$D/dbg"
+check "disable: latched fault -> FAIL-CLOSED, names the reason" disable 1 "sram-port"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; rm "$D/dbg"
 check "disable: PPE debugfs missing -> FAIL-CLOSED (was reported as success)" disable 1 "debugfs"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i '/^ready /d' "$D/dbg"
@@ -183,6 +222,38 @@ reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i '
 check "disable: 'bound' key missing is not 0 -> FAIL-CLOSED" disable 1 "unknown"
 reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"
 check "apply boot forces off" "apply boot" 0 ""
+reset_dev; echo 1 > "$D/fw_hw"; rm "$D/dbg"
+check "apply boot: the firewall flag goes also when the kernel cannot be checked" "apply boot" 0 ""
+
+echo "== enable: only a running engine counts =="
+engine_on() { sed -i 's/^engine 0/engine 1/;s/^running 0/running 1/;s/^sw_path 1/sw_path 0/;s/^quiesced 1/quiesced 0/' "$D/dbg"; }
+echeck() {	# name want_rc pattern [seconds]
+	local out rc
+	set +e; out=$(run enable ${4:-60}); rc=$?; set -e
+	if [ "$rc" = "$2" ] && echo "$out" | grep -q -- "$3"; then
+		pass=$((pass + 1)); echo "  ok   enable: $1"
+	else
+		fail=$((fail + 1)); echo "  FAIL enable: $1 (rc=$rc) -> $out"
+	fi
+}
+is() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "  ok   $1"; else fail=$((fail + 1)); echo "  FAIL $1: '$2', not '$3'"; fi; }
+fw_now() { cat "$D/fw_staged" 2>/dev/null || cat "$D/fw_hw"; }
+off_now() { is "  switch and firewall are both off" "$(cat "$D/params/en7523_hw_offload") $(fw_now) $(cat "$D/fw_hw")" "0 0 0"; }
+gone() { for _ in $(seq 60); do [ -e "$D/run/watch" ] || break; sleep 0.1; done; sleep 0.3; }
+# the state read on hardware with v1.3.0-rc3
+silicon() { printf '%s\n' 'ready 1' 'engine 0' 'running 0' 'sw_path 1' 'quiesced 1' 'fault 1' 'fault_reason sram-port' 'last_stale 512' 'last_unreadable 0' 'bound 512' 'bound_gpon_upstream 0' 'flush_verify_fail 1' 'wipe_retry 2' 'flushed_entries 0'; }
+reset_dev; echeck "the write is accepted, the engine stays off" 1 "PPE not running"; off_now
+reset_dev; engine_on; silicon > "$D/on"
+printf '#!/bin/sh\n[ "$(cat %s/fw_staged 2>/dev/null)" != 1 ] || cat %s/on > %s/dbg\n' "$D" "$D" "$D" > "$D/bin/fwinit"
+echeck "state read on hardware, after the first flow" 1 "sram-port"; off_now
+reset_dev; engine_on; touch "$D/nft_fail"; echeck "no offload flowtable" 1 "did not accept"; off_now
+reset_dev; engine_on; echeck "junk as trial time" 1 "must be" abc
+reset_dev; engine_on; echeck "running engine" 0 "trial for 60 s"
+is "  hw=1 is only staged: a reboot forgets it" "$(cat "$D/fw_hw") $(cat "$D/fw_staged" 2>/dev/null)" "0 1"
+run keep >/dev/null || true; is "  keep ends the trial" "$(ls "$D/run" 2>/dev/null)" watch
+silicon > "$D/dbg"; gone; is "  the PPE faults while it runs: the watcher ends" "$(ls "$D/run")" ""; off_now
+reset_dev; engine_on; run enable 10 >/dev/null || true; echo 1 > "$D/run/deadline" 2>/dev/null || true; gone
+is "  nobody said keep: the watcher ends" "$(ls "$D/run")" ""; off_now
 
 # a kernel that rejects the write (fault latched, -EIO) must not look like success
 reset_dev; echo 1 > "$D/fw_hw"; mkdir "$D/params/ro"; rm "$D/params/en7523_hw_offload"
@@ -210,8 +281,13 @@ vcheck() {	# name dbgsed want_rc pattern
 	cat > "$D/dbg" <<-'EOF'
 	ready 1
 	engine 1
+	running 1
+	sw_path 0
 	quiesced 0
 	fault 0
+	fault_reason none
+	last_stale 0
+	last_unreadable 0
 	bound 2
 	bound_gpon_upstream 2
 	gpon_revalidate_drop 0
@@ -223,6 +299,8 @@ vcheck() {	# name dbgsed want_rc pattern
 	[ -z "$2" ] || sed -i "$2" "$D/dbg"
 	printf '#!/bin/sh\necho "flowtable ft { flags offload; }"\n' > "$D/bin/nft"; chmod +x "$D/bin/nft"
 	set +e; out=$(run validate); rc=$?; set -e
+	# stale entries must never be listed as flows
+	[ "$3" = 0 ] || ! echo "$out" | grep -q "PASS.*Bound HW flows: 512" || rc=0
 	if { [ "$3" = 0 ] && ! echo "$out" | grep -q '^\[FAIL\]'; } ||
 	   { [ "$3" != 0 ] && [ "$rc" != 0 ] && echo "$out" | grep -q -- "$4"; }; then
 		pass=$((pass + 1)); echo "  ok   validate: $1"
@@ -240,6 +318,13 @@ vcheck "orphan_bind missing is a FAIL" '/orphan_bind/d' 1 "orphan_bind counter m
 vcheck "retired table counters missing is a FAIL" '/retired_/d' 1 "retired table counters missing"
 vcheck "gpon_revalidate_drop missing is a FAIL" '/^gpon_revalidate_drop/d' 1 "gpon_revalidate_drop counter missing"
 vcheck "bound missing is a FAIL" '/^bound /d' 1 "bound"
+vcheck "state read on hardware: 512 entries are not HW flows" 's/^engine 1/engine 0/;s/^running 1/running 0/;s/^quiesced 0/quiesced 1/;s/^fault 0/fault 1/;s/^last_stale 0/last_stale 512/;s/^bound 2/bound 512/;s/^bound_gpon_upstream 2/bound_gpon_upstream 0/;s/^flush_verify_fail 0/flush_verify_fail 1/' 1 "512 bound entries are not valid HW flows"
+vcheck "bound entries with the engine off" 's/^engine 1/engine 0/;s/^running 1/running 0/;s/^bound 2/bound 512/' 1 "HW offload is on but PPE not running"
+vcheck "bound entries, none towards GPON" 's/^bound_gpon_upstream 2/bound_gpon_upstream 0/' 1 "none towards GPON"
+vcheck "entries left by the last wipe" 's/^last_stale 0/last_stale 3/' 1 "not valid HW flows"
+vcheck "bound_gpon_upstream missing" '/^bound_gpon_upstream/d' 1 "bound_gpon_upstream"
+reset_dev; echo 1 > "$D/fw_hw"; set +e; out=$(run validate); set -e
+is "validate: firewall hw=1 with the switch off is a FAIL" "$(echo "$out" | grep -c 'FAIL.*flow_offloading_hw=1 but the kernel switch is off')" 1
 
 echo "== no pipeline may decide an if/&& exit status =="
 # ash has no pipefail: 'if cmd | sed ...' reports sed's status

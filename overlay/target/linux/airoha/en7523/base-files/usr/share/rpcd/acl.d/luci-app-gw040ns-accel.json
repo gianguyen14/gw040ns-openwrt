@@ -10,6 +10,7 @@
 		"write": {
 			"file": {
 				"/usr/sbin/gw040ns-accel enable": [ "exec" ],
+				"/usr/sbin/gw040ns-accel keep": [ "exec" ],
 				"/usr/sbin/gw040ns-accel disable": [ "exec" ]
 			}
 		}

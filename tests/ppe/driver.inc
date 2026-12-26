@@ -26,10 +26,27 @@
 				 PPE_TB_CFG_AGE_NON_L4_MASK | \
 				 PPE_TB_CFG_AGE_PREBIND_MASK)
 #define EN7523_PPE_AUDIT_MS	1000
+#define EN7523_PPE_DRAM_HASH0_MODE_MASK		GENMASK(15, 14)
+#define EN7523_PPE_DRAM_TABLE_EN_MASK		BIT(30)
+#define EN7523_PPE_GLO_CFG_CLR_MASK	GENMASK(5, 2)
+#define EN7523_PPE_GLO_CFG_SET_MASK	(GENMASK(17, 15) | BIT(9) | BIT(8) | \
+					 BIT(6) | BIT(1))
+#define EN7523_PPE_IP_PROTO(_n)		(REG_PPE_IP_PROTO_CHK(0) + 4 + ((_n) << 2))
+#define EN7523_PPE_NUM_REGS	13
 #define EN7523_PPE_RETIRE_MS	1000
 #define EN7523_PPE_SETTLE_MS	20
+#define EN7523_PPE_SRAM_HASH0_MODE_MASK		GENMASK(21, 20)
+#define EN7523_PPE_SRAM_HASH1_EN_MASK		BIT(29)
+#define EN7523_PPE_SRAM_HASH1_MODE_MASK		GENMASK(23, 22)
 #define EN7523_PPE_SRAM_TABLE_EN_MASK		BIT(31)
 #define EN7523_SRAM_CANARY	0x7523c0deU
+#define EN7581_PPE_DRAM_HASH0_MODE_MASK		GENMASK(23, 20)
+#define EN7581_PPE_DRAM_HASH1_MODE_MASK		GENMASK(31, 28)
+#define EN7581_PPE_DRAM_TABLE_EN_MASK		BIT(16)
+#define EN7581_PPE_SRAM_HASH0_MODE_MASK		GENMASK(7, 4)
+#define EN7581_PPE_SRAM_HASH1_EN_MASK		BIT(8)
+#define EN7581_PPE_SRAM_HASH1_MODE_MASK		GENMASK(15, 12)
+#define EN7581_PPE_SRAM_TABLE_EN_MASK		BIT(0)
 #define GDM1_BASE			0x0500
 #define GDM2_BASE			0x1500
 #define GDM3_BASE			0x1100
@@ -44,29 +61,76 @@
 #define GDM_UCFQ_MASK			GENMASK(15, 12)
 #define PPE1_BASE			0x0c00
 #define PPE2_BASE			0x1c00
+#define PPE_BIND_AGE0_DELTA_NON_L4		GENMASK(30, 16)
+#define PPE_BIND_AGE0_DELTA_UDP			GENMASK(14, 0)
+#define PPE_BIND_AGE1_DELTA_TCP			GENMASK(14, 0)
+#define PPE_BIND_AGE1_DELTA_TCP_FIN		GENMASK(30, 16)
+#define PPE_BIND_LIMIT0_HALF_MASK		GENMASK(29, 16)
+#define PPE_BIND_LIMIT0_QUARTER_MASK		GENMASK(13, 0)
+#define PPE_BIND_LIMIT1_FULL_MASK		GENMASK(13, 0)
+#define PPE_BIND_LIMIT1_NON_L4_MASK		GENMASK(23, 16)
+#define PPE_BIND_RATE_BIND_MASK			GENMASK(15, 0)
+#define PPE_BIND_RATE_L2B_BIND_MASK		GENMASK(31, 16)
+#define PPE_DRAM_TB_NUM_ENTRY_MASK		GENMASK(2, 0)
 #define PPE_ENTRY_SIZE			64
+#define PPE_FLOW_CFG_IP4_NAPT_MASK		BIT(13)
+#define PPE_FLOW_CFG_IP4_NAT_MASK		BIT(12)
+#define PPE_FLOW_CFG_IP6_3T_ROUTE_MASK		BIT(8)
+#define PPE_FLOW_CFG_IP6_5T_ROUTE_MASK		BIT(9)
+#define PPE_FLOW_CFG_IP6_6RD_MASK		BIT(10)
+#define PPE_FLOW_CFG_IP_PROTO_BLACKLIST_MASK	BIT(16)
+#define PPE_FLOW_CFG_L2_BRIDGE_MASK		BIT(15)
 #define PPE_GLO_CFG_BUSY_MASK			BIT(31)
 #define PPE_GLO_CFG_EN_MASK			BIT(0)
+#define PPE_HASH_SEED				0x12345678
 #define PPE_SRAM_CTRL_ACK_MASK			BIT(31)
 #define PPE_SRAM_CTRL_ENTRY_MASK		GENMASK(23, 8)
 #define PPE_SRAM_CTRL_REQ_MASK			BIT(0)
 #define PPE_SRAM_CTRL_WR_MASK			BIT(1)
+#define PPE_SRAM_TB_NUM_ENTRY_MASK		GENMASK(26, 24)
 #define PPE_TB_CFG_AGE_NON_L4_MASK		BIT(7)
 #define PPE_TB_CFG_AGE_PREBIND_MASK		BIT(6)
 #define PPE_TB_CFG_AGE_TCP_FIN_MASK		BIT(11)
 #define PPE_TB_CFG_AGE_TCP_MASK			BIT(9)
 #define PPE_TB_CFG_AGE_UDP_MASK			BIT(10)
 #define PPE_TB_CFG_AGE_UNBIND_MASK		BIT(8)
+#define PPE_TB_CFG_KEEPALIVE_MASK		GENMASK(13, 12)
+#define PPE_TB_CFG_SEARCH_MISS_MASK		GENMASK(5, 4)
+#define PPE_TB_ENTRY_SIZE_MASK			BIT(3)
+#define PPE_UNBIND_AGE_DELTA_MASK		GENMASK(7, 0)
+#define PPE_UNBIND_AGE_MIN_PACKETS_MASK		GENMASK(31, 16)
 #define REG_GDM_FWD_CFG(_n)		GDM_BASE(_n)
+#define REG_PPE_BIND_LIMIT0(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x22c)
+#define REG_PPE_BIND_LIMIT1(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x230)
+#define REG_PPE_BIND_RATE(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x228)
+#define REG_PPE_BND_AGE0(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x23c)
+#define REG_PPE_BND_AGE1(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x240)
 #define REG_PPE_DFT_CPORT(_m, _n)		(REG_PPE_DFT_CPORT_BASE(_m) + (((_n) / 8) << 2))
 #define REG_PPE_DFT_CPORT_BASE(_n)		(((_n) ? PPE2_BASE : PPE1_BASE) + 0x248)
 #define REG_PPE_GLO_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x200)
+#define REG_PPE_HASH_SEED(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x244)
+#define REG_PPE_IP_PROTO_CHK(_n)		(((_n) ? PPE2_BASE : PPE1_BASE) + 0x208)
+#define REG_PPE_PPE_FLOW_CFG(_n)		(((_n) ? PPE2_BASE : PPE1_BASE) + 0x204)
 #define REG_PPE_RAM_BASE(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x320)
 #define REG_PPE_RAM_CTRL(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x31c)
 #define REG_PPE_RAM_ENTRY(_m, _n)		(REG_PPE_RAM_BASE(_m) + ((_n) << 2))
 #define REG_PPE_TB_BASE(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x220)
 #define REG_PPE_TB_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x21c)
+#define REG_PPE_TB_HASH_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x250)
+#define REG_PPE_UNBIND_AGE(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x238)
 
+enum en7523_ppe_fault {
+	EN7523_FAULT_NONE,
+	EN7523_FAULT_PROBE,		/* SRAM wipe failed at probe */
+	EN7523_FAULT_MEMORY,		/* no memory for the tables */
+	EN7523_FAULT_TABLE,		/* DRAM table switch, late write-back */
+	EN7523_FAULT_SRAM_PORT,		/* SRAM could not be read or written */
+	EN7523_FAULT_SRAM_SELFTEST,	/* SRAM port moves no data */
+	EN7523_FAULT_STALE,		/* entries bound after the wipe */
+	EN7523_FAULT_BUSY,		/* engine never got idle */
+	EN7523_FAULT_ORPHAN,		/* bound entry without a flow */
+	EN7523_FAULT_REGS,		/* registers not as before the set-up */
+};
 enum {
 	FE_PSE_PORT_CDM1,
 	FE_PSE_PORT_GDM1,
@@ -309,6 +373,13 @@ struct airoha_ppe {
 	u32 en7523_quiesce_gen;
 	bool en7523_quiesced;
 	bool en7523_fault;
+	enum en7523_ppe_fault en7523_fault_reason;
+	/* engine on only to give the CPU access to the SRAM, gate_lock */
+	bool en7523_port_open;
+	/* registers before and after airoha_ppe_hw_init(), EN clear in both */
+	bool en7523_regs_saved;
+	u32 en7523_regs_off[EN7523_PPE_NUM_REGS];
+	u32 en7523_regs_on[EN7523_PPE_NUM_REGS];
 	/* SRAM table in use since the last engine start (en7523_sram) */
 	bool en7523_sram_on;
 	/* set by airoha_ppe_deinit() under gate_lock: no new flush work */
@@ -319,7 +390,8 @@ struct airoha_ppe {
 	bool en7523_gdm_redirected;
 	u32 en7523_gdm_saved[2];
 	u32 en7523_gdm_target[2];
-	u32 en7523_last_stale;
+	u32 en7523_last_stale;		/* bound after the last wipe */
+	u32 en7523_last_unread;		/* SRAM entries it could not read */
 	struct {
 		atomic64_t setup_ok;
 		atomic64_t replace_gated;
@@ -353,6 +425,9 @@ struct airoha_ppe {
 		atomic64_t sram_slot_skipped;
 		atomic64_t audit_runs;
 		atomic64_t orphan_bind;
+		atomic64_t sram_port_fail;
+		/* learned (UNBIND) while the SRAM port was open */
+		atomic64_t port_learned;
 	} en7523_stats;
 
 	struct dentry *debugfs_dir;
@@ -389,7 +464,27 @@ static struct {
 
 static struct airoha_ppe *en7523_ppe;
 
+static const u32 en7523_ppe_regs[EN7523_PPE_NUM_REGS] = {
+	REG_PPE_GLO_CFG(0),		/* first: the only one with a live bit */
+	REG_PPE_PPE_FLOW_CFG(0),
+	REG_PPE_IP_PROTO_CHK(0),
+	EN7523_PPE_IP_PROTO(0),
+	EN7523_PPE_IP_PROTO(1),
+	REG_PPE_TB_CFG(0),
+	REG_PPE_BIND_RATE(0),
+	REG_PPE_BIND_LIMIT0(0),
+	REG_PPE_BIND_LIMIT1(0),
+	REG_PPE_UNBIND_AGE(0),
+	REG_PPE_BND_AGE0(0),
+	REG_PPE_BND_AGE1(0),
+	REG_PPE_HASH_SEED(0),
+};
+
 static u32 airoha_ppe_get_total_sram_num_entries(struct airoha_ppe *ppe);
+
+static u32 airoha_ppe_get_num_entries_shift(u32 entries);
+
+static u32 airoha_ppe_entries_from_code(u32 code);
 
 static int airoha_ppe_hw_to_sw_idx(struct airoha_ppe *ppe, u32 hw_idx,
 				   u32 *sw_idx);
@@ -397,6 +492,12 @@ static int airoha_ppe_hw_to_sw_idx(struct airoha_ppe *ppe, u32 hw_idx,
 static u32 airoha_ppe_sw_to_hw_idx(struct airoha_ppe *ppe, u32 sw_idx);
 
 u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe);
+
+bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
+
+static void airoha_ppe_hw_init(struct airoha_ppe *ppe);
+
+static bool airoha_ppe_en7523_sram_port_usable(struct airoha_ppe *ppe);
 
 static struct airoha_foe_entry *
 airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 sw_idx);
@@ -453,9 +554,20 @@ static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
 
 static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect);
 
+static void airoha_ppe_en7523_save_regs(struct airoha_ppe *ppe, u32 *val);
+
+static void airoha_ppe_en7523_load_regs(struct airoha_ppe *ppe, const u32 *val);
+
+bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe);
+
+static void airoha_ppe_en7523_latch_fault(struct airoha_ppe *ppe,
+					  enum en7523_ppe_fault why);
+
 static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on);
 
 bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe);
+
+bool airoha_ppe_en7523_running(struct airoha_ppe *ppe);
 
 static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe);
 
@@ -463,11 +575,19 @@ static bool airoha_ppe_en7523_busy(struct airoha_ppe *ppe);
 
 static bool airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe);
 
-static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe);
+static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe, u32 *learned);
 
 static u32 airoha_ppe_en7523_count_live(struct airoha_ppe *ppe);
 
 static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe *ppe);
+
+static void airoha_ppe_en7523_port(struct airoha_ppe *ppe, bool open);
+
+static u32 airoha_ppe_en7523_sram_pass(struct airoha_ppe *ppe, bool wipe,
+				       u32 *bound, u32 *learned);
+
+static u32 airoha_ppe_en7523_sram_clean(struct airoha_ppe *ppe, u32 *flushed,
+					u32 *unread, bool *selftest);
 
 static bool airoha_ppe_en7523_have_tables(void);
 
@@ -482,6 +602,8 @@ static void airoha_ppe_en7523_rest(unsigned int t);
 static int airoha_ppe_en7523_switch_table(struct airoha_ppe *ppe);
 
 static void airoha_ppe_en7523_requeue_all(struct airoha_ppe *ppe);
+
+const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why);
 
 static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe);
 
@@ -500,6 +622,9 @@ static int airoha_ppe_en7523_sync_flush(void);
 
 static int airoha_ppe_en7523_engine_resume(void);
 
+void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up,
+			    u32 *unread);
+
 void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid);
 
 static void airoha_ppe_en7523_foe_release(void *data);
@@ -509,6 +634,8 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe);
 static void *airoha_ppe_en7523_foe_alloc(struct device *dev, size_t size,
 					 dma_addr_t *dma);
 
+static int airoha_ppe_en7523_setup(struct airoha_eth *eth);
+
 void airoha_ppe_deinit(struct airoha_eth *eth);
 
 static u32 airoha_ppe_get_total_sram_num_entries(struct airoha_ppe *ppe)
@@ -516,6 +643,21 @@ static u32 airoha_ppe_get_total_sram_num_entries(struct airoha_ppe *ppe)
 	struct airoha_eth *eth = ppe->eth;
 
 	return ppe->eth->soc->ppe_sram_entries * eth->soc->num_ppe;
+}
+
+static u32 airoha_ppe_get_num_entries_shift(u32 entries)
+{
+	switch (entries) {
+	case 512:
+		return 7;
+	default:
+		return __ffs(entries >> 10);
+	}
+}
+
+static u32 airoha_ppe_entries_from_code(u32 code)
+{
+	return code == 7 ? 512 : 1U << (code + 10);
 }
 
 static int airoha_ppe_hw_to_sw_idx(struct airoha_ppe *ppe, u32 hw_idx,
@@ -564,6 +706,248 @@ u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe)
 	return sram_num_entries + ppe->eth->soc->ppe_dram_entries;
 }
 
+bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index)
+{
+	if (index >= eth->soc->num_ppe)
+		return false;
+
+	return airoha_fe_rr(eth, REG_PPE_GLO_CFG(index)) & PPE_GLO_CFG_EN_MASK;
+}
+
+static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+{
+	u32 sram_ppe_num_data_entries = ppe->eth->soc->ppe_sram_entries, sram_num_entries;
+	u32 sram_tb_size, dram_num_entries;
+	struct airoha_eth *eth = ppe->eth;
+	int i, sram_num_stats_entries;
+	/* EN7523: below the 30 s after which nf_flowtable gives an idle flow
+	 * up. The entry is then gone before the flow, and no wipe is needed.
+	 */
+	u32 age = airoha_is(eth, en7523) ? 20 : 60;
+
+	dev_info(eth->dev, "Initializing PPE Hardware\n");
+	sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+	sram_tb_size = sram_num_entries * sizeof(struct airoha_foe_entry);
+	dram_num_entries = airoha_ppe_get_num_entries_shift(eth->soc->ppe_dram_entries);
+
+	sram_num_stats_entries = airoha_ppe_get_num_stats_entries(ppe);
+	if (sram_num_stats_entries > 0)
+		sram_ppe_num_data_entries -= sram_num_stats_entries;
+	sram_ppe_num_data_entries =
+		airoha_ppe_get_num_entries_shift(sram_ppe_num_data_entries);
+
+	for (i = 0; i < eth->soc->num_ppe; i++) {
+		dev_info(eth->dev, "Configuring PPE %d: SRAM %u entries (TB_CFG code %u), DRAM %u entries (code %u), stats %s\n",
+			 i, airoha_ppe_entries_from_code(sram_ppe_num_data_entries),
+			 sram_ppe_num_data_entries,
+			 airoha_ppe_entries_from_code(dram_num_entries), dram_num_entries,
+			 sram_num_stats_entries > 0 ? "on" : "off");
+
+		airoha_fe_wr(eth, REG_PPE_TB_BASE(i),
+			     ppe->foe_dma + sram_tb_size);
+
+		airoha_fe_rmw(eth, REG_PPE_BND_AGE0(i),
+			      PPE_BIND_AGE0_DELTA_NON_L4 |
+			      PPE_BIND_AGE0_DELTA_UDP,
+			      FIELD_PREP(PPE_BIND_AGE0_DELTA_NON_L4, 60) |
+			      FIELD_PREP(PPE_BIND_AGE0_DELTA_UDP, age));
+		airoha_fe_rmw(eth, REG_PPE_BND_AGE1(i),
+			      PPE_BIND_AGE1_DELTA_TCP_FIN |
+			      PPE_BIND_AGE1_DELTA_TCP,
+			      FIELD_PREP(PPE_BIND_AGE1_DELTA_TCP_FIN, 1) |
+			      FIELD_PREP(PPE_BIND_AGE1_DELTA_TCP, age));
+
+		switch (eth->soc->version) {
+		case en7523:
+			/**
+			 * the en7523 support for 64 and 80 bytes:
+			 * 0 = 64 Bytes
+			 * 1 = 80 Bytes
+			 *
+			 * 950-40: struct airoha_foe_entry is 64 bytes on this
+			 * target (PPE_ENTRY_SIZE) and the stock hw_nat.ko field
+			 * offsets (IPv6 data@40, ib2@44, SP_TAG@50) are the
+			 * 64-byte layout, so the table must be programmed for
+			 * 64-byte entries. Stock init: foeSize==80 -> TB_CFG|=BIT(3),
+			 * foeSize==64 -> TB_CFG&=~BIT(3) (hw_nat.ko 0x3cb0/0x4124).
+			 */
+
+			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+				      EN7523_PPE_SRAM_TABLE_EN_MASK |
+				      EN7523_PPE_SRAM_HASH1_EN_MASK |
+				      EN7523_PPE_DRAM_TABLE_EN_MASK |
+				      EN7523_PPE_SRAM_HASH0_MODE_MASK |
+				      EN7523_PPE_SRAM_HASH1_MODE_MASK |
+				      EN7523_PPE_DRAM_HASH0_MODE_MASK,
+				      FIELD_PREP(EN7523_PPE_SRAM_TABLE_EN_MASK, 1) |
+				      FIELD_PREP(EN7523_PPE_SRAM_HASH1_EN_MASK, 1) |
+				      FIELD_PREP(EN7523_PPE_DRAM_TABLE_EN_MASK, 1) |
+				      FIELD_PREP(EN7523_PPE_SRAM_HASH0_MODE_MASK, 3) |
+				      FIELD_PREP(EN7523_PPE_SRAM_HASH1_MODE_MASK, 1) |
+				      FIELD_PREP(EN7523_PPE_DRAM_HASH0_MODE_MASK, 3));
+
+			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+				      PPE_SRAM_TB_NUM_ENTRY_MASK |
+				      PPE_DRAM_TB_NUM_ENTRY_MASK |
+				      PPE_TB_CFG_SEARCH_MISS_MASK |
+				      PPE_TB_CFG_KEEPALIVE_MASK |
+				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
+				      PPE_TB_CFG_AGE_UDP_MASK |
+				      PPE_TB_CFG_AGE_TCP_MASK |
+				      PPE_TB_CFG_AGE_UNBIND_MASK |
+				      PPE_TB_CFG_AGE_NON_L4_MASK |
+				      PPE_TB_CFG_AGE_PREBIND_MASK |
+				      PPE_TB_ENTRY_SIZE_MASK,
+				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
+				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
+				      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK,
+						 PPE_ENTRY_SIZE == 80) |
+				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
+				      PPE_TB_CFG_AGE_UDP_MASK |
+				      PPE_TB_CFG_AGE_TCP_MASK |
+				      PPE_TB_CFG_AGE_UNBIND_MASK |
+				      PPE_TB_CFG_AGE_NON_L4_MASK |
+				      PPE_TB_CFG_AGE_PREBIND_MASK |
+				      FIELD_PREP(PPE_SRAM_TB_NUM_ENTRY_MASK, sram_ppe_num_data_entries) |
+				      FIELD_PREP(PPE_DRAM_TB_NUM_ENTRY_MASK, dram_num_entries));
+
+			if (FIELD_GET(PPE_SRAM_TB_NUM_ENTRY_MASK,
+				      airoha_fe_rr(eth, REG_PPE_TB_CFG(i))) != sram_ppe_num_data_entries) {
+				u32 tb_cfg = airoha_fe_rr(eth, REG_PPE_TB_CFG(i));
+
+				dev_warn(eth->dev,
+					 "EN7523 PPE%d SRAM size mismatch: wrote %u, read %lu, TB_CFG=%08x\n",
+					 i, sram_ppe_num_data_entries,
+					 FIELD_GET(PPE_SRAM_TB_NUM_ENTRY_MASK, tb_cfg),
+					 tb_cfg);
+			}
+
+			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
+				      PPE_FLOW_CFG_IP4_NAPT_MASK |
+				      PPE_FLOW_CFG_IP4_NAT_MASK |
+				      PPE_FLOW_CFG_IP6_3T_ROUTE_MASK |
+				      PPE_FLOW_CFG_IP6_5T_ROUTE_MASK |
+				      PPE_FLOW_CFG_L2_BRIDGE_MASK);
+
+			/* The vendor module also sets these before it starts
+			 * the engine. The bind limits are 0 after a reset.
+			 */
+			airoha_fe_rmw(eth, REG_PPE_GLO_CFG(i),
+				      EN7523_PPE_GLO_CFG_CLR_MASK,
+				      EN7523_PPE_GLO_CFG_SET_MASK);
+			airoha_fe_wr(eth, REG_PPE_BIND_LIMIT0(i),
+				     FIELD_PREP(PPE_BIND_LIMIT0_HALF_MASK, 4000) |
+				     FIELD_PREP(PPE_BIND_LIMIT0_QUARTER_MASK, 4000));
+			airoha_fe_wr(eth, REG_PPE_BIND_LIMIT1(i),
+				     FIELD_PREP(PPE_BIND_LIMIT1_NON_L4_MASK, 1) |
+				     FIELD_PREP(PPE_BIND_LIMIT1_FULL_MASK, 8000));
+			/* protocols 6, 17, 41, 4 and 1, 58 */
+			airoha_fe_wr(eth, EN7523_PPE_IP_PROTO(0), 0x04291106);
+			airoha_fe_wr(eth, EN7523_PPE_IP_PROTO(1), 0x00003a01);
+			airoha_fe_wr(eth, REG_PPE_IP_PROTO_CHK(i), 0x000f000f);
+			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
+				      PPE_FLOW_CFG_IP_PROTO_BLACKLIST_MASK);
+			break;
+		case en7581:
+		case an7583:
+			airoha_fe_rmw(eth, REG_PPE_TB_HASH_CFG(i),
+				      EN7581_PPE_SRAM_TABLE_EN_MASK |
+				      EN7581_PPE_SRAM_HASH1_EN_MASK |
+				      EN7581_PPE_DRAM_TABLE_EN_MASK |
+				      EN7581_PPE_SRAM_HASH0_MODE_MASK |
+				      EN7581_PPE_SRAM_HASH1_MODE_MASK |
+				      EN7581_PPE_DRAM_HASH0_MODE_MASK |
+				      EN7581_PPE_DRAM_HASH1_MODE_MASK,
+				      FIELD_PREP(EN7581_PPE_SRAM_TABLE_EN_MASK, 1) |
+				      FIELD_PREP(EN7581_PPE_SRAM_HASH1_EN_MASK, 1) |
+				      FIELD_PREP(EN7581_PPE_DRAM_TABLE_EN_MASK, 1) |
+				      FIELD_PREP(EN7581_PPE_SRAM_HASH0_MODE_MASK, 1) |
+				      FIELD_PREP(EN7581_PPE_SRAM_HASH1_MODE_MASK, 1) |
+				      FIELD_PREP(EN7581_PPE_DRAM_HASH0_MODE_MASK, 1) |
+				      FIELD_PREP(EN7581_PPE_DRAM_HASH1_MODE_MASK, 3));
+
+			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+				      PPE_TB_CFG_SEARCH_MISS_MASK |
+				      PPE_SRAM_TB_NUM_ENTRY_MASK |
+				      PPE_DRAM_TB_NUM_ENTRY_MASK |
+				      PPE_TB_CFG_KEEPALIVE_MASK |
+				      PPE_TB_ENTRY_SIZE_MASK,
+				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
+				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
+				      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK, 0) |
+				      FIELD_PREP(PPE_SRAM_TB_NUM_ENTRY_MASK,
+						 sram_ppe_num_data_entries) |
+				      FIELD_PREP(PPE_DRAM_TB_NUM_ENTRY_MASK,
+						 dram_num_entries));
+
+			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
+				      PPE_FLOW_CFG_IP4_NAPT_MASK |
+				      PPE_FLOW_CFG_IP4_NAT_MASK |
+				      PPE_FLOW_CFG_IP6_3T_ROUTE_MASK |
+				      PPE_FLOW_CFG_IP6_5T_ROUTE_MASK |
+				      PPE_FLOW_CFG_L2_BRIDGE_MASK);
+			break;
+		}
+
+		airoha_fe_rmw(eth, REG_PPE_BIND_RATE(i),
+			      PPE_BIND_RATE_L2B_BIND_MASK |
+			      PPE_BIND_RATE_BIND_MASK,
+			      FIELD_PREP(PPE_BIND_RATE_L2B_BIND_MASK, 0x1e) |
+			      FIELD_PREP(PPE_BIND_RATE_BIND_MASK, 0x1e));
+
+		airoha_fe_rmw(eth, REG_PPE_UNBIND_AGE(i),
+			      PPE_UNBIND_AGE_MIN_PACKETS_MASK |
+			      PPE_UNBIND_AGE_DELTA_MASK,
+			      FIELD_PREP(PPE_UNBIND_AGE_MIN_PACKETS_MASK, 1) |
+			      FIELD_PREP(PPE_UNBIND_AGE_DELTA_MASK, 30));
+
+		airoha_fe_wr(eth, REG_PPE_HASH_SEED(i), PPE_HASH_SEED);
+		airoha_fe_clear(eth, REG_PPE_PPE_FLOW_CFG(i),
+				PPE_FLOW_CFG_IP6_6RD_MASK);
+
+		/* Enable PPE. 950-40 exp3: not on EN7523, where the engine is
+		 * started only by airoha_ppe_en7523_flush() once the whole
+		 * table has been wiped and verified (stock hw_nat.ko also
+		 * clears every SRAM entry at init, FoeDelSramEntryAll()).
+		 */
+		if (!airoha_is(eth, en7523))
+			airoha_fe_set(eth, REG_PPE_GLO_CFG(i),
+				      PPE_GLO_CFG_EN_MASK);
+	}
+
+	for (i = 0; i < eth->soc->max_gdm_ports; i++) {
+		struct airoha_gdm_port *port = eth->ports[i];
+		int j;
+
+		if (!port)
+			continue;
+
+		for (j = 0; j < ARRAY_SIZE(port->devs); j++) {
+			struct airoha_gdm_dev *dev = port->devs[j];
+			int ppe_id;
+			u8 fport;
+
+			if (!dev)
+				continue;
+
+			ppe_id = !airoha_is_lan_gdm_dev(dev) &&
+				 airoha_ppe_is_enabled(eth, 1);
+			fport = airoha_get_fe_port(dev);
+			airoha_ppe_set_cpu_port(dev, ppe_id, fport);
+			airoha_ppe_set_mtu(dev);
+		}
+	}
+}
+
+static bool airoha_ppe_en7523_sram_port_usable(struct airoha_ppe *ppe)
+{
+	struct airoha_eth *eth = ppe->eth;
+
+	return (airoha_fe_rr(eth, REG_PPE_GLO_CFG(0)) & PPE_GLO_CFG_EN_MASK) &&
+	       (airoha_fe_rr(eth, REG_PPE_TB_CFG(0)) &
+		EN7523_PPE_SRAM_TABLE_EN_MASK);
+}
+
 static struct airoha_foe_entry *
 airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 sw_idx)
 {
@@ -579,6 +963,10 @@ airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 sw_idx)
 		u32 val;
 		int i;
 
+		if (airoha_is(eth, en7523) &&
+		    !airoha_ppe_en7523_sram_port_usable(ppe))
+			return NULL;
+
 		airoha_fe_wr(ppe->eth, REG_PPE_RAM_CTRL(ppe2),
 			     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, hw_idx) |
 			     PPE_SRAM_CTRL_REQ_MASK);
@@ -586,7 +974,7 @@ airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 sw_idx)
 					     val & PPE_SRAM_CTRL_ACK_MASK,
 					     10, 100, false, eth,
 					     REG_PPE_RAM_CTRL(ppe2))) {
-			dev_err(eth->dev, "Timeout reading PPE SRAM entry for hash %u\n", hw_idx);
+			dev_err_ratelimited(eth->dev, "Timeout reading PPE SRAM entry for hash %u\n", hw_idx);
 			return NULL;
 		}
 
@@ -777,7 +1165,7 @@ static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
 					10, 100, false, ppe->eth,
 					REG_PPE_RAM_CTRL(ppe2));
 	if (err)
-		dev_err(ppe->eth->dev, "Timeout committing SRAM entry hash %u\n", hw_idx);
+		dev_err_ratelimited(ppe->eth->dev, "Timeout committing SRAM entry hash %u\n", hw_idx);
 
 	return err;
 }
@@ -1122,12 +1510,76 @@ static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect
 		udelay(min(en7523_drain_us, 1000U));
 }
 
+static void airoha_ppe_en7523_save_regs(struct airoha_ppe *ppe, u32 *val)
+{
+	int i;
+
+	for (i = 0; i < EN7523_PPE_NUM_REGS; i++)
+		val[i] = airoha_fe_rr(ppe->eth, en7523_ppe_regs[i]);
+	val[0] &= ~(PPE_GLO_CFG_EN_MASK | PPE_GLO_CFG_BUSY_MASK);
+}
+
+static void airoha_ppe_en7523_load_regs(struct airoha_ppe *ppe, const u32 *val)
+{
+	int i;
+
+	lockdep_assert_held(&ppe->en7523_gate_lock);
+	if (!ppe->en7523_regs_saved)
+		return;
+	for (i = 0; i < EN7523_PPE_NUM_REGS; i++)
+		airoha_fe_wr(ppe->eth, en7523_ppe_regs[i], val[i]);
+}
+
+bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe)
+{
+	int i;
+
+	if (READ_ONCE(ppe->en7523_port_open) ||
+	    READ_ONCE(ppe->en7523_gdm_redirected) ||
+	    airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)) &
+	    (PPE_GLO_CFG_EN_MASK | PPE_GLO_CFG_BUSY_MASK))
+		return false;
+	if (!ppe->en7523_regs_saved)
+		return true;
+	for (i = 0; i < EN7523_PPE_NUM_REGS; i++) {
+		u32 val = airoha_fe_rr(ppe->eth, en7523_ppe_regs[i]);
+
+		if (val == ppe->en7523_regs_off[i])
+			continue;
+		dev_warn_ratelimited(ppe->eth->dev,
+				     "EN7523 PPE: register 0x%04x is 0x%08x, was 0x%08x\n",
+				     en7523_ppe_regs[i], val,
+				     ppe->en7523_regs_off[i]);
+		return false;
+	}
+
+	return true;
+}
+
+static void airoha_ppe_en7523_latch_fault(struct airoha_ppe *ppe,
+					  enum en7523_ppe_fault why)
+{
+	lockdep_assert_held(&ppe->en7523_gate_lock);
+	if (!ppe->en7523_fault)
+		WRITE_ONCE(ppe->en7523_fault_reason, why);
+	WRITE_ONCE(ppe->en7523_fault, true);
+	WRITE_ONCE(en7523_hw_offload, false);
+}
+
 static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
 {
 	struct airoha_eth *eth = ppe->eth;
 	int i;
 
 	lockdep_assert_held(&ppe->en7523_gate_lock);
+
+	/* The SRAM is being wiped: nothing is bound and nothing can be, and
+	 * whoever wipes stops the engine and looks at the generation next.
+	 */
+	if (ppe->en7523_port_open)
+		return;
+	if (on)
+		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_on);
 
 	/* aging bits are what hw_init programs; setting them again is a no-op
 	 * when they are already set, so restoring is unconditional
@@ -1178,6 +1630,14 @@ bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
 			return true;
 
 	return false;
+}
+
+bool airoha_ppe_en7523_running(struct airoha_ppe *ppe)
+{
+	return airoha_ppe_en7523_engine_on(ppe) &&
+	       !READ_ONCE(ppe->en7523_port_open) &&
+	       !READ_ONCE(ppe->en7523_quiesced) &&
+	       !READ_ONCE(ppe->en7523_fault);
 }
 
 static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
@@ -1235,48 +1695,27 @@ static bool airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
 	return idle;
 }
 
-static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe)
+static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe, u32 *learned)
 {
-	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
 	u32 i, n = airoha_ppe_get_total_num_entries(ppe), bound = 0;
-	bool sram_ok = true;
 
 	spin_lock_bh(&ppe_lock);
-	for (i = 0; i < n; i++) {
+	for (i = airoha_ppe_get_total_sram_num_entries(ppe); i < n; i++) {
 		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
+		u32 state;
 
-		if (i && !(i % 64)) {
+		if (!(i % 64)) {
 			spin_unlock_bh(&ppe_lock);
 			cond_resched();
 			spin_lock_bh(&ppe_lock);
 		}
-
-		if (i < sram_num_entries) {
-			struct airoha_foe_entry *cur = NULL;
-
-			/* after one SRAM port timeout stop using the port:
-			 * count_live() then reports the SRAM as unverifiable
-			 * (fail closed) instead of 3 x 512 timeout messages
-			 */
-			if (sram_ok)
-				cur = airoha_ppe_foe_get_entry_locked(ppe, i);
-			if (!cur)
-				sram_ok = false;
-			else if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
-					   cur->ib1) == AIROHA_FOE_STATE_BIND)
-				bound++;
-			memset(hwe, 0, sizeof(*hwe));
-			/* shadow zeroed before it is pushed to SRAM */
-			wmb();
-			if (sram_ok && airoha_ppe_foe_commit_sram_entry(ppe, i))
-				sram_ok = false;
-		} else {
-			if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
-				      READ_ONCE(hwe->ib1)) ==
-			    AIROHA_FOE_STATE_BIND)
-				bound++;
-			memset(hwe, 0, sizeof(*hwe));
-		}
+		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
+				  READ_ONCE(hwe->ib1));
+		if (state == AIROHA_FOE_STATE_BIND)
+			bound++;
+		else if (state == AIROHA_FOE_STATE_UNBIND && learned)
+			(*learned)++;
+		memset(hwe, 0, sizeof(*hwe));
 	}
 	/* coherent DRAM table zeroed before the read-back and engine restart */
 	wmb();
@@ -1287,36 +1726,22 @@ static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe)
 
 static u32 airoha_ppe_en7523_count_live(struct airoha_ppe *ppe)
 {
-	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
 	u32 i, n = airoha_ppe_get_total_num_entries(ppe), live = 0;
-	bool sram_ok = true;
 
 	if (airoha_ppe_en7523_engine_on(ppe))
 		live++;
 
 	spin_lock_bh(&ppe_lock);
-	for (i = 0; i < n; i++) {
-		struct airoha_foe_entry *hwe = NULL;
+	for (i = airoha_ppe_get_total_sram_num_entries(ppe); i < n; i++) {
+		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
 
-		if (i && !(i % 64)) {
+		if (!(i % 64)) {
 			spin_unlock_bh(&ppe_lock);
 			cond_resched();
 			spin_lock_bh(&ppe_lock);
 		}
-
-		if (i < sram_num_entries) {
-			if (sram_ok)
-				hwe = airoha_ppe_foe_get_entry_locked(ppe, i);
-			if (!hwe)
-				sram_ok = false;
-		} else {
-			hwe = ppe->foe + i * sizeof(*hwe);
-		}
-
-		/* unreadable SRAM entry counts as live: fail closed */
-		if (!hwe || FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
-				      READ_ONCE(hwe->ib1)) !=
-			    AIROHA_FOE_STATE_INVALID)
+		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
+			      READ_ONCE(hwe->ib1)) != AIROHA_FOE_STATE_INVALID)
 			live++;
 	}
 	spin_unlock_bh(&ppe_lock);
@@ -1373,6 +1798,103 @@ static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe *ppe)
 	spin_unlock_bh(&ppe_lock);
 
 	return ok;
+}
+
+static void airoha_ppe_en7523_port(struct airoha_ppe *ppe, bool open)
+{
+	struct airoha_eth *eth = ppe->eth;
+	unsigned long flags;
+
+	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
+	if (open && !ppe->en7523_dead) {
+		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_on);
+		airoha_fe_rmw(eth, REG_PPE_TB_CFG(0),
+			      EN7523_PPE_SRAM_TABLE_EN_MASK |
+			      PPE_TB_CFG_SEARCH_MISS_MASK | EN7523_PPE_AGE_MASK,
+			      FIELD_PREP(EN7523_PPE_SRAM_TABLE_EN_MASK, 1) |
+			      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 2));
+		airoha_fe_set(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
+		ppe->en7523_port_open = true;
+	} else {
+		airoha_fe_clear(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
+		ppe->en7523_port_open = false;
+	}
+	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+}
+
+static u32 airoha_ppe_en7523_sram_pass(struct airoha_ppe *ppe, bool wipe,
+				       u32 *bound, u32 *learned)
+{
+	u32 i, n = airoha_ppe_get_total_sram_num_entries(ppe);
+	u32 state, failed = 0;
+
+	spin_lock_bh(&ppe_lock);
+	for (i = 0; i < n && !failed; i++) {
+		struct airoha_foe_entry *hwe;
+
+		if (i && !(i % 64)) {
+			spin_unlock_bh(&ppe_lock);
+			cond_resched();
+			spin_lock_bh(&ppe_lock);
+		}
+		hwe = airoha_ppe_foe_get_entry_locked(ppe, i);
+		if (!hwe) {
+			failed = n - i;
+			break;
+		}
+		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
+		if (state == AIROHA_FOE_STATE_UNBIND)
+			(*learned)++;
+		else if (state != AIROHA_FOE_STATE_INVALID)
+			(*bound)++;
+		if (!wipe)
+			continue;
+		memset(hwe, 0, sizeof(*hwe));
+		/* shadow zeroed before it is pushed to SRAM */
+		wmb();
+		if (airoha_ppe_foe_commit_sram_entry(ppe, i))
+			failed = n - i;
+	}
+	spin_unlock_bh(&ppe_lock);
+
+	return failed;
+}
+
+static u32 airoha_ppe_en7523_sram_clean(struct airoha_ppe *ppe, u32 *flushed,
+					u32 *unread, bool *selftest)
+{
+	u32 live = 0, seen, learned = 0;
+	int try;
+
+	*unread = 0;
+	*selftest = true;
+	if (!airoha_ppe_get_total_sram_num_entries(ppe))
+		return 0;
+
+	airoha_ppe_en7523_port(ppe, true);
+	for (try = 0; try < 3; try++) {
+		if (try)
+			atomic64_inc(&ppe->en7523_stats.wipe_retry);
+		seen = 0;
+		*unread = airoha_ppe_en7523_sram_pass(ppe, true, &seen, &learned);
+		*flushed += seen;
+		live = 0;
+		if (!*unread)
+			*unread = airoha_ppe_en7523_sram_pass(ppe, false, &live,
+							      &learned);
+		if (*unread || !live)
+			break;
+	}
+	if (!*unread && !live)
+		*selftest = airoha_ppe_en7523_sram_selftest(ppe);
+	airoha_ppe_en7523_port(ppe, false);
+	if (*unread)
+		atomic64_inc(&ppe->en7523_stats.sram_port_fail);
+	atomic64_add(learned, &ppe->en7523_stats.port_learned);
+	/* what the open port let in must be out before the DRAM is checked */
+	airoha_ppe_en7523_wait_idle(ppe);
+
+	return live;
 }
 
 static bool airoha_ppe_en7523_have_tables(void)
@@ -1509,11 +2031,30 @@ static void airoha_ppe_en7523_requeue_all(struct airoha_ppe *ppe)
 	spin_unlock_bh(&ppe_lock);
 }
 
+const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why)
+{
+	static const char * const name[] = {
+		[EN7523_FAULT_NONE] = "none",
+		[EN7523_FAULT_PROBE] = "probe",
+		[EN7523_FAULT_MEMORY] = "memory",
+		[EN7523_FAULT_TABLE] = "table",
+		[EN7523_FAULT_SRAM_PORT] = "sram-port",
+		[EN7523_FAULT_SRAM_SELFTEST] = "sram-selftest",
+		[EN7523_FAULT_STALE] = "stale",
+		[EN7523_FAULT_BUSY] = "busy",
+		[EN7523_FAULT_ORPHAN] = "orphan",
+		[EN7523_FAULT_REGS] = "registers",
+	};
+
+	return why < ARRAY_SIZE(name) ? name[why] : "?";
+}
+
 static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 {
-	u32 gen, flushed, dirty, live = 0;
+	u32 gen, flushed, dirty, live = 0, learned = 0, sram_live = 0, unread = 0;
+	enum en7523_ppe_fault why = EN7523_FAULT_NONE;
 	unsigned long flags;
-	bool resumed = false;
+	bool resumed = false, selftest = true, sw_path;
 	int try, err = 0, switch_err;
 	unsigned int retired;
 
@@ -1527,18 +2068,29 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 
 	airoha_ppe_en7523_wait_idle(ppe);
 
-	/* SRAM through its port, and the count of what was bound; the DRAM part
-	 * is then replaced as a whole
+	/* the count of what was bound; the DRAM table is then replaced as a
+	 * whole, and only after that the engine may run for the SRAM port
 	 */
-	flushed = airoha_ppe_en7523_wipe(ppe);
+	flushed = airoha_ppe_en7523_wipe(ppe, NULL);
 	retired = en7523_foe_buf.active;
 	switch_err = airoha_ppe_en7523_switch_table(ppe);
+	if (switch_err) {
+		why = EN7523_FAULT_TABLE;
+	} else {
+		sram_live = airoha_ppe_en7523_sram_clean(ppe, &flushed, &unread,
+							 &selftest);
+		/* The table was empty, so this is only what the engine learned
+		 * while the port was open. A bound entry is not that.
+		 */
+		sram_live += airoha_ppe_en7523_wipe(ppe, &learned);
+		atomic64_add(learned, &ppe->en7523_stats.port_learned);
+	}
 
 	for (try = 0; try < 3; try++) {
-		/* first pass: SRAM wiped just above, the new table is zeroed */
+		/* first pass: wiped just above */
 		if (try) {
 			atomic64_inc(&ppe->en7523_stats.wipe_retry);
-			flushed += airoha_ppe_en7523_wipe(ppe);
+			flushed += airoha_ppe_en7523_wipe(ppe, NULL);
 		}
 		live = airoha_ppe_en7523_count_live(ppe);
 		if (!live) {
@@ -1568,30 +2120,36 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 			break;
 		airoha_ppe_en7523_wait_idle(ppe);
 	}
+	live += sram_live;
+	WRITE_ONCE(ppe->en7523_last_stale, live);
+	WRITE_ONCE(ppe->en7523_last_unread, unread);
+	if (live && !why)
+		why = EN7523_FAULT_STALE;
 	if (switch_err)
-		live = max(live, 1U);
+		why = EN7523_FAULT_TABLE;
+	else if (unread)
+		why = EN7523_FAULT_SRAM_PORT;
 	/* exp3: the read-backs above only mean something if the SRAM port
-	 * really moves data with the engine stopped
+	 * really moves data
 	 */
-	if (!live && !airoha_ppe_en7523_sram_selftest(ppe)) {
+	if (!why && !selftest) {
 		atomic64_inc(&ppe->en7523_stats.sram_selftest_fail);
-		live = 1;
+		why = EN7523_FAULT_SRAM_SELFTEST;
 	}
 	/* exp4: BUSY still set after the settle gap means a write-back may be
 	 * pending. Quiescence cannot be proven, so do not restart the engine.
 	 */
-	if (!live && airoha_ppe_en7523_busy(ppe)) {
+	if (!why && airoha_ppe_en7523_busy(ppe)) {
 		atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
-		live = 1;
+		why = EN7523_FAULT_BUSY;
 	}
-	WRITE_ONCE(ppe->en7523_last_stale, live);
 	/* engine still off and binds refused: no slot is bound any more */
-	if (!live)
+	if (!why)
 		airoha_ppe_en7523_requeue_all(ppe);
 
 	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
-	if (live) {
-		WRITE_ONCE(ppe->en7523_fault, true);
+	if (why) {
+		airoha_ppe_en7523_latch_fault(ppe, why);
 		airoha_ppe_en7523_engine_write(ppe, false);
 		err = -EIO;
 	} else if (gen == ppe->en7523_quiesce_gen &&
@@ -1604,8 +2162,16 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 		resumed = true;
 	}
 	/* engine left off: back to the v1.2.0 state (PPE1 ingress, EN=0) */
-	if (!resumed)
+	if (!resumed) {
+		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_off);
 		airoha_ppe_en7523_gdm_redirect(ppe, false);
+	}
+	sw_path = !resumed && airoha_ppe_en7523_sw_path(ppe);
+	if (!why && !resumed && !sw_path) {
+		why = EN7523_FAULT_REGS;
+		airoha_ppe_en7523_latch_fault(ppe, why);
+		err = -EIO;
+	}
 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 
 	atomic64_inc(&ppe->en7523_stats.flush_runs);
@@ -1613,8 +2179,9 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 	if (err) {
 		atomic64_inc(&ppe->en7523_stats.flush_verify_fail);
 		dev_crit(ppe->eth->dev,
-			 "EN7523 PPE: %u entries still live after wipe; PPE engine latched OFF until reboot\n",
-			 live);
+			 "EN7523 PPE: wipe not verified (%s: %u entries bound, %u unreadable); HW NAT locked until reboot, software path %s\n",
+			 airoha_ppe_en7523_fault_name(why), live, unread,
+			 sw_path ? "restored" : "NOT proven restored");
 	} else {
 		dev_info(ppe->eth->dev,
 			 "EN7523 PPE: wiped table (%u bound), verified; engine %s\n",
@@ -1705,7 +2272,9 @@ static void airoha_ppe_en7523_audit_work(struct work_struct *work)
 		if (!READ_ONCE(ppe->en7523_quiesced) &&
 		    airoha_ppe_en7523_slot_orphan(ppe, suspect)) {
 			orphan = true;
-			WRITE_ONCE(ppe->en7523_fault, true);
+			spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
+			airoha_ppe_en7523_latch_fault(ppe, EN7523_FAULT_ORPHAN);
+			spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 			airoha_ppe_en7523_quiesce(ppe);
 		}
 		spin_unlock_bh(&ppe_lock);
@@ -1785,26 +2354,89 @@ static int airoha_ppe_en7523_sync_flush(void)
 static int airoha_ppe_en7523_engine_resume(void)
 {
 	struct airoha_ppe *ppe;
-	int err = 0;
+	int err, try;
 
 	if (!READ_ONCE(en7523_ppe))
-		return 0;
+		return -ENODEV;
 
 	airoha_ppe_en7523_rest_unlocked();
 	mutex_lock(&flow_offload_mutex);
 	ppe = READ_ONCE(en7523_ppe);
-	if (!ppe)
+	if (!ppe) {
+		err = -ENODEV;
 		goto out;
-	mutex_lock(&ppe->en7523_flush_mutex);
-	if (READ_ONCE(ppe->en7523_fault))
+	}
+	if (READ_ONCE(ppe->en7523_fault)) {
 		err = -EIO;
-	else if (READ_ONCE(ppe->en7523_ready))
+		goto out;
+	}
+	if (!test_bit(DEV_STATE_REGISTERED, &ppe->eth->state)) {
+		err = -EAGAIN;
+		goto out;
+	}
+
+	err = READ_ONCE(ppe->en7523_ready) ? -EAGAIN :
+					     airoha_ppe_en7523_setup(ppe->eth);
+	/* something else (link, OMCI, an interface) may stop the engine again
+	 * right away, and then the flush leaves it off without an error
+	 */
+	for (try = 0; try < 3; try++) {
+		if ((err && err != -EAGAIN) || airoha_ppe_en7523_running(ppe))
+			break;
+		mutex_lock(&ppe->en7523_flush_mutex);
 		err = airoha_ppe_en7523_flush(ppe);
-	mutex_unlock(&ppe->en7523_flush_mutex);
+		mutex_unlock(&ppe->en7523_flush_mutex);
+	}
+	if (!err || err == -EAGAIN)
+		err = airoha_ppe_en7523_running(ppe) ? 0 : -EAGAIN;
+	if (err) {
+		/* off for good, whatever happened */
+		WRITE_ONCE(en7523_hw_offload, false);
+		if (READ_ONCE(ppe->en7523_ready)) {
+			mutex_lock(&ppe->en7523_flush_mutex);
+			airoha_ppe_en7523_flush(ppe);
+			mutex_unlock(&ppe->en7523_flush_mutex);
+		}
+	}
 out:
 	mutex_unlock(&flow_offload_mutex);
 
 	return err;
+}
+
+void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up,
+			    u32 *unread)
+{
+	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+	u32 i, n = airoha_ppe_get_total_num_entries(ppe);
+
+	*bound = 0;
+	*gpon_up = 0;
+	*unread = 0;
+	spin_lock_bh(&ppe_lock);
+	for (i = 0; i < n; i++) {
+		struct airoha_foe_entry *hwe;
+
+		if (i && !(i % 64)) {
+			spin_unlock_bh(&ppe_lock);
+			cond_resched();
+			spin_lock_bh(&ppe_lock);
+		}
+		hwe = i < sram_num_entries ?
+		      airoha_ppe_foe_get_entry_locked(ppe, i) :
+		      ppe->foe + i * sizeof(*hwe);
+		if (!hwe) {
+			(*unread)++;
+			continue;
+		}
+		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) !=
+		    AIROHA_FOE_STATE_BIND)
+			continue;
+		(*bound)++;
+		if (airoha_ppe_en7523_is_gpon_egress(hwe))
+			(*gpon_up)++;
+	}
+	spin_unlock_bh(&ppe_lock);
 }
 
 void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid)
@@ -1879,6 +2511,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
 			dev_err(ppe->eth->dev, "EN7523 PPE unavailable: no memory for FOE table %d, HW NAT locked, Ethernet continues on the CPU path\n",
 				i);
 			ppe->en7523_init_err = -ENOMEM;
+			WRITE_ONCE(ppe->en7523_fault_reason, EN7523_FAULT_MEMORY);
 			WRITE_ONCE(ppe->en7523_fault, true);
 			/* the engine has seen none of them; table 0 stays, it
 			 * is the host's shadow
@@ -1941,6 +2574,43 @@ static void *airoha_ppe_en7523_foe_alloc(struct device *dev, size_t size,
 	return en7523_foe_buf.cpu[t];
 }
 
+static int airoha_ppe_en7523_setup(struct airoha_eth *eth)
+{
+	struct airoha_ppe *ppe = eth->ppe;
+	unsigned long flags;
+	int err;
+
+	/* 950-40: no NPU on this path. Never request_module() from
+	 * here: it runs under flow_offload_mutex from the flowtable
+	 * workqueue (suspected cause of the D-state hang 950-31 hid).
+	 */
+	dev_info(eth->dev, "EN7523: host-programmed PPE offload (no NPU)\n");
+	err = airoha_ppe_en7523_alloc_tables(ppe);
+	if (err)
+		return err;
+	/* what to go back to when the PPE is off */
+	airoha_ppe_en7523_save_regs(ppe, ppe->en7523_regs_off);
+	airoha_ppe_hw_init(ppe);	/* leaves the engine off */
+	airoha_ppe_en7523_save_regs(ppe, ppe->en7523_regs_on);
+	ppe->en7523_regs_saved = true;
+	/* no bind before the flush has started the engine */
+	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
+	WRITE_ONCE(ppe->en7523_quiesced, true);
+	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+	WRITE_ONCE(ppe->en7523_ready, true);
+	atomic64_inc(&ppe->en7523_stats.setup_ok);
+	/* exp3: first start goes through the same wipe + verify +
+	 * SRAM self-test gate as every restart; a failure latches
+	 * the fault and leaves the engine off (v1.2.0 state).
+	 * Lock order: flow_offload_mutex -> en7523_flush_mutex.
+	 */
+	mutex_lock(&ppe->en7523_flush_mutex);
+	err = airoha_ppe_en7523_flush(ppe);
+	mutex_unlock(&ppe->en7523_flush_mutex);
+
+	return err;
+}
+
 void airoha_ppe_deinit(struct airoha_eth *eth)
 {
 	struct airoha_npu *npu;
@@ -1973,8 +2643,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
 	 * en7523_foe_buf). The engine must still not keep looking up /
 	 * writing back into it.
 	 */
-	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready))
+	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready)) {
+		eth->ppe->en7523_port_open = false;	/* even then */
 		airoha_ppe_en7523_engine_write(eth->ppe, false);
+	}
 	spin_unlock_irq(&eth->ppe->en7523_gate_lock);
 	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready)) {
 		/* BUSY clear, twice, after EN is off. If it never clears the

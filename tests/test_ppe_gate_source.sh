@@ -15,15 +15,29 @@ if [ -n "${LINUX_SRC:-}" ]; then
 else
 	echo "note LINUX_SRC not set: driver.inc not compared with the source"
 fi
-# the functions must at least be the ones the patches add
-P=overlay/target/linux/airoha/patches-6.18/950-46-airoha-ppe-en7523-audit-fixes.patch
-awk '/^\+static void airoha_ppe_en7523_audit_work/{p=1} p{print substr($0,2)} p&&/^\+}/{exit}' "$P" >"$T/fn"
+# the functions must at least be the ones the last patch adds
+P=overlay/target/linux/airoha/patches-6.18/950-90-airoha-ppe-en7523-sram-port-software-path.patch
+awk '/^\+static bool airoha_ppe_en7523_sram_port_usable/{p=1} p{print substr($0,2)} p&&/^\+}/{exit}' "$P" >"$T/fn"
 [ -s "$T/fn" ]
 python3 - "$T/fn" <<'EOF'
 import sys
-sys.exit(0 if open(sys.argv[1]).read() in open("tests/ppe/driver.inc").read() else "FAIL driver.inc differs from 950-46")
+sys.exit(0 if open(sys.argv[1]).read() in open("tests/ppe/driver.inc").read() else "FAIL driver.inc differs from 950-90")
 EOF
-${CC:-gcc} -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused \
-	-Wno-misleading-indentation -Itests/ppe tests/ppe/harness.c -o "$T/harness"
+build() {	# output, flags
+	local out=$1; shift
+	${CC:-gcc} -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused \
+		-Wno-format -Wno-misleading-indentation "$@" -Itests/ppe tests/ppe/harness.c -o "$out"
+}
+# Negative control: driver-rc3.inc is the driver of v1.3.0-rc3, unchanged. It must
+# end in the state that was read on hardware, and the test must notice.
+mkdir "$T/rc3"; cp tests/ppe/harness.c tests/ppe/shim.h "$T/rc3/"; cp tests/ppe/driver-rc3.inc "$T/rc3/driver.inc"
+${CC:-gcc} -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused -Wno-format \
+	-Wno-misleading-indentation -DOLD_PORT -I"$T/rc3" "$T/rc3/harness.c" -o "$T/old"
+rc=0; ASAN_OPTIONS=detect_leaks=0 "$T/old" 1 </dev/null >"$T/old.log" 2>&1 || rc=$?
+[ "$rc" != 0 ] && grep -q "^FAIL state seen on hardware" "$T/old.log" &&
+	grep -q "engine 0 quiesced 1 fault 1 last_stale 512 bound 512 gpon 0 flushed 0 verify_fail 1 wipe_retry 2" "$T/old.log" ||
+	{ echo "FAIL the driver of rc3 does not show the state seen on hardware"; tail -5 "$T/old.log"; exit 1; }
+echo "ok   negative control: the driver of rc3 ends with engine 0, fault 1 and 512 \"stale\" entries"
+build "$T/harness"
 ASAN_OPTIONS=detect_leaks=0 "$T/harness" "${RUNS:-200}"
 echo "[PASS] PPE gate, real driver code"

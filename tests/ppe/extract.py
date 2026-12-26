@@ -11,11 +11,14 @@ ROOTS = """airoha_ppe_en7523_flush airoha_ppe_en7523_flush_work airoha_ppe_en752
 airoha_ppe_en7523_quiesce airoha_ppe_foe_insert_entry airoha_ppe_flow_block_released
 airoha_ppe_flow_offload_destroy airoha_ppe_en7523_alloc_tables airoha_ppe_en7523_foe_alloc
 airoha_ppe_en7523_sync_flush airoha_ppe_en7523_engine_resume airoha_ppe_en7523_wdma_drop
-airoha_ppe_deinit airoha_ppe_en7523_retired_dirty airoha_ppe_hw_to_sw_idx""".split()
+airoha_ppe_deinit airoha_ppe_en7523_retired_dirty airoha_ppe_hw_to_sw_idx
+airoha_ppe_hw_init airoha_ppe_en7523_setup airoha_ppe_en7523_scan airoha_ppe_en7523_running
+airoha_ppe_en7523_sw_path""".split()
 # parts of the driver that are not under test, provided by shim.h
 STUBS = """airoha_ppe_find_pending_flow_by_skb airoha_ppe_foe_flow_stats_update
 airoha_ppe_foe_get_entry_hash airoha_ppe_get_timestamp airoha_ppe_foe_set_bridge_addrs
-airoha_ppe_foe_commit_subflow_entry airoha_ppe_foe_remove_l2_flow""".split()
+airoha_ppe_foe_commit_subflow_entry airoha_ppe_foe_remove_l2_flow airoha_ppe_set_cpu_port
+airoha_ppe_set_mtu airoha_ppe_get_num_stats_entries""".split()
 d = sys.argv[1] + "/drivers/net/ethernet/airoha/"
 src, hdr, regs = (open(d + f).read() for f in ("airoha_ppe.c", "airoha_eth.h", "airoha_regs.h"))
 
@@ -25,13 +28,15 @@ for m in re.finditer(r"^(?:[a-z][^\n;{}=#/(]*\n)?(?:[a-z][^\n;{}=#/(]*[ *])?(\w+
     fn[m[1]] = m
 # a control build of an older driver may not have all of them
 missing = [r for r in ROOTS if r not in fn]
-todo, use = [r for r in ROOTS if r in fn], {}
+todo, use, regs_used = [r for r in ROOTS if r in fn], {}, False
 while todo:
     n = todo.pop()
     if n in use or n in STUBS:
         continue
     use[n] = fn[n]
     todo += [c for c in re.findall(r"\b(\w+)\b", re.sub(r"/\*.*?\*/", "", fn[n][0], flags=re.S)) if c in fn and c not in use]
+    if re.search(r"\ben7523_ppe_regs\b", fn[n][0]):
+        regs_used = True
 code = [m[0] for m in sorted(use.values(), key=lambda m: m.start())]
 body = "\n".join(code)
 
@@ -61,9 +66,12 @@ types = "\n".join([enum_with("FE_PSE_PORT_GDM1"), enum_with("AIROHA_FOE_STATE_BI
                       "airoha_foe_ipv6", "airoha_foe_entry", "airoha_foe_stats64")] +
                   [enum_with("FLOW_TYPE_L4"), block(hdr, r"^struct airoha_flow_table_entry \{"),
                    block(hdr, r"^struct airoha_ppe \{")])
+if regs_used:
+    types = enum_with("EN7523_FAULT_NONE") + types
 data = "\n".join(re.findall(r"^static (?:unsigned int|bool) en7523_\w+(?: = [^;]+)?;\n", src, re.M) +
                  [block(src, r"^static struct \{\n\tvoid \*cpu")] +
-                 ["static struct airoha_ppe *en7523_ppe;\n"])
+                 ["static struct airoha_ppe *en7523_ppe;\n"] +
+                 ([block(src, r"^static const u32 en7523_ppe_regs\[")] if regs_used else []))
 
 need, seen, out = [types + data + body + " EN7523_PPE_SRAM_TABLE_EN_MASK"], set(), {}
 while need:

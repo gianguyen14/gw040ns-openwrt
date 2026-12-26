@@ -3,20 +3,28 @@
 # gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp3, 950-40)
 #
 #   gw040ns-accel status [--json]   show switches, PPE state and counters
-#   gw040ns-accel enable            runtime-only enable (after safety pre-checks)
+#   gw040ns-accel enable [SECONDS]  runtime-only enable (after safety pre-checks). It
+#                                   switches itself off again after SECONDS (180)
+#                                   unless "keep" is given: a trial that cuts the
+#                                   Internet off ends by itself
+#   gw040ns-accel keep              the trial is good: stay on until reboot
 #   gw040ns-accel disable           immediate, kernel-verified disable -> software path
 #   gw040ns-accel preflight         run the fail-closed enable checks only
 #   gw040ns-accel validate          one-shot hardware validation (PASS/WARN/FAIL)
 #   gw040ns-accel apply boot        force everything off (init script, every boot)
 #
 # HW NAT is never persistent: every boot (power loss, crash, reboot) starts
-# with it off. Disabling stops the PPE engine and wipes every hardware flow
-# before returning (verified by the kernel); a reboot restores the exact
-# v1.2.0 datapath (PPE never initialised).
+# with it off. The firewall flag for it is only staged in /tmp and never written
+# to flash. Disabling stops the PPE engine, wipes every hardware flow and puts the
+# PPE registers back before it returns (verified by the kernel). While HW NAT is on
+# a watcher checks the PPE and goes back to software when the kernel stopped it.
 
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
+BUILD=v1.3.0-ppe-test1	# test build, not a release
+RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
+FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
 log() { logger -t "$TAG" "$*"; echo "$*"; }
 
@@ -39,12 +47,32 @@ dbg_get() {
 	awk -v k="$1" '$1 == k {print $2; exit}' "$DBG" 2>/dev/null
 }
 
+# One reading for several keys: DBG_x for each key x, "" when it is missing. The
+# values then belong together, and the kernel walks the table only once.
+dbg_read() {
+	ensure_debugfs
+	_all=$(cat "$DBG" 2>/dev/null)
+	for _k in "$@"; do
+		_v=$(echo "$_all" | awk -v k="$_k" '$1 == k {print $2; exit}')
+		case "$_v" in *[!A-Za-z0-9_-]*) _v= ;; esac
+		eval "DBG_$_k=\$_v"
+	done
+}
+
 fw_hw() { uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0; }
 
+# "off" goes to flash
 set_fw() {
 	uci -q set firewall.@defaults[0].flow_offloading="$1"
 	uci -q set firewall.@defaults[0].flow_offloading_hw="$2"
 	uci -q commit firewall
+}
+
+# "on" is only staged (/tmp/.uci): fw4 reads it from there, a reboot or a power
+# cut forgets it, whatever happened before
+stage_fw_on() {
+	uci -q set firewall.@defaults[0].flow_offloading=1
+	uci -q set firewall.@defaults[0].flow_offloading_hw=1
 }
 
 compute_mask() {
@@ -85,7 +113,7 @@ preflight() {
 	[ -r "$DBG" ] || { echo "PPE debugfs not readable ($DBG); cannot check the PPE state"; return 1; }
 	f=$(dbg_get fault)
 	if [ "$f" = 1 ]; then
-		echo "PPE fault latched (a flush could not be verified); reboot first"
+		echo "PPE fault latched ($(dbg_get fault_reason)); reboot first"
 		return 1
 	fi
 	need "PPE fault flag" "$f" 0 || return 1
@@ -142,46 +170,78 @@ preflight() {
 		[ -d "$d" ] || continue	# bonding_masters etc. are files, not devices
 		q=$("$TC" qdisc show dev "$v" 2>&1) ||
 			{ echo "tc qdisc show failed for $v: cannot check for shaping"; return 1; }
-		if echo "$q" | awk '$1 == "qdisc" && $2 ~ /^(cake|htb|hfsc|tbf|drr|qfq|ingress|clsact)$/ {f=1} END {exit !f}'; then
-			case "$v" in lo|br-lan|lan[0-9]*|eth0) continue ;; esac
+		case "$v" in lo|br-lan|lan[0-9]*|eth0) continue ;; esac
+		if echo "$q" | awk '$1 == "qdisc" && $2 ~ /^(cake|cake_mq|htb|hfsc|tbf|drr|qfq|ets|prio|red|sfb|netem|police)$/ {f=1} END {exit !f}'; then
 			echo "shaping/qdisc on $v would be bypassed by the PPE (SQM/QoS active)"
 			return 1
 		fi
+		# ingress/clsact only holds filters and does nothing to a packet by
+		# itself; bridger puts an empty one on every port. The filters count.
+		if echo "$q" | grep -q '[a-z]gress_block'; then
+			echo "shared tc block on $v: cannot check for shaping"
+			return 1
+		fi
+		hooks=$(echo "$q" | awk '$1 == "qdisc" && $2 == "ingress" {print "ingress"} $1 == "qdisc" && $2 == "clsact" {print "ingress"; print "egress"}')
+		for h in $hooks; do
+			fl=$("$TC" filter show dev "$v" "$h" 2>&1) ||
+				{ echo "tc filter show failed for $v $h: cannot check for shaping"; return 1; }
+			[ -z "$fl" ] || {
+				echo "tc filters on $v $h would be bypassed by the PPE (SQM/QoS active)"
+				return 1
+			}
+		done
 	done
 	return 0
 }
 
-# Kernel-verified off state: write 0 (synchronous wipe + read-back in the
-# kernel), then check the PPE engine is stopped and nothing is bound.
+# Kernel-verified off state: write 0 (the kernel stops the engine, wipes, reads back
+# and puts the registers back before it returns), then check that nothing is
+# forwarded in hardware. A wipe that was not verified is a failure, also when the
+# engine is off; WHY then says what is known.
 kernel_off() {
 	[ -e "$PARAMS/en7523_hw_offload" ] || return 0	# not a v1.3.0 kernel
-	if ! echo 0 2>/dev/null > "$PARAMS/en7523_hw_offload"; then
-		echo "kernel refused en7523_hw_offload=0 (flush not verified)"
-		return 1
-	fi
+	werr=0
+	echo 0 2>/dev/null > "$PARAMS/en7523_hw_offload" || werr=1
 	ensure_debugfs
 	# Cannot confirm anything without the PPE status: do not report success.
-	[ -r "$DBG" ] || { echo "PPE debugfs not readable; disable cannot be verified"; return 1; }
-	r=$(dbg_get ready)
-	[ "$r" = 0 ] && [ "$(dbg_get engine)" = 0 ] && return 0	# PPE never initialised: v1.2.0 state
-	[ "$r" = 1 ] || { echo "PPE 'ready' is '${r:-missing}'; disable cannot be verified"; return 1; }
-	[ "$(dbg_get engine)" = 0 ] || { echo "PPE engine still running"; return 1; }
-	b=$(dbg_get bound)
-	[ "$b" = 0 ] || { echo "${b:-unknown} PPE entries still bound"; return 1; }
-	[ "$(dbg_get fault)" = 0 ] || { echo "PPE fault latched"; return 1; }
+	[ -r "$DBG" ] || { WHY="PPE debugfs not readable; disable cannot be verified"; return 1; }
+	dbg_read ready engine sw_path bound fault fault_reason
+	[ "$werr" = 0 ] || {
+		WHY="kernel reports en7523_hw_offload=0 as not verified (fault: ${DBG_fault_reason:-unknown}, engine=${DBG_engine:-?}, sw_path=${DBG_sw_path:-?})"
+		return 1
+	}
+	case "$(rparam en7523_hw_offload)" in N|0) ;; *) WHY="en7523_hw_offload does not read back as 0"; return 1 ;; esac
+	case "$DBG_ready" in 0|1) ;; *) WHY="PPE 'ready' is '${DBG_ready:-missing}'; disable cannot be verified"; return 1 ;; esac
+	if [ "$DBG_engine" != 0 ]; then
+		[ "$DBG_ready" = 0 ] && WHY="PPE engine on while not set up; disable cannot be verified" || WHY="PPE engine still running"
+		return 1
+	fi
+	[ "$DBG_sw_path" = 1 ] || { WHY="software path not proven restored (sw_path '${DBG_sw_path:-missing}')"; return 1; }
+	[ "$DBG_bound" = 0 ] || { WHY="${DBG_bound:-unknown} PPE entries still bound"; return 1; }
+	[ "$DBG_fault" = 0 ] || { WHY="PPE fault latched (${DBG_fault_reason:-unknown})"; return 1; }
 	return 0
+}
+
+stop_watch() {
+	rm -f "$RUN/watch" "$RUN/deadline"
 }
 
 do_off() {
 	# Kernel first: stops the PPE and wipes every HW flow, before the firewall.
 	# Return: 0 ok, 1 ok + firewall changed, 2 kernel not verified (fail-closed)
 	rc=0
-	if ! why=$(kernel_off); then
-		log "FAIL-CLOSED: $why. Software path only; reboot restores the v1.2.0 datapath."
+	stop_watch
+	if ! kernel_off; then
+		log "FAIL-CLOSED: $WHY. The firewall is set to software; reboot to be sure of the datapath."
 		rc=2
 	fi
-	if [ "$(fw_hw)" = 1 ]; then
+	# also when it is only staged: 0 must be what is on flash
+	if [ "$(fw_hw)" != 0 ]; then
 		set_fw 1 0
+		if [ "$(fw_hw)" != 0 ]; then
+			log "firewall flow_offloading_hw could not be reset"
+			rc=2
+		fi
 		[ "$rc" = 0 ] && rc=1
 	fi
 	return "$rc"
@@ -191,47 +251,122 @@ do_apply() {
 	# Only "apply boot" exists: HW NAT is never restored automatically.
 	do_off; rc=$?
 	if [ "$rc" != 0 ]; then
-		log "boot: HW NAT forced off and firewall flow_offloading_hw reset to 0"
-		[ "$1" = boot ] || /etc/init.d/firewall reload >/dev/null 2>&1
+		log "boot: HW NAT forced off, firewall flow_offloading_hw=$(fw_hw)"
+		[ "$1" = boot ] || "$FWINIT" reload >/dev/null 2>&1
 	fi
 	return 0
 }
 
 do_disable() {
 	do_off; rc=$?
-	/etc/init.d/firewall reload >/dev/null 2>&1
+	fwok=1
+	"$FWINIT" reload >/dev/null 2>&1 || fwok=0
 	if [ "$rc" = 2 ]; then
-		echo "Disable could not be verified by the kernel; reboot to be sure." >&2
+		echo "Disable could not be verified; reboot to be sure." >&2
 		return 1
 	fi
-	log "EN7523 HW offload disabled and verified (PPE stopped, table empty). Reboot for the exact v1.2.0 datapath."
+	[ "$fwok" = 1 ] || { log "HW offload is off, but the firewall reload failed"; return 1; }
+	log "EN7523 HW offload disabled and verified: PPE stopped, table empty, registers as before, software path."
+}
+
+# "Running" is what the kernel sees now, never what was asked for
+ppe_running() {
+	dbg_read ready running engine quiesced fault fault_reason last_stale last_unreadable flush_verify_fail
+	case "$(rparam en7523_hw_offload)" in Y|1) ;; *) WHY="kernel switch is off (fault: ${DBG_fault_reason:-unknown})"; return 1 ;; esac
+	[ "$DBG_fault" = 0 ] || { WHY="PPE fault '${DBG_fault_reason:-unknown}' (stale=${DBG_last_stale:-?} unreadable=${DBG_last_unreadable:-?})"; return 1; }
+	[ "$DBG_ready" = 1 ] && [ "$DBG_engine" = 1 ] && [ "$DBG_quiesced" = 0 ] && [ "$DBG_running" = 1 ] ||
+		{ WHY="PPE not running (ready=${DBG_ready:-?} engine=${DBG_engine:-?} quiesced=${DBG_quiesced:-?})"; return 1; }
+	[ "$DBG_flush_verify_fail" = 0 ] || { WHY="flush_verify_fail=${DBG_flush_verify_fail:-missing}"; return 1; }
+	return 0
+}
+
+# A closed connection, an OMCI update or a link change stops the engine for up to
+# a second while the table is wiped. Longer than that is not running.
+ppe_running_soon() {
+	n=0
+	while ! ppe_running; do
+		[ "$DBG_fault" = 0 ] || return 1
+		n=$((n + 1))
+		[ "$n" -ge "${1:-10}" ] && return 1
+		sleep "${GW040NS_ACCEL_TICK:-1}"
+	done
+	return 0
+}
+
+rollback() {
+	log "$1; going back to software"
+	do_disable
+}
+
+# In the background while HW NAT is on: ends the trial, and brings the firewall in
+# line when the kernel has switched the PPE off.
+do_watch() {
+	while sleep "${GW040NS_ACCEL_TICK:-5}"; do
+		[ "$(cat "$RUN/watch" 2>/dev/null)" = "$1" ] || return 0	# replaced or off
+		end=$(cat "$RUN/deadline" 2>/dev/null)
+		if [ -n "$end" ] && [ "$(awk '{print int($1)}' /proc/uptime)" -ge "$end" ]; then
+			rollback "trial time is over and nobody said 'gw040ns-accel keep'"
+			return 0
+		fi
+		if ! ppe_running_soon; then
+			[ "$(cat "$RUN/watch" 2>/dev/null)" = "$1" ] || return 0
+			rollback "$WHY"
+			return 0
+		fi
+	done
 }
 
 do_enable() {
+	trial=${1:-180}
+	case "$trial" in ''|*[!0-9]*) echo "enable: SECONDS must be a number" >&2; return 1 ;; esac
+	[ "$trial" -ge 10 ] && [ "$trial" -le 86400 ] || { echo "enable: SECONDS must be 10 to 86400" >&2; return 1; }
 	reason=$(preflight) || { log "enable refused: $reason"; return 1; }
 
 	wparam en7523_offload "$(compute_mask)" || return 1
 	wparam en7523_gpon_dir 1 || return 1
 	if ! wparam en7523_hw_offload 1; then
-		log "kernel refused enable (fault latched?)"
-		do_off >/dev/null 2>&1
-		return 1
-	fi
-	# the kernel must still report a clean PPE after the switch
-	if [ "$(dbg_get fault)" != 0 ]; then
-		log "kernel reports a PPE fault after enable; rolling back"
+		dbg_read fault_reason last_stale last_unreadable
+		log "kernel could not start the PPE (fault: ${DBG_fault_reason:-unknown} stale=${DBG_last_stale:-?} unreadable=${DBG_last_unreadable:-?})"
 		do_disable
 		return 1
 	fi
-	set_fw 1 1
-	if ! /etc/init.d/firewall reload >/dev/null 2>&1 ||
+	# the write succeeding is not enough: look at the engine itself
+	if ! ppe_running_soon; then
+		rollback "$WHY"
+		return 1
+	fi
+	stage_fw_on
+	if ! "$FWINIT" reload >/dev/null 2>&1 ||
 	   ! nft list flowtables 2>/dev/null | grep -q "flags offload"; then
-		log "firewall did not accept the offload flowtable; rolling back"
-		do_disable
+		rollback "firewall did not accept the offload flowtable"
 		return 1
 	fi
-	log "EN7523 HW offload enabled for this boot only (mask=$(rparam en7523_offload), upstream only)"
-	echo "Run 'gw040ns-accel validate' after generating traffic. It will be off again after the next reboot."
+	# now flows arrive
+	sleep "${GW040NS_ACCEL_TICK:-3}"
+	if ! ppe_running_soon; then
+		rollback "$WHY"
+		return 1
+	fi
+	mkdir -p "$RUN"
+	id="$$-$(awk '{print $1}' /proc/uptime)"
+	echo "$(($(awk '{print int($1)}' /proc/uptime) + trial))" > "$RUN/deadline"
+	echo "$id" > "$RUN/watch"
+	"$0" watch "$id" </dev/null >/dev/null 2>&1 &
+	log "EN7523 HW offload running (mask=$(rparam en7523_offload), upstream only), trial for $trial s"
+	echo "Check the Internet and run 'gw040ns-accel validate' while traffic flows, then 'gw040ns-accel keep'."
+	echo "Without 'keep' it goes back to software after $trial s. It is always off after a reboot."
+}
+
+do_keep() {
+	[ -e "$RUN/watch" ] || { echo "HW offload is not on" >&2; return 1; }
+	ppe_running_soon || { rollback "$WHY"; return 1; }
+	rm -f "$RUN/deadline"
+	log "EN7523 HW offload kept on until reboot"
+}
+
+trial_left() {
+	end=$(cat "$RUN/deadline" 2>/dev/null)
+	[ -n "$end" ] && echo $((end - $(awk '{print int($1)}' /proc/uptime)))
 }
 
 do_status() {
@@ -239,12 +374,14 @@ do_status() {
 	if [ "$1" = "--json" ]; then
 		. /usr/share/libubox/jshn.sh
 		json_init
+		json_add_string build "$BUILD"
 		json_add_boolean available "$([ -e "$PARAMS/en7523_hw_offload" ] && echo 1 || echo 0)"
 		json_add_string hw_offload "$(rparam en7523_hw_offload)"
 		json_add_string offload_mask "$(rparam en7523_offload)"
 		json_add_string gpon_dir "$(rparam en7523_gpon_dir)"
 		json_add_string fw_flow_offloading "$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)"
 		json_add_string fw_flow_offloading_hw "$(fw_hw)"
+		json_add_string trial_left "$(trial_left)"
 		json_add_object ppe
 		if [ -r "$DBG" ]; then
 			while read -r k v; do
@@ -256,12 +393,15 @@ do_status() {
 		return 0
 	fi
 
+	echo "build            : $BUILD (experimental PPE test build, not a release)"
 	echo "available        : $([ -e "$PARAMS/en7523_hw_offload" ] && echo yes || echo no)"
 	echo "persistent       : no (always off after boot)"
 	echo "en7523_hw_offload: $(rparam en7523_hw_offload)"
 	echo "en7523_offload   : $(rparam en7523_offload)"
 	echo "en7523_gpon_dir  : $(rparam en7523_gpon_dir)"
 	echo "firewall offload : sw=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0) hw=$(fw_hw)"
+	t=$(trial_left)
+	[ -z "$t" ] || echo "trial            : $t s left, then software again ('gw040ns-accel keep' ends the trial)"
 	if [ -r "$DBG" ]; then
 		echo "--- $DBG"
 		cat "$DBG"
@@ -277,7 +417,7 @@ do_validate() {
 	bad()  { fail=$((fail + 1)); printf "[FAIL] %s\n" "$1"; }
 
 	echo "================================================================"
-	echo " GW040-NS v1.3.0 EN7523 hardware acceleration validation"
+	echo " GW040-NS $BUILD EN7523 hardware acceleration validation"
 	echo " Kernel: $(uname -r) | Date: $(date)"
 	echo "================================================================"
 	ensure_debugfs
@@ -295,6 +435,8 @@ do_validate() {
 	hw=$(rparam en7523_hw_offload)
 	if [ "$hw" != Y ] && [ "$hw" != 1 ]; then
 		note "HW offload is disabled (en7523_hw_offload=$hw): v1.2.0 software datapath in use"
+		[ "$(fw_hw)" = 0 ] && ok "firewall flow_offloading_hw=0, same as the kernel switch" ||
+			bad "firewall flow_offloading_hw=$(fw_hw) but the kernel switch is off (run: gw040ns-accel disable)"
 	else
 		ok "HW offload master switch is on"
 		[ "$(fw_hw)" = 1 ] && ok "firewall flow_offloading_hw=1" || bad "firewall flow_offloading_hw is not 1"
@@ -303,10 +445,24 @@ do_validate() {
 		else
 			bad "nftables flowtable is not hardware-offloaded (fw4 fell back?)"
 		fi
-		[ "$(dbg_get ready)" = 1 ] && ok "PPE initialised by host (ready=1)" || note "PPE not initialised yet (no offloaded flow so far)"
-		b=$(dbg_get bound); bu=$(dbg_get bound_gpon_upstream)
-		case "$b" in ''|*[!0-9]*) bad "PPE 'bound' counter missing or not numeric ('$b')" ;;
-		*) [ "$b" -gt 0 ] && ok "Bound HW flows: ${b} (GPON upstream: ${bu:-?})" || note "No bound HW flows (generate WAN traffic, then re-run)" ;; esac
+		if ppe_running_soon; then run=1; ok "PPE engine running (engine=1 quiesced=0 fault=0)"; else run=0; bad "HW offload is on but $WHY"; fi
+		# One reading. Entries only count as flows of ours when the engine that
+		# would forward them runs and the last wipe left nothing behind.
+		dbg_read bound bound_gpon_upstream last_stale last_unreadable
+		b=$DBG_bound bu=$DBG_bound_gpon_upstream
+		case "$b" in ''|*[!0-9]*) bad "PPE 'bound' counter missing or not numeric ('$b')"; b= ;; esac
+		case "$bu" in ''|*[!0-9]*) bad "PPE 'bound_gpon_upstream' counter missing or not numeric ('$bu')"; bu= ;; esac
+		if [ -n "$b" ] && [ -n "$bu" ]; then
+			if [ "$run" != 1 ] || [ "$DBG_last_stale" != 0 ] || [ "$DBG_last_unreadable" != 0 ]; then
+				bad "$b bound entries are not valid HW flows (running=$run last_stale=${DBG_last_stale:-missing} last_unreadable=${DBG_last_unreadable:-missing})"
+			elif [ "$b" = 0 ]; then
+				note "No bound HW flows (generate WAN traffic, then re-run)"
+			elif [ "$bu" = 0 ]; then
+				bad "$b entries bound but none towards GPON: only LAN to GPON flows are offloaded, so these are not ours"
+			else
+				ok "Bound HW flows: $b (GPON upstream: $bu)"
+			fi
+		fi
 		rd=$(dbg_get gpon_revalidate_drop)
 		case "$rd" in 0) ok "No GPON flows dropped on revalidation" ;;
 		''|*[!0-9]*) bad "gpon_revalidate_drop counter missing ('$rd')" ;;
@@ -315,7 +471,7 @@ do_validate() {
 		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
 	fi
 
-	[ "$(dbg_get fault)" = 1 ] && bad "PPE fault latched: a flush could not be verified (engine held off; reboot)"
+	[ "$(dbg_get fault)" = 1 ] && bad "PPE fault latched: $(dbg_get fault_reason) (engine held off; reboot)"
 	fvf=$(dbg_get flush_verify_fail)
 	case "$fvf" in 0) ;; ''|*[!0-9]*) bad "flush_verify_fail counter missing ('$fvf')" ;; *) bad "flush_verify_fail=$fvf" ;; esac
 	# written by the engine after the table was retired: the stop did not stop it
@@ -331,12 +487,13 @@ do_validate() {
 	*) bad "$orp stale PPE entries found while running; keep HW NAT off" ;;
 	esac
 	if [ "$hw" != Y ] && [ "$hw" != 1 ] && [ "$(dbg_get ready)" = 1 ]; then
-		[ "$(dbg_get engine)" = 0 ] && [ "$(dbg_get bound)" = 0 ] &&
-			ok "Offload off: PPE engine stopped, 0 entries bound (read back from SRAM/DRAM)" ||
-			bad "Offload off but engine=$(dbg_get engine) bound=$(dbg_get bound)"
+		dbg_read engine bound sw_path
+		[ "$DBG_engine" = 0 ] && [ "$DBG_bound" = 0 ] && [ "$DBG_sw_path" = 1 ] &&
+			ok "Offload off: PPE engine stopped, 0 entries bound, registers as before the PPE was set up" ||
+			bad "Offload off but engine=$DBG_engine bound=$DBG_bound sw_path=${DBG_sw_path:-missing}"
 	fi
 
-	errs=$(dmesg 2>/dev/null | grep -ciE "Timeout committing SRAM|Failed to prepare FOE|tx timeout|NETDEV WATCHDOG|dma.*(error|fail)|hung_task|blocked for more than")
+	errs=$(dmesg 2>/dev/null | grep -ciE "Timeout (committing|reading PPE) SRAM|wipe not verified|Failed to prepare FOE|tx timeout|NETDEV WATCHDOG|dma.*(error|fail)|hung_task|blocked for more than")
 	[ "${errs:-0}" = 0 ] && ok "No PPE/DMA/TX-timeout/hung-task errors in kernel log" || bad "$errs PPE/DMA/timeout/hung-task lines in kernel log"
 
 	dstate=$(ps w 2>/dev/null | awk '$4 ~ /^D/ {n++} END {print n+0}')
@@ -356,13 +513,15 @@ do_validate() {
 
 case "$1" in
 	status) do_status "$2" ;;
-	enable) do_enable ;;
+	enable) do_enable "$2" ;;
+	keep) do_keep ;;
+	watch) do_watch "$2" ;;
 	disable) do_disable ;;
 	validate) do_validate ;;
 	apply) do_apply "$2" ;;
 	preflight) r=$(preflight) && echo "preflight OK" || { echo "preflight FAILED: $r"; exit 1; } ;;
 	*)
-		sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'
 		exit 1
 		;;
 esac
