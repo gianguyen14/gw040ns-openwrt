@@ -229,9 +229,9 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
   - an OMCI service-table rebuild;
   - a GEM/T-CONT change under a live entry.
 
-  With the engine off the PPE does no lookups at all. This is the v1.2.0
-  hardware state: FE reset leaves it off, and v1.2.0 runs with LAN GDM
-  forwarding to PPE1 and the engine off. Every BIND commit is refused while
+  With the engine off the PPE does no lookups at all, and the ingress is on the
+  CPU ports meanwhile. (This said that v1.2.0 runs with the engine off. It does
+  not: the engine is on from the boot on, read on hardware.) Every BIND commit is refused while
   the engine is stopped. Then, in process context:
   1. Wait for `PPE_GLO_CFG_BUSY` to clear, then wait 1–2 ms more.
   2. Zero **every** entry:
@@ -519,7 +519,7 @@ built to fail closed, never open, whichever profile turns out true.
 
 | # | Unknown | Stock RE says | exp3 behaviour if unfavourable | Cheapest device check |
 |---|---|---|---|---|
-| 1 | `PPE_GLO_CFG_EN`=0 **under traffic** stops all lookups | stock clears EN only at module exit, after redirecting GDM forwarding away from the PPE | v1.2.0 already runs with EN=0 and LAN GDM → PPE1 [HW, static]; under traffic unknown | enable once, `disable` under iperf: no stall, `engine 0`, `bound 0` |
+| 1 | `PPE_GLO_CFG_EN`=0 **under traffic** stops all lookups | stock clears EN only at module exit, after redirecting GDM forwarding away from the PPE | **wrong before**: v1.2.0 was said to run with EN=0. Read on hardware on 2026-12-26 with HW NAT never enabled: EN=1, GDM1 and GDM2 → PPE1. 950-90 moves the ingress to the CPU ports before it clears EN | enable once, `disable` under iperf: no stall, `engine 0`, `bound 0` |
 | 2 | BUSY (bit 31) covers in-flight write-back | stock never reads BUSY | settle 20 ms + re-read; counted in `late_writeback` | `late_writeback`/`engine_busy_timeout` after a few cycles |
 | 3 | write-back width (full vs ib1) | stock deletes entries in place under traffic → ib1-only likely [INFERRED] | full + unbounded is the one **residual** profile | fw4 reload under traffic, then `bound` must fall to 0 |
 | 4 | SRAM port with EN=0 | stock uses it only with EN=1; upstream probe flush writes it with EN=0 | rc3 on hardware: port did not answer, fault latched. 950-90 uses it with EN=1 | `gw040ns-ppe-diag port` on the RAM-boot image |

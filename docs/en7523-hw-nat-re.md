@@ -154,7 +154,7 @@ What this means for 950-40:
 | BUSY never used | BUSY semantics are unknown. exp3 adds a 20 ms settle gap plus a second read-back, and counts `late_writeback`. |
 | Deletes in place under traffic | The vendor relies on a write-back never restoring a deleted entry. That is consistent with an **ib1-only** write-back (INFERRED). Under a full-entry write-back profile, stock deletes would be unreliable too (twin vector PPE-BIND-01). |
 | SRAM wiped at init | exp3: the first engine start goes through the same wipe + verify gate. Before exp3, `hw_init` started the engine on whatever the SRAM held. |
-| GDM forward redirected before EN clear | Not adopted. v1.2.0 already runs with LAN GDM → PPE1 and EN=0 ([HW], v1.2.0 state). Redirecting the GDM forward would change a verified datapath. It is kept as an option for a later A/B test. |
+| GDM forward redirected before EN clear | Adopted in 950-90. It was left out because v1.2.0 was thought to run with EN=0 and the ingress on PPE1. On hardware EN is 1 at that time, so rc3 was the first to stop the engine with the ingress on it, and the connection was lost. |
 
 ## 4. `TB_CFG` / `TB_HASH_CFG` and the chip ID
 
@@ -218,7 +218,7 @@ sequence is ordered, not what the EN7523 `BUSY` bit means.
 
 - **Ordering.** Stock and upstream V1 both stop feeding the PPE (GDM
   redirect) before clearing `EN`. Our gate only clears `EN`. The GDM ports stay
-  pointed at PPE1, which is the verified v1.2.0 state (EN=0, traffic goes via
+  pointed at PPE1, which was taken for the v1.2.0 state (EN=0; on hardware EN is 1 there; traffic goes via
   the CPU). A GDM redirect would be a stronger drain and is the obvious
   candidate for a hardware A/B (`UNVERIFIED`; not implemented, because it
   changes a verified datapath).

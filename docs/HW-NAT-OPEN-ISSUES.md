@@ -3,7 +3,7 @@
 HW NAT is **off by default, non-persistent (off after every boot) and
 experimental**. It was tried once on a GW040-NS, with v1.3.0-rc3: it did not start and
 the Internet connection was lost until a reboot (H-27). The fixes since then have
-not been run on hardware ([`PPE-TEST1.md`](PPE-TEST1.md)). Stable v1.2.0 is not
+not been run on hardware ([`PPE-TEST2.md`](PPE-TEST2.md)). Stable v1.2.0 is not
 affected: with `en7523_hw_offload=0` the datapath is the v1.2.0 one.
 
 Labels: `VERIFIED-HW` (seen on the modem), `VERIFIED-STOCK-RE` (stock
@@ -35,7 +35,7 @@ modem), `DEFERRED`.
 | H-11 | P1 | IPv4 TCP/UDP checksum and NAT rewrite done by the PPE | INFERRED | BLOCKED |
 | H-12 | P2 | `preflight` did not refuse when `tc` was missing or failed; the image had no `tc` | VERIFIED-SRC | FIXED (exp4b), tested |
 | H-13 | P2 | The twin forwards single flows and offers slots only with `tests/twin/qemu-ppe-learn.patch`; hash, slot choice and FIN handling are choices of the model | n/a | OPEN (twin); the real driver runs against it with real connections (`hil_flow.py`, `hil_gpon_flow.py`) |
-| H-14 | P1 | When does the SRAM port answer? The rc3 run excludes "never with EN=0" (the writes at probe went through); "no reads with EN=0" fits; the rc3 image shows exactly the values read on the board. "Not with the SRAM table off" fits only if the table is on after a reset and no flow was bound | `VERIFIED-HW` (the state), `INFERRED` (the cause) | OPEN: `gw040ns-ppe-diag port` measures it. 950-90 needs neither, it uses the port with both on, as stock |
+| H-14 | P1 | When does the SRAM port answer? The engine runs at boot (read on hardware), so the writes at probe were done with EN=1 and prove nothing about EN=0: "never with EN=0" and "no reads with EN=0" both fit, and the rc3 image shows the values read on the board with the first one too | `VERIFIED-HW` (the state), `INFERRED` (the cause) | OPEN: `gw040ns-ppe-diag port` measures it. 950-90 needs neither, it uses the port with EN and the table on, as stock |
 | H-15 | P1 | Stop sequence A (EN only) vs B (steer GDM ingress away first, `en7523_drain`) is unmeasured; the target port for B is stock-inferred | `UNVERIFIED`; knob and model order `MODEL-TESTED` | BLOCKED on `tests/hw/h01-measure.sh` (`docs/HW-NAT-H01-AB-PLAN.md`) |
 | H-16 | P1 | Reprobe/unbind after a leaked FOE table: built-in driver keeps the refusal; module build would not | `VERIFIED-SRC` | MITIGATED, residual noted in the plan §5 |
 | H-17 | P1 | PPE egress MTU written as 18 for a port that is down when the PPE is initialised; field-to-port mapping on EN7523 unverified | `VERIFIED-SRC` (defect), `UNVERIFIED` (register meaning) | FIXED: 950-44 writes limits that hold for both readings; which reading is right stays open, it no longer matters for safety |
@@ -54,7 +54,7 @@ modem), `DEFERRED`.
 | H-30 | P2 | Preflight took the empty `clsact` of bridger for SQM | `VERIFIED-HW`, `VERIFIED-SRC` | FIXED: the filters decide, tested |
 | H-31 | P1 | Registers the stock module programs and rc3 did not: bind limits (0 after reset), the IP protocol list, bits of `PPE_GLO_CFG` | `VERIFIED-STOCK-RE` | FIXED (950-90); effect on hardware pending |
 | H-32 | P1 | Hash configuration differs from stock (`TB_HASH_CFG` bits 24, 28, 29). Not changed: the software index of an entry depends on it | `VERIFIED-STOCK-RE` | OPEN |
-| H-33 | P0 | Why the Internet connection was lost in the rc3 run is not known. With a dead port the CPU path keeps forwarding in the model | `UNVERIFIED` | OPEN: trial with automatic return, registers put back, no console flood |
+| H-33 | P0 | Why the Internet connection was lost in the rc3 run: rc3 stopped the engine and left the ingress of GDM1 and GDM2 on it. The engine at boot and the ingress are read on hardware; that a stopped PPE loses packets is not, but with that the rc3 image loses the connection in the model and otherwise not | `VERIFIED-HW` (EN=1, ingress), `INFERRED` (the loss) | FIXED in the model: ingress to the CPU ports first, off = as found. `gw040ns-ppe-diag path` tests the CPU ports on the board before HW NAT is enabled |
 
 ## 2. P0
 

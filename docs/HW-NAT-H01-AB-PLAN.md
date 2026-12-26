@@ -17,7 +17,7 @@ modem).
 | step 2 | wait BUSY, wipe, verify, settle, verify | clear `EN` |
 | step 3 | set `EN` | wait BUSY, wipe, verify, settle, verify |
 | step 4 | | set `EN`, then put the ingress back (only a port still holding our value) |
-| engine left off | | ingress is put back to PPE1 (the v1.2.0 state) |
+| engine left off | | everything is put back as found at boot (since 950-90: engine on, ingress on PPE1) |
 | source | v1.2.0 / exp4 | stock `SetGdmaFwd` + upstream V1 `disarm`/`arm` order |
 
 Implemented in `950-40` (item 13). `en7523_drain_port`: 15 (default) = the CPU

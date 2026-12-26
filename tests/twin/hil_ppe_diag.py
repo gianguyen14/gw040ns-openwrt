@@ -40,7 +40,8 @@ def one(port):
                 errs.append("EN=%s table=%s: %s, expected %s" % (k[0], k[1], got.get(k), w))
         if port != "dead-read" and not re.search(r"flush_result 0\s", t):
             errs.append("flush failed")
-        if "engine_on_at_end %d" % (a.boot_en and port != "dead-read") not in t or "sw_path 1" not in t or "RC=0" not in t:
+        if "engine_on_at_end %d" % (a.boot_en and port != "dead-read") not in t or "sw_path 1" not in t or \
+           "RC=%d" % (a.boot_en and port == "dead-read") not in t:     # locked, so not as at boot
             errs.append("not off at the end: " + t[-400:])
     finally:
         g.close()
