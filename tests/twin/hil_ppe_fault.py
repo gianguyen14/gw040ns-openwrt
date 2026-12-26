@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""gw040ns-accel in the full image on the EN7523 QEMU twin with its own network and
+firewall configuration: PPPoE over GPON, a LAN client behind NAT. What becomes of
+the connection when HW NAT is tried on a PPE whose SRAM port behaves like PORT?
+
+  works, timeout-read, timeout-table
+          always answers; does not for reads with EN=0; does not with the SRAM table
+          off. HW NAT must run, and go away again
+  dead-read
+          reads are never answered: enable must fail, the connection must stay
+  timeout, timeout-both, dead
+          not even the writes at probe are answered: locked from the boot on
+
+--rc3     negative control: v1.3.0-rc3. With timeout-read and timeout-table it must show the
+          state read on hardware; with the last group it does not start at all, so those
+          are not what the hardware does
+
+Wi-Fi is not part of the twin. The optics of the twin report alarms, so the
+preflight gets a filtered "omcictl status"; everything else is that of the image.
+Needs qemu-ppe-learn.patch. MODEL-TESTED only; nothing here says how the port of
+the SoC behaves.
+
+usage: hil_ppe_fault.py --qemu QEMU --olt olt_sim.py --kernel Image --dtb DTB --nand NAND --port PORT [--rc3]"""
+import argparse, os, re, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hil_flow as hf
+import hil_gpon_flow as gf
+
+LAN = "192.168.50.1"
+ap = argparse.ArgumentParser()
+for o in ("qemu", "olt", "kernel", "dtb", "nand", "port"):
+    ap.add_argument("--" + o, required=True)
+ap.add_argument("--rc3", action="store_true")
+a = ap.parse_args()
+a.one_port = True
+init = gf.Full.__init__
+gf.Full.__init__ = lambda s, a_, x=(): init(s, a_, [*x, "-global", "en7523-eth.ppe-sram-stopped=" + a.port])
+errs = []
+ok = lambda c, w: (print("  %s %s" % ("ok  " if c else "BAD ", w), flush=True), hf.expect(errs, c, w))
+g, wan, olt, p, o5 = gf.bring_up(a, accel=False)
+KEYS = ("engine", "quiesced", "fault", "bound", "bound_gpon_upstream", "last_stale", "flush_verify_fail", "wipe_retry", "flushed_entries")
+ENV = "GW040NS_ACCEL_OMCICTL=/tmp/omcictl "
+seq = [0]
+PROBE = ("timeout", "timeout-both", "dead")
+
+
+class Done(Exception):
+    pass
+
+
+def shot(t=1.0):
+    """one request of the LAN client to the Internet: was it answered?"""
+    seq[0] += 1
+    d = b"%08d" % seq[0] * 5
+    g.rx.clear()
+    g.send(hf.CMAC, hf.udp(hf.CIP, gf.REMOTE, 45000, 9000, d))
+    r = g.recv(hf.CMAC, t)
+    return r is not None and r[-len(d):] == d
+
+
+def traffic(what, n=30, ppe=None):
+    h = g.hits(); good = sum(shot() for _ in range(n)); h = g.hits() - h
+    if ppe is not None:
+        ok(good == n, "%s: %d of %d answered, %d by the PPE" % (what, good, n, h))
+        ok((h > 0) == ppe, "%s: the PPE %s" % (what, "forwards" if ppe else "forwards nothing"))
+    return good, n, h
+
+
+def busy(cmd, limit=120):
+    """run CMD in the guest while the client keeps sending; output, exit status, seconds, answered, sent"""
+    g.sh("rm -f /tmp/o /tmp/rc; (%s; echo $? > /tmp/rc) > /tmp/o 2>&1 &" % cmd)
+    t0, good, n = time.time(), 0, 0
+    while time.time() - t0 < limit:
+        good += sum(shot(0.5) for _ in range(5)); n += 5
+        if g.val("cat /tmp/rc 2>/dev/null"):
+            break
+    out = g.sh("cat /tmp/o")
+    return out, g.val("cat /tmp/rc"), time.time() - t0, good, n
+
+
+def services(what):
+    t = g.sh("omcictl status")
+    ok(re.search(r"state:\s*5\b", t) and re.search(r"agent-operational:\s*1\b", t), what + ": O5, OMCI operational")
+    ok(g.val("ip -4 addr show pppoe-wan | grep -c " + gf.WAN) == "1", what + ": PPPoE session up")
+    ok(g.val("ping -c 2 -W 2 %s >/dev/null && echo up" % hf.CIP) in ("up", "") and lan(), what + ": LAN")
+
+
+def lan():
+    g.gw.pop(hf.CMAC, None)
+    for _ in range(5):
+        g.put((b"\xff" * 6 + hf.CMAC + b"\x08\x06" + hf.struct.pack("!HHBBH", 1, 0x800, 6, 4, 1) + hf.CMAC +
+               hf.socket.inet_aton(hf.CIP) + b"\0" * 6 + hf.socket.inet_aton(LAN)).ljust(60, b"\0"))
+        if g.pump(1, lambda: hf.CMAC in g.gw):
+            return True
+    return False
+
+
+def state():
+    s = g.stats()
+    print("      " + " ".join("%s=%d" % (k, s[k]) for k in KEYS), flush=True)
+    return s
+
+
+def fw():
+    return g.val("uci get firewall.@defaults[0].flow_offloading_hw") + " " + \
+        g.val("sed -n 's/.*flow_offloading_hw .\\([01]\\).*/\\1/p' /etc/config/firewall") + " " + g.val("cat %s/en7523_hw_offload" % hf.P)
+
+
+try:
+    for c in ("uci set network.lan.ipaddr=%s; uci set network.lan.netmask=255.255.255.0" % LAN,
+              "uci set network.wan=interface; uci set network.wan.proto=pppoe; uci set network.wan.device=eth1.226",
+              "uci set network.wan.username=twin; uci set network.wan.password=twin; uci set network.wan.ipv6=0",
+              "uci commit network; /etc/init.d/network restart",
+              "printf '#!/bin/sh\\n/usr/sbin/omcictl \"$@\" | sed \"s/bosa-alarms:.*/bosa-alarms: 0/\"\\n' > /tmp/omcictl; "
+              "[ -x /usr/sbin/omcictl ] || sed -i \"s,/usr/sbin/omcictl,$(command -v omcictl),\" /tmp/omcictl; chmod +x /tmp/omcictl"):
+        g.sh(c)
+    for _ in range(40):
+        if g.val("ip -4 addr show pppoe-wan 2>/dev/null | grep -c " + gf.WAN) == "1":
+            break
+        g.pump(2)
+    ok(o5(), "O5 after the network restart")
+    services("before")
+    g.pump(5)
+    traffic("software path", ppe=False)
+    print("  qdiscs: " + " / ".join(re.findall(r"qdisc \w+ [^\r\n]*dev [^\r\n]*", g.sh("tc qdisc show"))[:12]))
+    r = g.sh(ENV + "gw040ns-accel preflight; echo RC=$?", 60)
+    print("      preflight: " + " ".join(l.strip() for l in r.split("\n") if "reflight" in l and "ENV" not in l and "echo RC" not in l))
+    if a.port in PROBE:
+        ok("RC=1" in r and "fault latched" in r, "locked since the probe, preflight refuses")
+        ok(g.stats()["engine"] == 0 and fw().startswith("0 0"), "engine off, firewall on software")
+        traffic("locked PPE", ppe=False)
+        services("locked PPE")
+        raise Done
+    if a.rc3:
+        ok("SQM/QoS active" in r, "preflight of rc3 takes the empty clsact for SQM")
+        g.sh("for i in $(ls /sys/class/net); do tc qdisc del dev $i clsact 2>/dev/null; done; /etc/init.d/bridger stop; "
+             "for i in $(ls /sys/class/net); do tc qdisc del dev $i clsact 2>/dev/null; done")
+    else:
+        ok("RC=0" in r, "preflight passes with the empty clsact")
+        g.sh("tc qdisc add dev pppoe-wan clsact 2>/dev/null; tc filter add dev pppoe-wan ingress protocol all matchall action pass")
+        r = g.sh(ENV + "gw040ns-accel preflight; echo RC=$?", 60)
+        ok("RC=1" in r and ("SQM/QoS" in r or "tc" in r), "preflight refuses a real filter")
+        g.sh("tc filter del dev pppoe-wan ingress")
+        if g.val("tc filter show dev pppoe-wan ingress | wc -l") != "0":
+            g.sh("tc qdisc del dev pppoe-wan clsact")
+
+    g.sh("dmesg -c >/dev/null")
+    out, rc, sec, good, n = busy(ENV + "gw040ns-accel enable 600")
+    print("      enable: rc=%s, %.0f s, %d of %d answered: %s" % (rc, sec, good, n, out.strip().split("\n")[1:4]))
+    for _ in range(20):
+        shot(); g.pump(0.2)
+    s = state()
+    if a.rc3:
+        if a.port == "works":
+            ok(rc == "0" and s["engine"] == 1 and not s["fault"], "rc3 with a port that always works: runs")
+        else:
+            ok(rc == "0", "rc3 reports success")
+            ok(s["engine"] == 0 and s["quiesced"] == 1 and s["fault"] == 1 and s["bound"] == 512 and s["bound_gpon_upstream"] == 0 and
+               s["last_stale"] == 512 and s["flushed_entries"] == 0 and s["flush_verify_fail"] >= 1, "rc3: the state read on hardware")
+            ok(fw() == "1 1 Y" or fw() == "1 1 1", "rc3: hw=1 on flash, switch on: %s" % fw())
+            t0 = time.time(); g.sh("cat %s >/dev/null" % hf.DBG)
+            print("      one read of the status: %.1f s, %s kernel lines so far" % (time.time() - t0, g.val("dmesg | wc -l")))
+            print("      traffic afterwards: %d of %d answered, %d by the PPE" % traffic("", 30))
+            out, rc, sec, good, n = busy("gw040ns-accel disable")
+            print("      disable: rc=%s, %.0f s, %d of %d answered: %s" % (rc, sec, good, n, out.strip().split("\n")[1:3]))
+            ok(rc != "0", "rc3: disable fails")
+    elif a.port == "dead-read":
+        ok(rc != "0" and "sram-port" in out, "enable fails and names the reason")
+        ok(good >= n - 2, "connection during the attempt: %d of %d answered" % (good, n))
+        ok(s["engine"] == 0 and s["sw_path"] == 1 and s["last_stale"] == 0 and s["bound"] == 0, "engine off, registers as before, nothing counted as a flow")
+        ok(fw().startswith("0 0"), "firewall back on software, nothing on flash: %s" % fw())
+        traffic("after the fault", ppe=False)
+        ok(int(g.val("dmesg | grep -c 'PPE SRAM'") or 99) < 40, "no flood of the console")
+        r = g.sh(ENV + "gw040ns-accel enable; echo RC=$?", 90)
+        ok("RC=1" in r and "fault latched" in r, "a second enable is refused")
+        services("after the fault")
+    else:
+        ok(rc == "0", "enable succeeds")
+        ok(s["engine"] == 1 and s["running"] == 1 and s["fault"] == 0 and s["last_stale"] == 0 and s["last_unreadable"] == 0, "engine runs, no fault")
+        ok(fw()[:3] == "1 0", "hw=1 is staged, not on flash: %s" % fw())
+        traffic("HW NAT", 60, ppe=True)
+        s = state()
+        ok(s["bound"] >= 1 and s["bound_gpon_upstream"] == s["bound"], "bound flows are GPON upstream")
+        r = g.sh(ENV + "gw040ns-accel validate; echo RC=$?", 90)
+        ok("Bound HW flows: %d" % s["bound"] in r or "[PASS] Bound HW flows" in r, "validate counts them")
+        services("with HW NAT")
+        ok("kept on" in g.sh("gw040ns-accel keep"), "keep")
+        out, rc, sec, good, n = busy("gw040ns-accel disable")
+        ok(rc == "0", "disable: rc=%s, %.0f s, %d of %d answered" % (rc, sec, good, n))
+        s = state()
+        ok(s["engine"] == 0 and s["sw_path"] == 1 and s["bound"] == 0 and s["fault"] == 0 and fw().startswith("0 0"), "off, registers as before, firewall on software")
+        traffic("after disable", ppe=False)
+        # nobody says keep; and the kernel side goes away under the watcher
+        g.sh(ENV + "gw040ns-accel enable 12", 90)
+        ok(g.stats()["running"] == 1, "on again, 12 s")
+        t0 = time.time()
+        while time.time() - t0 < 90 and not fw().startswith("0 0"):
+            g.pump(2)
+        ok(fw().startswith("0 0") and g.stats()["engine"] == 0, "the trial ended by itself")
+        g.sh(ENV + "gw040ns-accel enable 600", 90); g.sh("echo 0 > %s/en7523_hw_offload" % hf.P)
+        t0 = time.time()
+        while time.time() - t0 < 90 and not fw().startswith("0 0"):
+            g.pump(2)
+        ok(fw().startswith("0 0"), "kernel switched off: the watcher puts the firewall back")
+        traffic("at the end", ppe=False)
+        services("at the end")
+    if not a.rc3:
+        ok("N=0" in g.sh("echo N=$(dmesg | grep -cE 'Oops|BUG|WARNING')"), "kernel log clean")
+except Done:
+    pass
+finally:
+    g.close(); olt.kill(); errs += hf.KLOG
+print("RESULT %s %s%s (MODEL-TESTED)" % ("FAIL" if errs else "PASS", a.port, " rc3" if a.rc3 else ""))
+raise SystemExit(bool(errs))

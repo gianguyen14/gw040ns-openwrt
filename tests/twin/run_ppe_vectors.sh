@@ -78,12 +78,12 @@ else
 	for c in late_writeback wipe_retry sram_selftest_fail engine_busy_timeout flush_verify_fail flush_runs; do
 		info "counter $c=$(dbg $c)"
 	done
-	[ "$(dbg sram_selftest_fail)" = 0 ] || ev "sram_stopped != works (SRAM self-test failed) -> profile sram_silent/sram_timeout"
+	[ "$(dbg sram_selftest_fail)" = 0 ] || ev "SRAM self-test failed although the engine was on (950-90) -> the port is not usable at all"
 	[ "$(dbg late_writeback)" = 0 ] || ev "a write-back landed after a clean read-back -> BUSY does not cover write-back (busy_short_*)"
 	[ "$(dbg engine_busy_timeout)" = 0 ] || ev "BUSY stayed set > 20 ms after EN=0"
 	runs=$(dbg flush_runs)
 	if [ -n "$runs" ] && [ "$runs" -gt 0 ] && [ "$(dbg flush_verify_fail)" = 0 ] && [ "$(dbg sram_selftest_fail)" = 0 ]; then
-		ev "$runs verified flush(es), SRAM self-test passed: sram_stopped=works (rules out sram_silent, sram_timeout)"
+		ev "$runs verified flush(es), SRAM self-test passed with the engine on; says nothing about the port with EN=0 (gw040ns-ppe-diag port)"
 	fi
 fi
 
@@ -136,7 +136,7 @@ if [ "$CYCLE" = 1 ]; then
 		# enable re-runs the GPON preflight; if it refuses, offload stays OFF
 		# (the safe direction) and this run is reported as FAIL
 		if $ACCEL enable; then
-			[ "$(dbg fault)" = 0 ] && pass "D4 re-enable: no fault latched" || fail "D4 fault latched after re-enable"
+			[ "$(dbg fault)" = 0 ] && pass "D4 re-enable: no fault latched (a new trial: goes off again unless you run gw040ns-accel keep)" || fail "D4 fault latched after re-enable"
 		else
 			fail "D4 re-enable refused (preflight or latched fault): offload stays off"
 		fi

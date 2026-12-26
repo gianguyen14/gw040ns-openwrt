@@ -60,7 +60,7 @@ run() {
 GOOD_LOG="airoha_eth: Flushing 512 SRAM entries"
 
 mkdev 0 1 0 1 0 0 0 "$GOOD_LOG" 0xe0000430
-run && grep -q "RESULT PASS" "$T/out" && grep -q "rules out sram_silent" "$T/out" \
+run && grep -q "RESULT PASS" "$T/out" && grep -q "self-test passed with the engine on" "$T/out" \
 	&& ok "device: healthy, offload off" || { cat "$T/out"; ko "device healthy"; }
 
 mkdev 0 1 0 1 1 0 0 "$GOOD_LOG" 0xe0000430
@@ -70,7 +70,7 @@ mkdev 0 1 1 0 0 3 0 "$GOOD_LOG" 0xe0000430
 run; grep -q "FAIL D1 offload off but engine=1 bound=3" "$T/out" && ok "device: engine running while off is a failure" || ko "engine off check"
 
 mkdev 0 1 0 1 0 0 1 "$GOOD_LOG" 0xe0000430
-run; grep -q "EVIDENCE sram_stopped != works" "$T/out" && ok "device: self-test failure maps to sram_silent/timeout" || ko "selftest evidence"
+run; grep -q "EVIDENCE SRAM self-test failed although the engine was on" "$T/out" && ok "device: a failed self-test is reported" || ko "selftest evidence"
 
 GR=1 mkdev 1 1 1 0 0 0 0 "$GOOD_LOG" 0xe0000430
 run; grep -q "FAIL D1 GDM ingress still redirected" "$T/out" && ok "device: GDM left redirected while not quiesced" || { cat "$T/out"; ko "gdm redirected check"; }

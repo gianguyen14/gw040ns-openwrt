@@ -21,6 +21,8 @@ bound, while the wipe itself found none (flushed_entries 0).
   PPE_GLO_CFG beside EN, the bind limits (0 after a reset) and the list of IP
   protocols.
 - Do not use the port, and do not print 512 lines, for each read of debugfs.
+- debugfs en7523_diag: "port" writes and reads one entry with EN 0/1 and the SRAM
+  table off/on, for a board without GPON, to find out when the port answers.
 
 Tested against a register model only, not on hardware.
 
@@ -854,7 +856,129 @@ Tested against a register model only, not on hardware.
  			WRITE_ONCE(ppe->en7523_fault, true);
  			/* the engine has seen none of them; table 0 stays, it
  			 * is the host's shadow
-@@ -3938,34 +4236,51 @@ static int airoha_ppe_wait_for_npu_init(struct airoha_eth *eth)
+@@ -3752,6 +4050,112 @@ static bool airoha_ppe_en7523_gpon_in_use(struct airoha_eth *eth)
+ 	return used;
+ }
+ 
++/* One access to the last SRAM entry in the given state of the engine and of the
++ * SRAM table. State (ib1) stays 0, so the entry cannot match a packet.
++ */
++static int airoha_ppe_en7523_diag_access(struct airoha_ppe *ppe, bool en,
++					 bool table, u32 pat, char *buf, int len)
++{
++	u32 idx = airoha_ppe_get_total_sram_num_entries(ppe) - 1;
++	struct airoha_eth *eth = ppe->eth;
++	int i, werr, rerr, bad = 0;
++	u32 wctl, rctl;
++
++	airoha_fe_rmw(eth, REG_PPE_TB_CFG(0), EN7523_PPE_SRAM_TABLE_EN_MASK,
++		      FIELD_PREP(EN7523_PPE_SRAM_TABLE_EN_MASK, table));
++	airoha_fe_rmw(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK,
++		      FIELD_PREP(PPE_GLO_CFG_EN_MASK, en));
++	usleep_range(1000, 1500);
++
++	spin_lock_bh(&ppe_lock);
++	/* an ACK left over from the access before must not count */
++	airoha_fe_wr(eth, REG_PPE_RAM_CTRL(0), 0);
++	for (i = 0; i < 16; i++)
++		airoha_fe_wr(eth, REG_PPE_RAM_ENTRY(0, i), i ? pat + i : 0);
++	wmb();
++	airoha_fe_wr(eth, REG_PPE_RAM_CTRL(0),
++		     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, idx) |
++		     PPE_SRAM_CTRL_WR_MASK | PPE_SRAM_CTRL_REQ_MASK);
++	werr = read_poll_timeout_atomic(airoha_fe_rr, wctl,
++					wctl & PPE_SRAM_CTRL_ACK_MASK, 10, 1000,
++					false, eth, REG_PPE_RAM_CTRL(0));
++	/* the port keeps the words of the last access */
++	for (i = 0; i < 16; i++)
++		airoha_fe_wr(eth, REG_PPE_RAM_ENTRY(0, i), ~0);
++	airoha_fe_wr(eth, REG_PPE_RAM_CTRL(0), 0);
++	wmb();
++	airoha_fe_wr(eth, REG_PPE_RAM_CTRL(0),
++		     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, idx) |
++		     PPE_SRAM_CTRL_REQ_MASK);
++	rerr = read_poll_timeout_atomic(airoha_fe_rr, rctl,
++					rctl & PPE_SRAM_CTRL_ACK_MASK, 10, 1000,
++					false, eth, REG_PPE_RAM_CTRL(0));
++	for (i = 0; i < 16; i++)
++		bad += airoha_fe_rr(eth, REG_PPE_RAM_ENTRY(0, i)) !=
++		       (i ? pat + i : 0);
++	spin_unlock_bh(&ppe_lock);
++
++	return scnprintf(buf, len,
++			 "port_en%d_table%d write=%s read=%s data=%s ctrl=%08x/%08x\n",
++			 en, table, werr ? "timeout" : "ack",
++			 rerr ? "timeout" : "ack", bad ? "bad" : "ok", wctl, rctl);
++}
++
++/* When does the SRAM port answer? RAM-boot diagnostics; allowed with the fault
++ * that this is about. The table is empty and binds are refused throughout.
++ */
++static int airoha_ppe_en7523_diag_port(struct airoha_ppe *ppe)
++{
++	static const u8 order[] = { 3, 1, 2, 0, 3 };	/* EN << 1 | table */
++	struct airoha_eth *eth = ppe->eth;
++	int i, n = 0, err = 0;
++	unsigned long flags;
++
++	if (READ_ONCE(en7523_hw_offload))
++		return -EBUSY;
++	if (airoha_ppe_en7523_gpon_in_use(eth))
++		return -EPERM;
++
++	mutex_lock(&flow_offload_mutex);
++	if (!READ_ONCE(ppe->en7523_ready))
++		airoha_ppe_offload_setup(eth);
++	if (!READ_ONCE(ppe->en7523_ready) ||
++	    !airoha_ppe_get_total_sram_num_entries(ppe) ||
++	    (READ_ONCE(ppe->en7523_fault) &&
++	     ppe->en7523_fault_reason != EN7523_FAULT_SRAM_PORT &&
++	     ppe->en7523_fault_reason != EN7523_FAULT_SRAM_SELFTEST)) {
++		err = -EIO;
++		goto out;
++	}
++
++	mutex_lock(&ppe->en7523_flush_mutex);
++	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++	WRITE_ONCE(ppe->en7523_quiesced, true);
++	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++	airoha_ppe_en7523_port(ppe, true);
++	for (i = 0; i < ARRAY_SIZE(order); i++)
++		n += airoha_ppe_en7523_diag_access(ppe, order[i] >> 1,
++						   order[i] & 1,
++						   0x5a000000 + (i << 16),
++						   en7523_diag_out + n,
++						   sizeof(en7523_diag_out) - n);
++	airoha_ppe_en7523_port(ppe, false);
++	/* clears the entry, verifies, and puts the registers back */
++	err = airoha_ppe_en7523_flush(ppe);
++	scnprintf(en7523_diag_out + n, sizeof(en7523_diag_out) - n,
++		  "flush_result %d\nengine_on_at_end %d\nfault %d\nfault_reason %s\nsw_path %d\n",
++		  err, airoha_ppe_en7523_engine_on(ppe),
++		  READ_ONCE(ppe->en7523_fault),
++		  airoha_ppe_en7523_fault_name(ppe->en7523_fault_reason),
++		  airoha_ppe_en7523_sw_path(ppe));
++	mutex_unlock(&ppe->en7523_flush_mutex);
++	err = 0;	/* the lines above are the result */
++out:
++	mutex_unlock(&flow_offload_mutex);
++
++	return err;
++}
++
+ static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
+ {
+ 	struct airoha_eth *eth = ppe->eth;
+@@ -3864,6 +4268,8 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
+ 		err = airoha_ppe_en7523_diag_run(ppe, false);
+ 	else if (!strcmp(cmd, "busy"))
+ 		err = airoha_ppe_en7523_diag_run(ppe, true);
++	else if (!strcmp(cmd, "port"))
++		err = airoha_ppe_en7523_diag_port(ppe);
+ 	else
+ 		err = -EINVAL;
+ 	mutex_unlock(&en7523_diag_lock);
+@@ -3938,34 +4344,51 @@ static int airoha_ppe_wait_for_npu_init(struct airoha_eth *eth)
  	return err;
  }
  
@@ -928,7 +1052,7 @@ Tested against a register model only, not on hardware.
  
  	npu = airoha_ppe_npu_get(eth);
  	dev_info(eth->dev, "Setting up PPE offload\n");
-@@ -4256,6 +4571,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
+@@ -4256,6 +4679,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
  			return err;
  		}
  		ppe->en7523_init_err = err;
@@ -936,7 +1060,7 @@ Tested against a register model only, not on hardware.
  		WRITE_ONCE(ppe->en7523_fault, true);
  		dev_err(eth->dev, "EN7523 PPE unavailable (SRAM flush err %d): engine proven stopped, HW NAT locked, Ethernet continues on the CPU path; reboot to retry\n",
  			err);
-@@ -4345,8 +4661,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -4345,8 +4769,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  	 * en7523_foe_buf). The engine must still not keep looking up /
  	 * writing back into it.
  	 */

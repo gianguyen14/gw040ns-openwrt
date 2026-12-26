@@ -12,6 +12,9 @@ hw/arm: wed-base=0x1fa02000 brings both WEDs and WDMAs at the addresses of the s
 device tree, above the generic stub, and memory behind the first 2 MiB of both PCIe
 windows.
 
+ppe-sram-stopped also takes timeout-read, timeout-table, timeout-both and dead: when the
+port does not acknowledge. Which one is true of the SoC is not known.
+
 Applies to the QEMU tree of the twin at 2264219, which has FOE word 13, User Data I of the
 W25N01KV and the PLOAM FIFO right.
 
@@ -194,7 +197,26 @@ W25N01KV and the PLOAM FIFO right.
  static void en7523_ppe_wb_timer_cb(void *opaque)
  {
      EN7523PpeWbCtx *ctx = opaque;
-@@ -1250,6 +1348,8 @@
+@@ -1026,8 +1124,15 @@
+         int words = is_80b ? 20 : 16;
+         bool is_silent = stopped && s->ppe_sram_stopped &&
+                          strcmp(s->ppe_sram_stopped, "silent") == 0;
+-        bool is_timeout = stopped && s->ppe_sram_stopped &&
+-                          strcmp(s->ppe_sram_stopped, "timeout") == 0;
++        bool no_table = !(s->fe_regs[(base + PPE_OFF_TB_CFG) >> 2] >> 31);
++        const char *mode = s->ppe_sram_stopped ? s->ppe_sram_stopped : "works";
++        /* When the port does not acknowledge. Which one is true of the SoC
++         * is not known. "timeout" and "timeout-both" fail at probe already. */
++        bool is_timeout = (stopped && !strcmp(mode, "timeout")) ||
++                          (stopped && !strcmp(mode, "timeout-read") && !(v & PPE_SRAM_CTRL_WR)) ||
++                          (no_table && !strcmp(mode, "timeout-table")) ||
++                          ((stopped || no_table) && !strcmp(mode, "timeout-both")) ||
++                          (!strcmp(mode, "dead-read") && !(v & PPE_SRAM_CTRL_WR)) ||
++                          !strcmp(mode, "dead");
+ 
+         if (s->ppe_ack_clear_on_req) {
+             s->fe_regs[(base + PPE_OFF_RAM_CTRL) >> 2] = v & ~PPE_SRAM_CTRL_ACK;
+@@ -1250,6 +1355,8 @@
                                            en7523_ppe_wb_timer_cb,
                                            &s->ppe_wb_ctx[i]);
      }
@@ -203,7 +225,7 @@ W25N01KV and the PLOAM FIFO right.
  
      en7523_eth_connect_wan(s);
      qemu_macaddr_default_if_unset(&s->conf.macaddr);
-@@ -1287,6 +1387,8 @@
+@@ -1287,6 +1394,8 @@
      DEFINE_PROP_BOOL("ppe-aging-wb", EN7523EthState, ppe_aging_wb, false),
      DEFINE_PROP_BOOL("ppe-datapath", EN7523EthState, ppe_datapath, true),
      DEFINE_PROP_BOOL("ppe-trace", EN7523EthState, ppe_trace, false),
@@ -214,6 +236,15 @@ W25N01KV and the PLOAM FIFO right.
      DEFINE_PROP_UINT32("ppe-wb-repeat", EN7523EthState, ppe_wb_repeat, 1),
 --- a/include/hw/misc/en7523_eth.h
 +++ b/include/hw/misc/en7523_eth.h
+@@ -54,7 +54,7 @@
+     uint64_t ppe_sram_writes;
+ 
+     /* Configurable PPE profiles & timed fault injection */
+-    char *ppe_sram_stopped; /* "works" | "silent" | "timeout" */
++    char *ppe_sram_stopped; /* "works" | "silent" | "timeout[-read|-table|-both]" | "dead" */
+     char *ppe_mtu_mode;     /* "vlyr" (H-A stock) | "fport" (H-B upstream) */
+     char *ppe_wb_phase;     /* "on-stop" | "on-reprobe" | "post-enable-aging" */
+     bool ppe_busy_covers_wb;
 @@ -62,6 +62,13 @@
      bool ppe_force_busy_stuck;
      bool ppe_late_wb;       /* adverse: delayed DRAM WB */
