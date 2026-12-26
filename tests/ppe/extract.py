@@ -13,7 +13,8 @@ airoha_ppe_flow_offload_destroy airoha_ppe_en7523_alloc_tables airoha_ppe_en7523
 airoha_ppe_en7523_sync_flush airoha_ppe_en7523_engine_resume airoha_ppe_en7523_wdma_drop
 airoha_ppe_deinit airoha_ppe_en7523_retired_dirty airoha_ppe_hw_to_sw_idx
 airoha_ppe_hw_init airoha_ppe_en7523_setup airoha_ppe_en7523_scan airoha_ppe_en7523_running
-airoha_ppe_en7523_sw_path airoha_ppe_en7523_open_ingress""".split()
+airoha_ppe_en7523_sw_path airoha_ppe_en7523_set_ingress airoha_ppe_en7523_ingress_hold
+airoha_ppe_en7523_ingress_release airoha_ppe_en7523_diag_path""".split()
 # parts of the driver that are not under test, provided by shim.h
 STUBS = """airoha_ppe_find_pending_flow_by_skb airoha_ppe_foe_flow_stats_update
 airoha_ppe_foe_get_entry_hash airoha_ppe_get_timestamp airoha_ppe_foe_set_bridge_addrs
@@ -68,7 +69,7 @@ types = "\n".join([enum_with("FE_PSE_PORT_GDM1"), enum_with("AIROHA_FOE_STATE_BI
                    block(hdr, r"^struct airoha_ppe \{")])
 if regs_used:
     types = enum_with("EN7523_FAULT_NONE") + types
-data = "\n".join(re.findall(r"^static (?:unsigned int|bool) en7523_\w+(?: = [^;]+)?;\n", src, re.M) +
+data = "\n".join(re.findall(r"^static (?:unsigned int|bool|char) en7523_\w+(?:\[\w+\])?(?: = [^;]+)?;\n", src, re.M) +
                  [block(src, r"^static struct \{\n\tvoid \*cpu")] +
                  ["static struct airoha_ppe *en7523_ppe;\n"] +
                  ([block(src, r"^static const u32 en7523_ppe_regs\[")] if regs_used else []))

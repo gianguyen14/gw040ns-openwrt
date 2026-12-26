@@ -1,254 +1,56 @@
-Subject: hw/misc: learn flows (ppe-learn), late write-back of real entries, both WEDs
+Subject: hw/misc: more ways for the SRAM port and the CPU ports to fail
 
-ppe-learn=on: a TCP/UDP packet without a bound entry leaves an UNBIND entry in
-the slot its hash selects, and the RX descriptor carries the slot and CPU
-reason 0x0f, so the Linux driver can bind the flow. A FIN or RST on a bound
-entry sets state FIN and goes to the CPU. A source MAC 02:00:00:xx:xx:0N is
-received on switch port N. ppe-wb-real-ms=N: a copy of an entry that forwarded a
-packet is written back N ms later to the address it had then. The hash, the
-choice between SRAM and DRAM and the FIN handling are choices of the model.
+ppe-learn, ppe-wb-real-ms, the WED addresses, ppe-boot-en and ppe-drop-when-disabled
+are part of the twin by now, and what follows is only what its patch 0013 does not have:
 
-hw/arm: wed-base=0x1fa02000 brings both WEDs and WDMAs at the addresses of the stock
-device tree, above the generic stub, and memory behind the first 2 MiB of both PCIe
-windows.
+ppe-sram-stopped also takes dead-read (reads are never acknowledged) and dead (nothing
+is). ppe-sram-off-mode also takes timeout-late: like timeout, but the SRAM table counts as
+on until it has been switched on once.
 
-ppe-sram-stopped also takes timeout-read, timeout-table, timeout-table-late, timeout-both,
-dead-read and dead: when the
-port does not acknowledge. Which one is true of the SoC is not known.
+ppe-cpu-port-strict=on: a packet that is sent to the CPU port of the other GDM is lost.
+The class of the packet (unicast, broadcast, multicast) selects the port, as in 0013.
 
-ppe-boot-en=on: as read on a GW040-NS, the PPE runs from the boot on with the ingress of
-both GDMs on it. A packet that is sent to it while it is stopped is lost, and so is one
-sent to the CPU port of the other GDM: that part is a guess.
+A closed port is 0xf, FE_PSE_PORT_DROP of the driver. 0013 takes 7 for it, which is CDM4.
 
-Applies to the QEMU tree of the twin at 2264219, which has FOE word 13, User Data I of the
-W25N01KV and the PLOAM FIFO right.
+The rest is not known of the SoC, and is off by default. Applies to the QEMU tree of the twin
+with qemu-patches 0001 to 0013 (7f44135).
 
---- a/hw/arm/en7523.c
-+++ b/hw/arm/en7523.c
-@@ -434,8 +434,24 @@
-     if (s->wed_base) {
-         s->wed = qdev_new(TYPE_EN7523_WED);
-         sysbus_realize_and_unref(SYS_BUS_DEVICE(s->wed), &error_fatal);
--        sysbus_mmio_map(SYS_BUS_DEVICE(s->wed), 0, s->wed_base);
--        sysbus_mmio_map(SYS_BUS_DEVICE(s->wed), 1, s->wed_base + EN7523_WED_SIZE);
-+        /* above the generic stub of this bus */
-+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(s->wed), 0, s->wed_base, 1);
-+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(s->wed), 1,
-+                                s->wed_base == 0x1fa02000U ? 0x1fa06000U : s->wed_base + EN7523_WED_SIZE, 1);
-+        if (s->wed_base == 0x1fa02000U) {
-+            /* real addresses: second WED, and memory behind the first 2 MiB of
-+             * both PCIe windows, so that a driver can use a BAR there */
-+            static MemoryRegion win[2];
-+            DeviceState *w1 = qdev_new(TYPE_EN7523_WED);
-+            MemoryRegion *sysmem = get_system_memory();
-+            sysbus_realize_and_unref(SYS_BUS_DEVICE(w1), &error_fatal);
-+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(w1), 0, 0x1fa03000U, 1);
-+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(w1), 1, 0x1fa06400U, 2);
-+            for (int i = 0; i < 2; i++) {
-+                memory_region_init_ram(&win[i], NULL, i ? "pcie-win1" : "pcie-win0", 2 * MiB, &error_fatal);
-+                memory_region_add_subregion_overlap(sysmem, i ? 0x22000000U : 0x20000000U, &win[i], 1);
-+            }
-+        }
-     }
- 
-     /* EN7523 FE + PPE1/2 (64B/80B) + QDMA0/QDMA1 + NIC backend */
 --- a/hw/misc/en7523_eth.c
 +++ b/hw/misc/en7523_eth.c
-@@ -340,6 +340,24 @@
-     en7523_qdma_update_irq(q);
+@@ -373,6 +373,13 @@
+     return (cfg >> 12) & 0xfU; /* UCFQ */
  }
  
-+/*
-+ * ppe-boot-en: as read on a GW040-NS, the engine runs from the boot on and both
-+ * GDMs send to PPE1. What a stopped PPE does with a packet is not known; here it
-+ * is lost, and so is one that is sent to the CPU port of the other GDM.
-+ */
-+static bool en7523_ingress_lost(EN7523EthState *s, int gdm)
++/* ppe-cpu-port-strict: a packet sent to the CPU port of the other GDM is lost. That is a
++ * guess, for tests of what happens when a CPU port does not take the packets. */
++static bool en7523_wrong_cpu_port(EN7523EthState *s, int gdm, uint32_t fport)
 +{
-+    uint32_t fwd = s->fe_regs[(gdm ? REG_GDM2_FWD_CFG : REG_GDM1_FWD_CFG) >> 2] & 0xfU;
-+
-+    if (!s->ppe_boot_en) {
-+        return false;
-+    }
-+    if (fwd == 4U) {
-+        return !(s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] & PPE_GLO_CFG_EN);
-+    }
-+    return fwd != (gdm ? 5U : 0U);
++    return s->ppe_cpu_port_strict && fport != 4U && fport != 0xfU && fport != (gdm ? 5U : 0U);
 +}
 +
  static void en7523_wan_sock_read(void *opaque)
  {
      EN7523EthState *s = opaque;
-@@ -365,7 +383,9 @@
-         if (s->wan_rx_len < 12 + flen) {
-             break;
-         }
--        en7523_qdma1_deliver_rx(s, msg0, msg1, s->wan_rx_buf + 12, flen);
-+        if (!en7523_ingress_lost(s, 1)) {
-+            en7523_qdma1_deliver_rx(s, msg0, msg1, s->wan_rx_buf + 12, flen);
-+        }
-         size_t rem = s->wan_rx_len - (12 + flen);
-         if (rem > 0) {
-             memmove(s->wan_rx_buf, s->wan_rx_buf + 12 + flen, rem);
-@@ -392,9 +412,31 @@
-     return reg & 0x3fffU;
- }
+@@ -406,7 +413,7 @@
+             uint32_t fport = en7523_gdm_fwd_port(gdm2_cfg, s->wan_rx_buf + 12, flen);
+             bool ppe_en = !!(s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] & PPE_GLO_CFG_EN);
+             bool is_oam = !!(msg0 & BIT(8));
+-            if (fport == 7U && !is_oam) {
++            if ((fport == 0xfU || en7523_wrong_cpu_port(s, 1, fport)) && !is_oam) {
+                 s->ppe_disabled_drops++;
+             } else if (s->ppe_drop_when_disabled && fport == 4U && !ppe_en && !is_oam) {
+                 /* HYPOTHESIS: non-OAM frame steered to PPE1(4) while EN=0 is lost */
+@@ -910,7 +917,8 @@
+     bool ppe_en = !!(s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] & PPE_GLO_CFG_EN);
  
-+/* ppe-learn=on: one slot per hash. The SRAM slot is used while the SRAM table
-+ * is enabled (TB_CFG bit 31) and free, the DRAM slot otherwise. Both the order
-+ * and the hash are choices of this model, not known hardware behaviour. */
-+static void en7523_ppe_store(EN7523EthState *s, bool sram, uint32_t slot,
-+                             const uint32_t *w)
-+{
-+    uint32_t le[16];
-+    if (sram) {
-+        memcpy(s->ppe_sram[0][slot], w, 64);
-+        return;
-+    }
-+    for (int k = 0; k < 16; k++) {
-+        le[k] = cpu_to_le32(w[k]);
-+    }
-+    cpu_physical_memory_write((hwaddr)s->fe_regs[(PPE1_BASE + PPE_OFF_TB_BASE) >> 2] +
-+                              (hwaddr)slot * 64, le, 64);
-+}
-+
- static bool en7523_ppe_try_forward(EN7523EthState *s, const uint8_t *buf,
-                                    size_t size)
- {
-+    bool in_sram = false;
-+    uint32_t slot = 0;
-+
-+    s->ppe_rx_msg1 = (0x10U << 20) | 0x7fffU;
-     if (!s->ppe_datapath) {
-         return false;
-     }
-@@ -439,6 +481,8 @@
-             s->ppe_sram[0][i][FOE_W_ING_DIP] == dip &&
-             s->ppe_sram[0][i][FOE_W_ING_PORTS] == ports) {
-             memcpy(found, s->ppe_sram[0][i], sizeof(found));
-+            in_sram = true;
-+            slot = i;
-             hit = true;
-             break;
-         }
-@@ -457,6 +501,7 @@
-             if (w[FOE_W_ING_SIP] == sip && w[FOE_W_ING_DIP] == dip &&
-                 w[FOE_W_ING_PORTS] == ports) {
-                 memcpy(found, w, sizeof(found));
-+                slot = i;
-                 hit = true;
-                 break;
-             }
-@@ -464,8 +509,56 @@
-     }
-     if (!hit) {
-         s->ppe_pkt_misses++;
-+        if (s->ppe_learn && tb_base) {
-+            uint32_t w[16] = {0}, cur = 0;
-+            slot = (sip * 2654435761u ^ dip * 40503u ^ ports * 2246822519u) >> 23;
-+            in_sram = s->fe_regs[(PPE1_BASE + PPE_OFF_TB_CFG) >> 2] >> 31;
-+            if (in_sram) {
-+                cur = s->ppe_sram[0][slot][FOE_W_IB1];
-+                in_sram = ((cur >> FOE_IB1_STATE_SHIFT) & 3U) < FOE_STATE_BIND;
-+            }
-+            if (!in_sram) {
-+                cpu_physical_memory_read((hwaddr)tb_base + (hwaddr)slot * 64, &cur, 4);
-+                cur = le32_to_cpu(cur);
-+                if (((cur >> FOE_IB1_STATE_SHIFT) & 3U) >= FOE_STATE_BIND) {
-+                    return false;       /* collision: CPU path, no offer */
-+                }
-+            }
-+            w[FOE_W_IB1] = (1u << FOE_IB1_STATE_SHIFT) | (proto == 17 ? 1u << 30 : 0);
-+            w[FOE_W_ING_SIP] = sip;
-+            w[FOE_W_ING_DIP] = dip;
-+            w[FOE_W_ING_PORTS] = ports;
-+            en7523_ppe_store(s, in_sram, slot, w);
-+            s->ppe_rx_msg1 = (0x10U << 20) | (0x0fU << 15) | (in_sram ? slot : 16384 + slot);
-+            if (s->ppe_trace) {
-+                fprintf(stderr, "PPE_TRACE learn slot=%u sram=%d ports=%08x\n",
-+                        slot, in_sram, ports);
-+            }
-+        }
-         return false;
-     }
-+    if (s->ppe_learn) {
-+        if (proto == 6 && size >= l3 + ihl + 14 && (l4[13] & 5)) {
-+            found[FOE_W_IB1] |= 3u << FOE_IB1_STATE_SHIFT;      /* FIN */
-+            en7523_ppe_store(s, in_sram, slot, found);
-+            s->ppe_rx_msg1 = (0x10U << 20) | (0x10U << 15) | (in_sram ? slot : 16384 + slot);
-+            if (s->ppe_trace) {
-+                fprintf(stderr, "PPE_TRACE fin slot=%u\n", slot);
-+            }
-+            return false;
-+        }
-+        en7523_ppe_store(s, in_sram, slot, found);
-+        if (s->ppe_wb_real_ms > 0 && !timer_pending(s->ppe_real_wb_timer)) {
-+            /* hold a copy of this write back and let it land later, at the
-+             * address that was valid now */
-+            s->ppe_real_wb_dst = in_sram ? 0 : (hwaddr)tb_base + (hwaddr)slot * 64;
-+            s->ppe_real_wb_slot = slot;
-+            memcpy(s->ppe_real_wb, found, 64);
-+            timer_mod(s->ppe_real_wb_timer,
-+                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-+                      (int64_t)s->ppe_wb_real_ms * SCALE_MS);
-+        }
-+    }
- 
-     /* Build rewritten frame: L2 + optional VLAN + optional PPPoE + IPv4 + L4 */
-     uint16_t vlan1 = found[FOE_W_L2C] & 0xffffU;
-@@ -767,6 +860,9 @@
- {
-     EN7523EthState *s = qemu_get_nic_opaque(nc);
- 
-+    if (en7523_ingress_lost(s, 0)) {
-+        return size;
-+    }
-     /* Packet-level PPE fast-path when EN=1 and GDM1_FWD_CFG -> PPE1 (4) */
-     if (en7523_ppe_try_forward(s, buf, size)) {
+     /* Explicit FE_PSE_PORT_DROP (7) or opt-in HYPOTHESIS: GDM1->PPE1(4) with EN=0 */
+-    if (fport == 7U || (s->ppe_drop_when_disabled && fport == 4U && !ppe_en)) {
++    if (fport == 0xfU || en7523_wrong_cpu_port(s, 0, fport) ||
++        (s->ppe_drop_when_disabled && fport == 4U && !ppe_en)) {
+         s->ppe_disabled_drops++;
          return size;
-@@ -801,8 +897,12 @@
-     cpu_physical_memory_write(buf_addr, buf, size);
-     d.ctrl = cpu_to_le32(QDMA_DESC_DONE | ((uint32_t)size & QDMA_DESC_LEN_MASK));
-     uint32_t sptag = (s->rx_port >= 1 && s->rx_port <= 4) ? s->rx_port : 1U;
-+    if (s->ppe_learn && size > 12 && buf[6] == 2 && buf[7] == 0 && buf[8] == 0 &&
-+        buf[11] >= 1 && buf[11] <= 4) {
-+        sptag = buf[11];        /* 02:00:00:xx:xx:0N sits behind lanN */
-+    }
-     d.msg0 = cpu_to_le32(sptag << 14);
--    d.msg1 = cpu_to_le32((0x10U << 20) | 0x7fffU);
-+    d.msg1 = cpu_to_le32(s->ppe_rx_msg1);
-     cpu_physical_memory_write(daddr, &d, sizeof(d));
- 
-     q->rx_dma_idx[0] = next;
-@@ -848,6 +948,27 @@
      }
- }
- 
-+static void en7523_ppe_real_wb_cb(void *opaque)
-+{
-+    EN7523EthState *s = opaque;
-+    uint32_t le[16];
-+
-+    if (!s->ppe_real_wb_dst) {
-+        memcpy(s->ppe_sram[0][s->ppe_real_wb_slot], s->ppe_real_wb, 64);
-+    } else {
-+        for (int k = 0; k < 16; k++) {
-+            le[k] = cpu_to_le32(s->ppe_real_wb[k]);
-+        }
-+        cpu_physical_memory_write(s->ppe_real_wb_dst, le, 64);
-+    }
-+    if (s->ppe_trace) {
-+        fprintf(stderr, "PPE_TRACE real-wb landed slot=%u dst=0x%lx live=%d\n",
-+                s->ppe_real_wb_slot, (unsigned long)s->ppe_real_wb_dst,
-+                (s->ppe_real_wb_dst & ~0xfffffUL) ==
-+                (s->fe_regs[(PPE1_BASE + PPE_OFF_TB_BASE) >> 2] & ~0xfffffUL));
-+    }
-+}
-+
- static void en7523_ppe_wb_timer_cb(void *opaque)
- {
-     EN7523PpeWbCtx *ctx = opaque;
-@@ -1017,6 +1138,9 @@
+@@ -1187,6 +1195,9 @@
          s->fe_regs[(base + PPE_OFF_GLO_CFG) >> 2] = v & ~PPE_GLO_CFG_BUSY;
          return;
      }
@@ -257,88 +59,38 @@ W25N01KV and the PLOAM FIFO right.
 +    }
      if (rel == PPE_OFF_RAM_CTRL && (v & PPE_SRAM_CTRL_REQ)) {
          uint32_t idx = (v >> 8) & 0xffffU;
-         bool is_80b = !!(s->fe_regs[(base + PPE_OFF_TB_CFG) >> 2] &
-@@ -1026,8 +1150,19 @@
-         int words = is_80b ? 20 : 16;
-         bool is_silent = stopped && s->ppe_sram_stopped &&
-                          strcmp(s->ppe_sram_stopped, "silent") == 0;
--        bool is_timeout = stopped && s->ppe_sram_stopped &&
--                          strcmp(s->ppe_sram_stopped, "timeout") == 0;
-+        bool no_table = !(s->fe_regs[(base + PPE_OFF_TB_CFG) >> 2] >> 31);
+         uint32_t tb_cfg = s->fe_regs[(base + PPE_OFF_TB_CFG) >> 2];
+@@ -1203,7 +1214,13 @@
+                              s->ppe_sram_stopped &&
+                              strcmp(s->ppe_sram_stopped, "read-needs-en") == 0;
+         bool off_timeout = !sram_enabled && s->ppe_sram_off_mode &&
+-                           strcmp(s->ppe_sram_off_mode, "timeout") == 0;
++                           (strcmp(s->ppe_sram_off_mode, "timeout") == 0 ||
++                            /* the table is on after a reset */
++                            (s->ppe_tb_seen && strcmp(s->ppe_sram_off_mode, "timeout-late") == 0));
 +        const char *mode = s->ppe_sram_stopped ? s->ppe_sram_stopped : "works";
-+        /* When the port does not acknowledge. Which one is true of the SoC
-+         * is not known. "timeout", "timeout-table" and "timeout-both" fail at
-+         * probe already. */
-+        bool is_timeout = (stopped && !strcmp(mode, "timeout")) ||
-+                          (stopped && !strcmp(mode, "timeout-read") && !(v & PPE_SRAM_CTRL_WR)) ||
-+                          (no_table && !strcmp(mode, "timeout-table")) ||
-+                          /* the same with the table on after reset */
-+                          (no_table && s->ppe_tb_seen && !strcmp(mode, "timeout-table-late")) ||
-+                          ((stopped || no_table) && !strcmp(mode, "timeout-both")) ||
-+                          (!strcmp(mode, "dead-read") && !(v & PPE_SRAM_CTRL_WR)) ||
-+                          !strcmp(mode, "dead");
- 
-         if (s->ppe_ack_clear_on_req) {
-             s->fe_regs[(base + PPE_OFF_RAM_CTRL) >> 2] = v & ~PPE_SRAM_CTRL_ACK;
-@@ -1250,12 +1385,17 @@
-                                           en7523_ppe_wb_timer_cb,
-                                           &s->ppe_wb_ctx[i]);
-     }
-+    s->ppe_real_wb_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
-+                                        en7523_ppe_real_wb_cb, s);
- 
-     en7523_eth_connect_wan(s);
-     qemu_macaddr_default_if_unset(&s->conf.macaddr);
-     s->nic = qemu_new_nic(&net_en7523_eth_info, &s->conf,
-                           object_get_typename(OBJECT(dev)), dev->id,
-                           &dev->mem_reentrancy_guard, s);
-+    if (s->ppe_boot_en) {
-+        s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] |= PPE_GLO_CFG_EN;
-+    }
- }
- 
- static void en7523_eth_finalize(Object *obj)
-@@ -1276,6 +1416,7 @@
- 
- static Property en7523_eth_properties[] = {
-     DEFINE_NIC_PROPERTIES(EN7523EthState, conf),
-+    DEFINE_PROP_BOOL("ppe-boot-en", EN7523EthState, ppe_boot_en, false),
-     DEFINE_PROP_STRING("ppe-sram-stopped", EN7523EthState, ppe_sram_stopped),
-     DEFINE_PROP_STRING("ppe-mtu-mode", EN7523EthState, ppe_mtu_mode),
++
++        is_timeout |= !strcmp(mode, "dead") ||
++                      (!strcmp(mode, "dead-read") && !(v & PPE_SRAM_CTRL_WR));
+         bool off_all_ones = !sram_enabled && s->ppe_sram_off_mode &&
+                             strcmp(s->ppe_sram_off_mode, "all-ones") == 0;
+         bool off_latched = !sram_enabled && s->ppe_sram_off_mode &&
+@@ -1512,6 +1529,7 @@
      DEFINE_PROP_STRING("ppe-wb-phase", EN7523EthState, ppe_wb_phase),
-@@ -1287,6 +1428,8 @@
-     DEFINE_PROP_BOOL("ppe-aging-wb", EN7523EthState, ppe_aging_wb, false),
-     DEFINE_PROP_BOOL("ppe-datapath", EN7523EthState, ppe_datapath, true),
-     DEFINE_PROP_BOOL("ppe-trace", EN7523EthState, ppe_trace, false),
-+    DEFINE_PROP_BOOL("ppe-learn", EN7523EthState, ppe_learn, false),
-+    DEFINE_PROP_UINT32("ppe-wb-real-ms", EN7523EthState, ppe_wb_real_ms, 0),
-     DEFINE_PROP_INT32("ppe-wb-delay-ms", EN7523EthState, ppe_wb_delay_ms, -1),
-     DEFINE_PROP_UINT32("ppe-wb-word0", EN7523EthState, ppe_wb_word0, 0x20000000U),
-     DEFINE_PROP_UINT32("ppe-wb-repeat", EN7523EthState, ppe_wb_repeat, 1),
+     DEFINE_PROP_STRING("wan-sock", EN7523EthState, wan_sock_path),
+     DEFINE_PROP_BOOL("ppe-strict-tb-cfg", EN7523EthState, ppe_strict_tb_cfg, false),
++    DEFINE_PROP_BOOL("ppe-cpu-port-strict", EN7523EthState, ppe_cpu_port_strict, false),
+     DEFINE_PROP_BOOL("ppe-boot-en", EN7523EthState, ppe_boot_en, false),
+     DEFINE_PROP_BOOL("ppe-drop-when-disabled", EN7523EthState, ppe_drop_when_disabled, false),
+     DEFINE_PROP_BOOL("ppe-busy-covers-wb", EN7523EthState, ppe_busy_covers_wb, true),
 --- a/include/hw/misc/en7523_eth.h
 +++ b/include/hw/misc/en7523_eth.h
-@@ -54,7 +54,9 @@
-     uint64_t ppe_sram_writes;
- 
-     /* Configurable PPE profiles & timed fault injection */
--    char *ppe_sram_stopped; /* "works" | "silent" | "timeout" */
-+    bool ppe_tb_seen;
-+    bool ppe_boot_en;       /* engine on from the boot on; a stopped one loses packets */
-+    char *ppe_sram_stopped; /* "works" | "silent" | "timeout[-read|-table|-both]" | "dead" */
-     char *ppe_mtu_mode;     /* "vlyr" (H-A stock) | "fport" (H-B upstream) */
+@@ -61,6 +61,8 @@
      char *ppe_wb_phase;     /* "on-stop" | "on-reprobe" | "post-enable-aging" */
+     bool ppe_strict_tb_cfg; /* gate SRAM/DRAM lookup strictly on TB_CFG BIT(31)/BIT(30) */
+     bool ppe_boot_en;       /* mirror GW040-NS silicon boot handoff: EN=1, GDM1=0x07f04444, GDM2=0x17f14444 */
++    bool ppe_tb_seen;
++    bool ppe_cpu_port_strict;
+     bool ppe_drop_when_disabled; /* model HYPOTHESIS: GDM->PPE1(4) drops packets when PPE EN=0 */
      bool ppe_busy_covers_wb;
-@@ -62,6 +64,13 @@
-     bool ppe_force_busy_stuck;
-     bool ppe_late_wb;       /* adverse: delayed DRAM WB */
-     bool ppe_aging_wb;      /* exp7: TB_CFG[11:6] aging WB without packet */
-+    bool ppe_learn;         /* offer slots to the driver (UNBIND + FOE index) */
-+    uint32_t ppe_rx_msg1;
-+    uint32_t ppe_wb_real_ms;    /* land a real bound write-back this late */
-+    QEMUTimer *ppe_real_wb_timer;
-+    hwaddr ppe_real_wb_dst;
-+    uint32_t ppe_real_wb_slot;
-+    uint32_t ppe_real_wb[16];
-     bool ppe_datapath;      /* enable packet-level 64B FOE lookup/rewrite */
-     bool ppe_trace;
-     int32_t ppe_wb_delay_ms;/* -1 = sync on EN 0->1; >=0 = QEMUTimer delay */
+     bool ppe_ack_clear_on_req;

@@ -26,6 +26,28 @@ static struct hlist_node *walk_first(void);
 static void *walk_next(struct rhashtable_iter *i);
 #include "driver.inc"
 
+#if defined(NO_airoha_ppe_en7523_set_ingress) && !defined(NO_airoha_ppe_en7523_setup)
+/* the driver of v1.3.0-ppe-test2: airoha_eth.c wrote the register itself */
+static void airoha_ppe_en7523_set_ingress(struct airoha_eth *eth, int gdm, u32 port)
+{
+	if (port == FE_PSE_PORT_PPE1 && eth->ppe->en7523_gdm_redirected)
+		port = eth->ppe->en7523_gdm_target[gdm - 1] = airoha_ppe_en7523_cpu_port(eth->ppe, gdm - 1);
+	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(gdm), EN7523_GDM_FQ_MASK, EN7523_GDM_FQ_ALL(port));
+}
+static u32 airoha_ppe_en7523_ingress_hold(struct airoha_eth *eth, int gdm, u32 val)
+{
+	u32 old = airoha_fe_rr(eth, REG_GDM_FWD_CFG(gdm));
+
+	airoha_fe_wr(eth, REG_GDM_FWD_CFG(gdm), val | 0xffff);
+	return old;
+}
+static void airoha_ppe_en7523_ingress_release(struct airoha_eth *eth, int gdm, u32 old)
+{
+	airoha_fe_wr(eth, REG_GDM_FWD_CFG(gdm), old);
+}
+#define EN7523_FAULT_INGRESS -1
+#endif
+
 #ifdef NO_airoha_ppe_en7523_audit_work
 #define OLD_DRIVER
 #endif
@@ -48,7 +70,17 @@ static int port_refused;
 #define ON_PPE 0x4444
 static bool boot_engine;
 static int black_hole;
+static u64 black_hole_since, black_hole_us;	/* the longest time in one go */
 static u32 gdm(int i) { return reg[REG_GDM_FWD_CFG(1 + i) / 4] & 0xffff; }
+/* unicast, broadcast, multicast and the rest have a port each */
+static bool on_ppe(int i)
+{
+	u32 v = gdm(i);
+
+	return (v & 0xf) == 4 || (v >> 4 & 0xf) == 4 || (v >> 8 & 0xf) == 4 || v >> 12 == 4;
+}
+static u32 stuck_reg;		/* a register that does not take writes */
+static bool en_stuck;		/* EN cannot be set */
 static bool port_dead(u32 v)
 {
 	bool en = reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK;
@@ -151,10 +183,18 @@ static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 v)
 			memcpy(port, sram[i], 64);
 		v |= PPE_SRAM_CTRL_ACK_MASK;
 	}
-	reg[off / 4] = v;
+	if (off == REG_PPE_GLO_CFG(0) && en_stuck)
+		v &= ~PPE_GLO_CFG_EN_MASK;
+	if (!stuck_reg || off != stuck_reg)
+		reg[off / 4] = v;
 	if (boot_engine && !(reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK) &&
-	    (gdm(0) == ON_PPE || gdm(1) == ON_PPE))
-		black_hole++;
+	    (on_ppe(0) || on_ppe(1))) {
+		if (!black_hole++ || !black_hole_since)
+			black_hole_since = now_us;
+		black_hole_us = max(black_hole_us, now_us - black_hole_since);
+	} else {
+		black_hole_since = 0;
+	}
 }
 
 /* ---- the driver around the gate ---- */
@@ -255,7 +295,7 @@ static void setup_raw(void)
 	reg[REG_GDM_FWD_CFG(2) / 4] = 0x17f10000 | ON_PPE;
 	airoha_fe_rmw(&eth, REG_PPE_DFT_CPORT(0, FE_PSE_PORT_GDM1), DFT_CPORT_MASK(FE_PSE_PORT_GDM1), FE_PSE_PORT_CDM1 << __ffs(DFT_CPORT_MASK(FE_PSE_PORT_GDM1)));
 	airoha_fe_rmw(&eth, REG_PPE_DFT_CPORT(0, FE_PSE_PORT_GDM2), DFT_CPORT_MASK(FE_PSE_PORT_GDM2), FE_PSE_PORT_CDM2 << __ffs(DFT_CPORT_MASK(FE_PSE_PORT_GDM2)));
-	black_hole = 0;
+	black_hole = 0; black_hole_us = black_hole_since = 0; stuck_reg = 0; en_stuck = false;
 	nflows = 0;
 }
 /* the first start, as the driver under test does it */
@@ -597,11 +637,149 @@ static void t_open_stopped(void)
 	setup_raw(); reg[REG_GDM_FWD_CFG(2) / 4] = 0x17f1ffff;	/* closed */
 	sram_timeout = true; CHECK(start() == -EIO);
 	CHECK(!engine() && gdm(1) == 0xffff);
-	airoha_ppe_en7523_open_ingress(&eth, 2); airoha_ppe_en7523_open_ingress(&eth, 1);
+	airoha_ppe_en7523_set_ingress(&eth, 2, 4); airoha_ppe_en7523_set_ingress(&eth, 1, 4);
 	if (boot_engine)
 		CHECK(gdm(0) == 0 && gdm(1) == 0x5555 && look().sw);
-	setup(); airoha_ppe_en7523_open_ingress(&eth, 2);
+	setup(); airoha_ppe_en7523_set_ingress(&eth, 2, 4);
 	CHECK(gdm(1) == ON_PPE);
+	CHECK(!black_hole);
+}
+/* Classes that do not all have the same port: only those on PPE1 are moved, a closed one
+ * stays closed, and in the end every bit of the register is what it was. */
+static void t_mixed(void)
+{
+	static const u32 fq[] = { 0x4555, 0x4000, 0x0444, 0x5444, 0x4540, 0x0040, 0x4fff, 0xfff4, 0x4747, 0xffff, 0x0000, 0x4444 };
+
+	for (unsigned i = 0; i < ARRAY_SIZE(fq) * ARRAY_SIZE(fq); i++)
+		for (int dead = 0; dead < 2; dead++) {
+			u32 a = 0x07f00000 | fq[i / ARRAY_SIZE(fq)], b = 0x17f10000 | fq[i % ARRAY_SIZE(fq)];
+			int k, before = fails;
+
+			setup_raw();
+			reg[REG_GDM_FWD_CFG(1) / 4] = a; reg[REG_GDM_FWD_CFG(2) / 4] = b;
+			sram_timeout = dead;
+			CHECK(start() == (dead ? -EIO : 0));
+			if (!dead) {
+				CHECK(engine() && reg[REG_GDM_FWD_CFG(1) / 4] == a && reg[REG_GDM_FWD_CFG(2) / 4] == b);
+				airoha_ppe_en7523_quiesce(ppe);
+				CHECK(!engine());
+			}
+			for (k = 0; k < 16 && (!dead || boot_engine); k += 4) {	/* stopped now */
+				u32 x = a >> k & 0xf, y = b >> k & 0xf;
+
+				CHECK((gdm(0) >> k & 0xf) == (x == 4 ? 0 : x) && (gdm(1) >> k & 0xf) == (y == 4 ? 5 : y));
+			}
+			CHECK(reg[REG_GDM_FWD_CFG(1) / 4] >> 16 == a >> 16 && reg[REG_GDM_FWD_CFG(2) / 4] >> 16 == b >> 16);
+			CHECK(!dead || look().sw);
+			pass(100);
+			if (!dead) {
+				en7523_hw_offload = false;
+				CHECK(!airoha_ppe_en7523_sync_flush() && look().sw);
+				CHECK(reg[REG_GDM_FWD_CFG(1) / 4] == a && reg[REG_GDM_FWD_CFG(2) / 4] == b);
+			}
+			CHECK(!black_hole);
+			if (fails != before) {
+				printf("  GDM1 %08x GDM2 %08x%s: now %08x %08x\n", a, b, dead ? ", port dead" : "",
+				       reg[REG_GDM_FWD_CFG(1) / 4], reg[REG_GDM_FWD_CFG(2) / 4]);
+				return;
+			}
+		}
+}
+/* airoha_eth_xpon_retire_all() closes GDM2 for up to 300 ms and opens it again. The PPE is
+ * stopped or started meanwhile, or the port is closed for good. */
+static void t_retire(void)
+{
+	u32 old, was;
+
+	was = reg[REG_GDM_FWD_CFG(2) / 4];
+	old = airoha_ppe_en7523_ingress_hold(&eth, 2, 0x03f00000);
+	CHECK(reg[REG_GDM_FWD_CFG(2) / 4] == 0x03f0ffff);
+	sram_timeout = true; airoha_ppe_en7523_quiesce(ppe); pass(100);
+	CHECK(ppe->en7523_fault && gdm(1) == 0xffff);
+	airoha_ppe_en7523_ingress_release(&eth, 2, old);
+	CHECK(reg[REG_GDM_FWD_CFG(2) / 4] == (boot_engine ? 0x17f15555 : was) && !black_hole);
+
+	setup();	/* closed while it is stopped, opened when it runs */
+	airoha_ppe_en7523_quiesce(ppe);
+	old = airoha_ppe_en7523_ingress_hold(&eth, 2, 0x03f00000);
+	pass(100); CHECK(engine() && gdm(1) == 0xffff);
+	airoha_ppe_en7523_ingress_release(&eth, 2, old);
+	CHECK(reg[REG_GDM_FWD_CFG(2) / 4] == was);
+
+	old = airoha_ppe_en7523_ingress_hold(&eth, 2, 0x03f00000);
+	airoha_ppe_en7523_set_ingress(&eth, 2, FE_PSE_PORT_DROP);	/* ndo_stop */
+	wipe();
+	airoha_ppe_en7523_ingress_release(&eth, 2, old);
+	CHECK(reg[REG_GDM_FWD_CFG(2) / 4] == 0x17f1ffff && !black_hole);
+}
+/* The ingress cannot be moved: an engine that was found running must go on */
+static void t_ingress_stuck(void)
+{
+	for (int i = 1; i <= 2; i++) {
+		u32 before[ARRAY_SIZE(reg)];
+
+		setup_raw(); memcpy(before, reg, sizeof(reg));
+		stuck_reg = REG_GDM_FWD_CFG(i);
+		CHECK(start() == (boot_engine ? -EIO : 0));
+		if (!boot_engine)
+			continue;	/* a stopped engine is how it was found */
+		CHECK(!memcmp(before, reg, sizeof(reg)) && look().sw && !en7523_hw_offload);
+		CHECK(ppe->en7523_fault_reason == EN7523_FAULT_INGRESS && !black_hole);
+		CHECK(!airoha_ppe_en7523_sync_flush());
+
+		setup(); bind(flow(), SLOT);
+		stuck_reg = REG_GDM_FWD_CFG(i);
+		airoha_ppe_en7523_quiesce(ppe); pass(100);
+		CHECK(ppe->en7523_fault_reason == EN7523_FAULT_INGRESS && !engine() && !packet(SLOT, -1));
+		CHECK(reg[REG_PPE_GLO_CFG(0) / 4] == GLO_RESET && tb() == BOOT_TB && gdm(0) == ON_PPE && gdm(1) == ON_PPE);
+		CHECK(!bind(flow(), SLOT + 1) && !black_hole_us && look().sw);
+		black_hole = 0;		/* the registers are loaded with EN off, in one go */
+	}
+}
+/* EN does not come back: the ingress must stay where it is */
+static void t_en_stuck(void)
+{
+	bind(flow(), SLOT); airoha_ppe_en7523_quiesce(ppe); en_stuck = true; pass(100);
+	CHECK(ppe->en7523_fault && !engine() && !en7523_hw_offload);
+	if (boot_engine)
+		CHECK(gdm(0) == 0 && gdm(1) == 0x5555 && look().sw && !black_hole);
+}
+/* "path": two registers for the time that was asked for, nothing else */
+static u32 seen_reg[ARRAY_SIZE(reg)];
+static void hook_path(void) { memcpy(seen_reg, reg, sizeof(reg)); airoha_ppe_en7523_quiesce(ppe); }
+static void t_path(void)
+{
+	u32 before[ARRAY_SIZE(reg)];
+	u64 t0;
+
+	for (int again = 0; again < 2; again++) {
+		if (again)	/* after HW NAT was used */
+			setup();
+		else
+			setup_raw();
+		en7523_hw_offload = false;
+		if (again)
+			CHECK(!airoha_ppe_en7523_sync_flush());
+		memcpy(before, reg, sizeof(reg)); sleep_hook = hook_path; t0 = now_us; max_sleep_ms = 0;
+		CHECK(!airoha_ppe_en7523_diag_path(ppe, 3));
+		CHECK(max_sleep_ms == 3000 && now_us - t0 < 3010000);
+		CHECK(!memcmp(before, reg, sizeof(reg)) && look().sw);
+		for (unsigned r = 0; r < ARRAY_SIZE(reg); r++)
+			if (seen_reg[r] != before[r]) {
+				CHECK(r == REG_GDM_FWD_CFG(1) / 4 || r == REG_GDM_FWD_CFG(2) / 4);
+				CHECK(seen_reg[r] >> 16 == before[r] >> 16);
+			}
+		CHECK((seen_reg[REG_GDM_FWD_CFG(1) / 4] & 0xffff) == 0 && (seen_reg[REG_GDM_FWD_CFG(2) / 4] & 0xffff) == 0x5555);
+		CHECK(airoha_ppe_en7523_diag_path(ppe, 0) == -EINVAL && airoha_ppe_en7523_diag_path(ppe, 21) == -EINVAL);
+		en7523_hw_offload = true; CHECK(airoha_ppe_en7523_diag_path(ppe, 3) == -EBUSY);
+		en7523_hw_offload = false;
+		for (int i = 1; i <= 2; i++) {
+			stuck_reg = REG_GDM_FWD_CFG(i); t0 = now_us;
+			CHECK(airoha_ppe_en7523_diag_path(ppe, 3) == -EIO && now_us - t0 < 10000);
+			stuck_reg = 0;
+			CHECK(!memcmp(before, reg, sizeof(reg)));
+		}
+	}
 	CHECK(!black_hole);
 }
 static void t_not_registered(void)
@@ -933,6 +1111,11 @@ int main(int argc, char **argv)
 		{ "late write from the time the port was open", t_window_write },
 		{ "off is as it was found", t_as_found },
 		{ "a port is opened while the PPE is stopped", t_open_stopped },
+		{ "packet classes with different ports", t_mixed },
+		{ "GDM2 closed and opened around a stop", t_retire },
+		{ "ingress register does not take the value", t_ingress_stuck },
+		{ "EN does not come back", t_en_stuck },
+		{ "path: two registers, for 3 s", t_path },
 		{ "enable without a registered device", t_not_registered },
 #endif
 		{ "bind, wipe, bind again", t_normal },

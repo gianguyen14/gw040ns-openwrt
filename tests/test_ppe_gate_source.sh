@@ -38,6 +38,19 @@ rc=0; ASAN_OPTIONS=detect_leaks=0 "$T/old" 1 </dev/null >"$T/old.log" 2>&1 || rc
 	grep -q "engine 0 quiesced 1 fault 1 last_stale 512 bound 512 gpon 0 flushed 0 verify_fail 1 wipe_retry 2" "$T/old.log" ||
 	{ echo "FAIL the driver of rc3 does not show the state seen on hardware"; tail -5 "$T/old.log"; exit 1; }
 echo "ok   negative control: the driver of rc3 ends with engine 0, fault 1 and 512 \"stale\" entries"
+# The same for v1.3.0-ppe-test2: it only moved an ingress register that was 0x4444 as a
+# whole, and did not read it back. These cases must fail there, and nothing else.
+mkdir "$T/test2"; cp tests/ppe/harness.c tests/ppe/shim.h "$T/test2/"; cp tests/ppe/driver-test2.inc "$T/test2/driver.inc"
+${CC:-gcc} -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wno-unused -Wno-format \
+	-Wno-misleading-indentation -I"$T/test2" "$T/test2/harness.c" -o "$T/t2"
+rc=0; ASAN_OPTIONS=detect_leaks=0 "$T/t2" 1 </dev/null >"$T/t2.log" 2>&1 || rc=$?
+want="FAIL GDM2 closed and opened around a stop
+FAIL ingress register does not take the value
+FAIL packet classes with different ports
+FAIL path: two registers, for 3 s"
+[ "$rc" != 0 ] && [ "$(grep ^FAIL "$T/t2.log" | sort -u)" = "$want" ] ||
+	{ echo "FAIL the driver of test2 does not fail as it should"; grep ^FAIL "$T/t2.log"; exit 1; }
+echo "ok   negative control: the driver of test2 leaves classes on a stopped PPE and does not notice"
 build "$T/harness"
 ASAN_OPTIONS=detect_leaks=0 "$T/harness" "${RUNS:-200}"
 echo "[PASS] PPE gate, real driver code"

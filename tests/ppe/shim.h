@@ -147,6 +147,7 @@ static int quiet = 1;
 #define dev_msg(d, f, a...) ((void)(d), quiet ? 0 : printf("    " f, ##a))
 #define dev_info dev_msg
 #define dev_dbg dev_msg
+#define scnprintf snprintf
 #define dev_warn dev_msg
 #define dev_err dev_msg
 #define dev_crit dev_msg

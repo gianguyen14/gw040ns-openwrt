@@ -11,9 +11,12 @@
 #   gw040ns-ppe-diag path HOST
 #                           not only for the RAM-boot image, and with GPON up: do
 #                           the packets still get through when they pass the PPE by,
-#                           as they do while it is stopped? Pings HOST during 5 s of
-#                           that; the kernel ends it by itself. Do this before the
-#                           first "gw040ns-accel enable".
+#                           as they do while it is stopped? Pings HOST during 3 s of
+#                           that. Changes the ingress ports in GDM1/GDM2_FWD_CFG and
+#                           nothing else; the kernel puts them back by itself, also
+#                           when this script or the SSH session is gone. 3 s because
+#                           pppd gives up after 5 unanswered echos, one per second.
+#                           Do this before the first "gw040ns-accel enable".
 #
 # What it does: initialises the PPE tables if needed, wipes and verifies the
 # whole FOE table, then (busy only) sets EN for about 20 ms with the verified
@@ -46,17 +49,19 @@ if [ "$cmd" = path ]; then
 	host=$2
 	[ -n "$host" ] || die "path needs a HOST to ping"
 	case "$(cat "$PARAMS/en7523_hw_offload" 2>/dev/null)" in N|0) ;; *) die "HW NAT is on or unknown" ;; esac
-	got() { ping -c 4 -W 1 "$host" 2>/dev/null | sed -n 's/.* \([0-9]*\) packets received.*/\1/p'; }
-	b=$(got); [ "${b:-0}" -ge 3 ] || die "$host does not answer now (${b:-0} of 4)"
-	echo "gw040ns-ppe-diag: packets pass the PPE by for 5 s"
-	(echo "path 5" > "$DIAG") 2>/dev/null &
-	pid=$!; sleep 1; d=$(got); wait "$pid"; rc=$?
-	a=$(got)
-	[ "$rc" = 0 ] || { echo "gw040ns-ppe-diag: the kernel refused" >&2; exit 1; }
+	got() { ping -c "$1" -W 1 "$host" 2>/dev/null | sed -n 's/.* \([0-9]*\) packets received.*/\1/p'; }
+	b=$(got 4); [ "${b:-0}" -ge 3 ] || die "$host does not answer now (${b:-0} of 4)"
+	echo "gw040ns-ppe-diag: packets pass the PPE by for 3 s"
+	trap "" HUP PIPE	# the lines below still go to the log
+	(echo "path 3" > "$DIAG") 2>/dev/null &
+	pid=$!; sleep 1; d=$(got 2); wait "$pid"; rc=$?
+	a=$(got 4)
 	cat "$RES"
-	echo "answered: before $b/4, past the PPE ${d:-0}/4, after ${a:-0}/4"
+	logger -t gw040ns-ppe-diag "path $host: rc $rc, before $b/4, past the PPE ${d:-0}/2, after ${a:-0}/4" 2>/dev/null
+	[ "$rc" = 0 ] || { echo "gw040ns-ppe-diag: FAIL: the kernel refused, or a port did not take the value (moved, back)" >&2; exit 1; }
+	echo "answered: before $b/4, past the PPE ${d:-0}/2, after ${a:-0}/4"
 	[ "$(awk '$1 == "sw_path" {print $2}' "$RES")" = 1 ] || { echo "gw040ns-ppe-diag: FAIL: ingress not put back, reboot" >&2; exit 1; }
-	[ "${d:-0}" -ge 3 ] || { echo "gw040ns-ppe-diag: FAIL: do NOT enable HW NAT, the connection would break while the PPE is stopped" >&2; exit 1; }
+	[ "${d:-0}" -ge 2 ] || { echo "gw040ns-ppe-diag: FAIL: do NOT enable HW NAT, the connection would break while the PPE is stopped" >&2; exit 1; }
 	[ "${a:-0}" -ge 3 ] || { echo "gw040ns-ppe-diag: FAIL: no connection afterwards, reboot" >&2; exit 1; }
 	echo "PASS: the connection stays while the PPE is passed by"
 	exit 0

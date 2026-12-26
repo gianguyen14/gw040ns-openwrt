@@ -31,42 +31,102 @@ Tested against a register model only, not on hardware.
   that way while it is stopped. When HW NAT is off, put back what was found: the
   running engine, its table and its registers. After a fault the PPE stays stopped
   and passed by until reboot.
+- GDM_FWD_CFG has a port for each of four packet classes (unicast, broadcast,
+  multicast, other). Move every class that is on PPE1, not only a register that
+  is 0x4444 as a whole, leave closed classes and the other bits alone, and put
+  back exactly what was there.
+- Read the ingress and EN back. If the ingress cannot be moved away, do not stop an
+  engine that was found running: lock HW NAT and give the engine back. If EN does
+  not come back, leave the ingress on the CPU ports.
+- airoha_eth_xpon_retire_all() closed GDM2 for up to 300 ms and wrote the old value
+  back. If the PPE was stopped in between, GDM2 pointed at the stopped PPE again. All
+  changes of these two registers now go through one function under gate_lock.
 - Add "path" to en7523_diag: moves the ingress to the CPU ports for a few seconds
   and back, to see whether they take the packets.
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -3417,8 +3417,12 @@ int airoha_eth_xpon_control_start(struct net_device *netdev)
+@@ -567,7 +567,6 @@ void airoha_eth_xpon_retire_all(struct net_device *netdev)
+ 	rxchn = airoha_fe_rr(dev->eth, REG_GDM_RXCHN_EN(AIROHA_GDM2_IDX));
+ 	hwf = airoha_fe_rr(dev->eth, REG_CDM_HWF_CHN_EN(2));
+ 	lpbk = airoha_fe_rr(dev->eth, REG_GDM_LPBK_CFG(AIROHA_GDM2_IDX));
+-	fwd = airoha_fe_rr(dev->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX));
+ 
+ 	airoha_fe_wr(dev->eth, REG_GDM_TXCHN_EN(AIROHA_GDM2_IDX),
+ 		     GDM2_RETIRE_TX_CHN_MASK);
+@@ -577,15 +576,14 @@ void airoha_eth_xpon_retire_all(struct net_device *netdev)
+ 		     FIELD_PREP(LPBK_GAP_MASK, 0x40) |
+ 		     FIELD_PREP(LPBK_LEN_MASK, 500) |
+ 		     LBK_CHAN_MODE_MASK | LPBK_EN_MASK);
+-	airoha_fe_wr(dev->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX),
+-		     GDM_DROP_OVERSIZE_MASK | GDM_DROP_RUNT_MASK |
+-		     GDM_DROP_CRC_ERR_MASK | GDM_IP4_CKSUM_MASK |
+-		     GDM_TCP_CKSUM_MASK | GDM_UDP_CKSUM_MASK |
+-		     GDM_STRIP_CRC_MASK |
+-		     FIELD_PREP(GDM_UCFQ_MASK, FE_PSE_PORT_DROP) |
+-		     FIELD_PREP(GDM_BCFQ_MASK, FE_PSE_PORT_DROP) |
+-		     FIELD_PREP(GDM_MCFQ_MASK, FE_PSE_PORT_DROP) |
+-		     FIELD_PREP(GDM_OCFQ_MASK, FE_PSE_PORT_DROP));
++	fwd = airoha_ppe_en7523_ingress_hold(dev->eth, AIROHA_GDM2_IDX,
++					     GDM_DROP_OVERSIZE_MASK |
++					     GDM_DROP_RUNT_MASK |
++					     GDM_DROP_CRC_ERR_MASK |
++					     GDM_IP4_CKSUM_MASK |
++					     GDM_TCP_CKSUM_MASK |
++					     GDM_UDP_CKSUM_MASK |
++					     GDM_STRIP_CRC_MASK);
+ 
+ 	ret = read_poll_timeout(airoha_fe_rr, vld, !vld, USEC_PER_MSEC,
+ 				300 * USEC_PER_MSEC, false, dev->eth,
+@@ -596,7 +594,7 @@ void airoha_eth_xpon_retire_all(struct net_device *netdev)
+ 			    vld);
+ 
+ 	airoha_fe_wr(dev->eth, REG_GDM_LPBK_CFG(AIROHA_GDM2_IDX), lpbk);
+-	airoha_fe_wr(dev->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX), fwd);
++	airoha_ppe_en7523_ingress_release(dev->eth, AIROHA_GDM2_IDX, fwd);
+ 	airoha_fe_wr(dev->eth, REG_GDM_TXCHN_EN(AIROHA_GDM2_IDX), txchn);
+ 	airoha_fe_wr(dev->eth, REG_GDM_RXCHN_EN(AIROHA_GDM2_IDX), rxchn);
+ 	airoha_fe_wr(dev->eth, REG_CDM_HWF_CHN_EN(2), hwf);
+@@ -894,6 +892,16 @@ EXPORT_SYMBOL_GPL(airoha_eth_unregister_xpon_oam);
+ static void airoha_set_gdm_port_fwd_cfg(struct airoha_eth *eth, u32 addr,
+ 					u32 val)
+ {
++	/* the PPE code moves these two while the PPE is stopped */
++	if (airoha_is(eth, en7523) &&
++	    (addr == REG_GDM_FWD_CFG(AIROHA_GDM1_IDX) ||
++	     addr == REG_GDM_FWD_CFG(AIROHA_GDM2_IDX))) {
++		airoha_ppe_en7523_set_ingress(eth,
++			addr == REG_GDM_FWD_CFG(AIROHA_GDM1_IDX) ?
++			AIROHA_GDM1_IDX : AIROHA_GDM2_IDX, val);
++		return;
++	}
++
+ 	airoha_fe_rmw(eth, addr, GDM_OCFQ_MASK,
+ 		      FIELD_PREP(GDM_OCFQ_MASK, val));
+ 	airoha_fe_rmw(eth, addr, GDM_MCFQ_MASK,
+@@ -3417,8 +3425,8 @@ int airoha_eth_xpon_control_start(struct net_device *netdev)
  	airoha_qdma_start(qdma);
  	if (airoha_ppe_is_enabled(dev->eth, 1))
  		pse_port = FE_PSE_PORT_PPE2;
 -	airoha_set_gdm_port_fwd_cfg(dev->eth,
 -				    REG_GDM_FWD_CFG(dev->port->id), pse_port);
-+	if (airoha_is(dev->eth, en7523))
-+		airoha_ppe_en7523_open_ingress(dev->eth, dev->port->id);
-+	else
-+		airoha_set_gdm_port_fwd_cfg(dev->eth,
-+					    REG_GDM_FWD_CFG(dev->port->id),
-+					    pse_port);
++	airoha_set_gdm_port_fwd_cfg(dev->eth, REG_GDM_FWD_CFG(dev->port->id),
++				    pse_port);
  	WRITE_ONCE(dev->xpon_control_started, true);
  out:
  	mutex_unlock(&dev->xpon_lock);
-@@ -3547,8 +3551,11 @@ static int airoha_dev_open(struct net_device *netdev)
+@@ -3547,8 +3555,7 @@ static int airoha_dev_open(struct net_device *netdev)
  	if (!airoha_is_lan_gdm_dev(dev) &&
  	    airoha_ppe_is_enabled(eth, 1))
  		pse_port = FE_PSE_PORT_PPE2;
 -	airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(port->id),
 -				    pse_port);
-+	if (airoha_is(eth, en7523) && port->id <= AIROHA_GDM2_IDX)
-+		airoha_ppe_en7523_open_ingress(eth, port->id);
-+	else
-+		airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(port->id),
-+					    pse_port);
++	airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(port->id), pse_port);
  
  	if (netdev->features & NETIF_F_GRO_HW)
  		airoha_dev_lro_enable(dev);
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -786,6 +786,22 @@ struct airoha_gdm_port {
+@@ -786,6 +786,23 @@ struct airoha_gdm_port {
  #define AIROHA_PPE_CPU_REASON_HIT_UNBIND		0x0e
  #define AIROHA_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED	0x0f
  
@@ -82,6 +142,7 @@ Tested against a register model only, not on hardware.
 +	EN7523_FAULT_BUSY,		/* engine never got idle */
 +	EN7523_FAULT_ORPHAN,		/* bound entry without a flow */
 +	EN7523_FAULT_REGS,		/* registers not as before the set-up */
++	EN7523_FAULT_INGRESS,		/* GDM ingress or EN did not take the value */
 +};
 +
 +#define EN7523_PPE_NUM_REGS	13
@@ -89,7 +150,7 @@ Tested against a register model only, not on hardware.
  struct airoha_ppe {
  	struct airoha_ppe_dev dev;
  	struct airoha_eth *eth;
-@@ -828,17 +844,30 @@ struct airoha_ppe {
+@@ -828,17 +845,34 @@ struct airoha_ppe {
  	u32 en7523_quiesce_gen;
  	bool en7523_quiesced;
  	bool en7523_fault;
@@ -116,14 +177,19 @@ Tested against a register model only, not on hardware.
 +	/* GDM1/GDM2 ingress is on the CPU ports */
  	bool en7523_gdm_redirected;
 -	u32 en7523_gdm_saved[2];
- 	u32 en7523_gdm_target[2];
+-	u32 en7523_gdm_target[2];
 -	u32 en7523_last_stale;
++	/* the four class ports as they are wanted with the PPE in the path; valid
++	 * while redirected or held. gate_lock
++	 */
++	u32 en7523_gdm_want[2];
++	bool en7523_gdm_held[2];	/* closed by ingress_hold() */
 +	u32 en7523_last_stale;		/* bound after the last wipe */
 +	u32 en7523_last_unread;		/* SRAM entries it could not read */
  	struct {
  		atomic64_t setup_ok;
  		atomic64_t replace_gated;
-@@ -872,6 +901,9 @@ struct airoha_ppe {
+@@ -872,6 +906,9 @@ struct airoha_ppe {
  		atomic64_t sram_slot_skipped;
  		atomic64_t audit_runs;
  		atomic64_t orphan_bind;
@@ -133,11 +199,14 @@ Tested against a register model only, not on hardware.
  	} en7523_stats;
  
  	struct dentry *debugfs_dir;
-@@ -1091,9 +1123,14 @@ bool airoha_ppe_en7523_xpon_tc_allowed(void);
+@@ -1091,9 +1128,17 @@ bool airoha_ppe_en7523_xpon_tc_allowed(void);
  void airoha_ppe_flow_block_released(struct airoha_eth *eth);
  void airoha_ppe_en7523_xpon_services_changed(struct airoha_eth *eth);
  bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe);
-+void airoha_ppe_en7523_open_ingress(struct airoha_eth *eth, int gdm_idx);
++void airoha_ppe_en7523_set_ingress(struct airoha_eth *eth, int gdm_idx, u32 port);
++u32 airoha_ppe_en7523_ingress_hold(struct airoha_eth *eth, int gdm_idx, u32 val);
++void airoha_ppe_en7523_ingress_release(struct airoha_eth *eth, int gdm_idx,
++				       u32 old);
 +bool airoha_ppe_en7523_running(struct airoha_ppe *ppe);
 +bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe);
 +const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why);
@@ -292,7 +361,7 @@ Tested against a register model only, not on hardware.
  
  	return err;
  }
-@@ -2651,12 +2696,27 @@ static int airoha_ppe_flush_sram_entries(struct airoha_ppe *ppe)
+@@ -2651,65 +2696,347 @@ static int airoha_ppe_flush_sram_entries(struct airoha_ppe *ppe)
  				 FIELD_PREP(GDM_MCFQ_MASK, _p) | \
  				 FIELD_PREP(GDM_OCFQ_MASK, _p))
  
@@ -313,20 +382,24 @@ Tested against a register model only, not on hardware.
 +	       __ffs(mask);
 +}
 +
-+/* gate_lock held. Ingress of GDM1/GDM2: PPE1 (as set at open) <-> the CPU port.
-+ * Only a port that is on the PPE is moved, and only one that is still where it
-+ * was moved to is put back: a closed port stays closed.
++/* gate_lock held. Write the ingress ports of GDM1/GDM2 (i = 0, 1) and read them
++ * back. Each of the four packet classes has a port of its own. A class that is
++ * meant for PPE1 is on the CPU port while the PPE is passed by; every other one,
++ * a closed one for instance, is left as it is wanted, and so are the bits above.
   */
- static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect)
+-static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect)
++static bool airoha_ppe_en7523_ingress_apply(struct airoha_ppe *ppe, int i)
  {
-+	const u32 on_ppe = EN7523_GDM_FQ_ALL(FE_PSE_PORT_PPE1);
++	u32 reg = REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i);
++	u32 fq = ppe->en7523_gdm_want[i], port;
  	struct airoha_eth *eth = ppe->eth;
- 	int i;
+-	int i;
++	int n, try;
  
-@@ -2664,34 +2724,18 @@ static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect
+ 	lockdep_assert_held(&ppe->en7523_gate_lock);
  
- 	if (redirect == ppe->en7523_gdm_redirected)
- 		return;
+-	if (redirect == ppe->en7523_gdm_redirected)
+-		return;
 -	if (redirect) {
 -		unsigned int want = READ_ONCE(en7523_drain_port);
 -
@@ -340,15 +413,39 @@ Tested against a register model only, not on hardware.
 -				ppe->en7523_gdm_target[i] =
 -					(airoha_fe_rr(eth, REG_PPE_DFT_CPORT(0, fport)) & mask) >>
 -					__ffs(mask);
--		}
--	}
++	if (ppe->en7523_gdm_held[i]) {
++		fq = EN7523_GDM_FQ_ALL(FE_PSE_PORT_DROP);
++	} else if (ppe->en7523_gdm_redirected) {
++		port = airoha_ppe_en7523_cpu_port(ppe, i);
++		for (n = 0; n < 16; n += 4) {
++			if (((fq >> n) & 0xf) != FE_PSE_PORT_PPE1)
++				continue;
++			if (port != FE_PSE_PORT_CDM1 &&
++			    port != FE_PSE_PORT_CDM2)
++				return false;
++			fq = (fq & ~(0xf << n)) | port << n;
+ 		}
+ 	}
++	for (try = 0; try < 2; try++) {
++		airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK, fq);
++		/* also makes the write reach the FE before the next one */
++		if ((airoha_fe_rr(eth, reg) & EN7523_GDM_FQ_MASK) == fq)
++			return true;
++	}
++
++	return false;
++}
++
++/* gate_lock held. Is a packet class of an open or closed port on PPE1? */
++static bool airoha_ppe_en7523_ingress_on_ppe(struct airoha_ppe *ppe)
++{
++	int i, n;
  
  	for (i = 0; i < 2; i++) {
- 		u32 reg = REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i);
+-		u32 reg = REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i);
 -		u32 cur = airoha_fe_rr(eth, reg);
-+		u32 cur = airoha_fe_rr(eth, reg) & EN7523_GDM_FQ_MASK;
- 
- 		if (redirect) {
+-
+-		if (redirect) {
 -			ppe->en7523_gdm_saved[i] = cur & EN7523_GDM_FQ_MASK;
 -			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
 -				      EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i]));
@@ -356,35 +453,119 @@ Tested against a register model only, not on hardware.
 -			   EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i])) {
 -			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
 -				      ppe->en7523_gdm_saved[i]);
-+			ppe->en7523_gdm_target[i] = airoha_ppe_en7523_cpu_port(ppe, i);
-+			if (cur == on_ppe)
-+				airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK,
-+					      EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i]));
-+		} else if (cur == EN7523_GDM_FQ_ALL(ppe->en7523_gdm_target[i])) {
-+			airoha_fe_rmw(eth, reg, EN7523_GDM_FQ_MASK, on_ppe);
- 		}
+-		}
++		u32 val = airoha_fe_rr(ppe->eth,
++				       REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i));
++
++		for (n = 0; n < 16; n += 4)
++			if (((val >> n) & 0xf) == FE_PSE_PORT_PPE1)
++				return true;
  	}
- 	/* make the posted writes visible before the next PPE register access */
-@@ -2702,6 +2746,161 @@ static void airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect
+-	/* make the posted writes visible before the next PPE register access */
+-	wmb();
+-	(void)airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX));
+-	ppe->en7523_gdm_redirected = redirect;
+-	if (redirect && en7523_drain_us)
++
++	return false;
++}
++
++/* gate_lock held. Move the ingress of GDM1/GDM2 from PPE1 to the CPU ports, or
++ * back. False: a register did not take the value. Then the ports are still
++ * counted as redirected.
++ */
++static bool airoha_ppe_en7523_gdm_redirect(struct airoha_ppe *ppe, bool redirect)
++{
++	bool was = ppe->en7523_gdm_redirected, ok = true;
++	int i;
++
++	lockdep_assert_held(&ppe->en7523_gate_lock);
++
++	if (!redirect && !was)
++		return true;
++
++	for (i = 0; i < 2; i++)
++		if (!was && !ppe->en7523_gdm_held[i])
++			ppe->en7523_gdm_want[i] =
++				airoha_fe_rr(ppe->eth,
++					     REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i)) &
++				EN7523_GDM_FQ_MASK;
++	WRITE_ONCE(ppe->en7523_gdm_redirected, redirect);
++	for (i = 0; i < 2; i++)
++		ok &= airoha_ppe_en7523_ingress_apply(ppe, i);
++	if (!ok)
++		WRITE_ONCE(ppe->en7523_gdm_redirected, true);
++	/* what is on the way to the PPE already */
++	if (redirect && !was && en7523_drain_us)
  		udelay(min(en7523_drain_us, 1000U));
- }
- 
-+/* A port is opened: PPE1, or the CPU port while the PPE is stopped */
-+void airoha_ppe_en7523_open_ingress(struct airoha_eth *eth, int gdm_idx)
++
++	return ok;
++}
++
++/* The only way to change the ingress ports of GDM1/GDM2 from outside: one
++ * write, and not to a PPE that is stopped. A port that is held stays closed
++ * until it is released.
++ */
++void airoha_ppe_en7523_set_ingress(struct airoha_eth *eth, int gdm_idx, u32 port)
 +{
 +	struct airoha_ppe *ppe = eth->ppe;
-+	u32 port = FE_PSE_PORT_PPE1;
-+	unsigned long flags;
 +	int i = gdm_idx - AIROHA_GDM1_IDX;
++	unsigned long flags;
++	bool ok;
++
++	if (!ppe) {
++		airoha_fe_rmw(eth, REG_GDM_FWD_CFG(gdm_idx), EN7523_GDM_FQ_MASK,
++			      EN7523_GDM_FQ_ALL(port));
++		return;
++	}
++	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++	ppe->en7523_gdm_want[i] = EN7523_GDM_FQ_ALL(port);
++	ok = airoha_ppe_en7523_ingress_apply(ppe, i);
++	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++	if (!ok)
++		dev_err(eth->dev, "GDM%d ingress: port %u not accepted\n",
++			gdm_idx, port);
++}
++
++/* Close GDM1/GDM2 for a while, with VAL in the whole register. The PPE may be
++ * stopped or started meanwhile, so the old value must not simply be written
++ * back afterwards. Returns what airoha_ppe_en7523_ingress_release() needs.
++ */
++u32 airoha_ppe_en7523_ingress_hold(struct airoha_eth *eth, int gdm_idx, u32 val)
++{
++	struct airoha_ppe *ppe = eth->ppe;
++	int i = gdm_idx - AIROHA_GDM1_IDX;
++	unsigned long flags;
++	u32 old;
 +
 +	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
-+	if (ppe->en7523_gdm_redirected) {
-+		port = airoha_ppe_en7523_cpu_port(ppe, i);
-+		ppe->en7523_gdm_target[i] = port;
-+	}
-+	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(gdm_idx), EN7523_GDM_FQ_MASK,
-+		      EN7523_GDM_FQ_ALL(port));
++	old = airoha_fe_rr(eth, REG_GDM_FWD_CFG(gdm_idx));
++	if (!ppe->en7523_gdm_redirected && !ppe->en7523_gdm_held[i])
++		ppe->en7523_gdm_want[i] = old & EN7523_GDM_FQ_MASK;
++	ppe->en7523_gdm_held[i] = true;
++	airoha_fe_wr(eth, REG_GDM_FWD_CFG(gdm_idx),
++		     (val & ~EN7523_GDM_FQ_MASK) |
++		     EN7523_GDM_FQ_ALL(FE_PSE_PORT_DROP));
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++
++	return old & ~EN7523_GDM_FQ_MASK;
++}
++
++void airoha_ppe_en7523_ingress_release(struct airoha_eth *eth, int gdm_idx,
++				       u32 old)
++{
++	struct airoha_ppe *ppe = eth->ppe;
++	int i = gdm_idx - AIROHA_GDM1_IDX;
++	unsigned long flags;
++	bool ok;
++
++	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++	ppe->en7523_gdm_held[i] = false;
++	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(gdm_idx), ~EN7523_GDM_FQ_MASK, old);
++	ok = airoha_ppe_en7523_ingress_apply(ppe, i);
++	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++	if (!ok)
++		dev_err(eth->dev, "GDM%d ingress not opened again\n", gdm_idx);
 +}
 +
 +/* What airoha_ppe_hw_init() changes, apart from PPE_TB_BASE, which is saved on
@@ -428,6 +609,18 @@ Tested against a register model only, not on hardware.
 +		airoha_fe_wr(ppe->eth, en7523_ppe_regs[i], val[i]);
 +}
 +
++bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	for (i = 0; i < eth->soc->num_ppe; i++)
++		if (airoha_fe_rr(eth, REG_PPE_GLO_CFG(i)) & PPE_GLO_CFG_EN_MASK)
++			return true;
++
++	return false;
++}
++
 +/* Is the hardware as it was found? Registers, table, engine and GDM ingress. */
 +static bool airoha_ppe_en7523_as_found(struct airoha_ppe *ppe)
 +{
@@ -462,24 +655,20 @@ Tested against a register model only, not on hardware.
 +	}
 +
 +	return true;
-+}
-+
+ }
+ 
+-/* gate_lock held. num_ppe is 1 on EN7523; loop for symmetry with hw_init. */
+-static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
 +/* Engine stopped, and nothing is sent to it */
 +static bool airoha_ppe_en7523_bypassed(struct airoha_ppe *ppe)
 +{
-+	int i;
-+
 +	if (READ_ONCE(ppe->en7523_port_open) ||
 +	    !READ_ONCE(ppe->en7523_gdm_redirected) ||
 +	    airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)) &
 +	    (PPE_GLO_CFG_EN_MASK | PPE_GLO_CFG_BUSY_MASK))
 +		return false;
-+	for (i = 0; i < 2; i++)
-+		if ((airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i)) &
-+		     EN7523_GDM_FQ_MASK) == EN7523_GDM_FQ_ALL(FE_PSE_PORT_PPE1))
-+			return false;
 +
-+	return true;
++	return !airoha_ppe_en7523_ingress_on_ppe(ppe);
 +}
 +
 +/* Does every packet get to the CPU? Either the hardware is as it was found, or
@@ -506,9 +695,11 @@ Tested against a register model only, not on hardware.
 +			     ppe->en7523_boot_tb_base);
 +		airoha_fe_set(ppe->eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
 +	}
-+	/* engine first, ingress last */
-+	wmb();
-+	airoha_ppe_en7523_gdm_redirect(ppe, false);
++	/* Engine first, ingress last, and only to an engine that is back. If one
++	 * of them is not, airoha_ppe_en7523_as_found() says so.
++	 */
++	if (airoha_ppe_en7523_engine_on(ppe) == ppe->en7523_boot_engine)
++		airoha_ppe_en7523_gdm_redirect(ppe, false);
 +}
 +
 +/* gate_lock held. The switch does not go on saying "on" for a PPE that is
@@ -524,10 +715,18 @@ Tested against a register model only, not on hardware.
 +	WRITE_ONCE(en7523_hw_offload, false);
 +}
 +
- /* gate_lock held. num_ppe is 1 on EN7523; loop for symmetry with hw_init. */
- static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
++/* gate_lock held. num_ppe is 1 on EN7523; loop for symmetry with hw_init.
++ * Off: ingress to the CPU ports, then EN. On: registers, table, EN, then the
++ * ingress. False: a step was not taken by the hardware, and those after it were
++ * left out. So an engine that was found running, with all the traffic going
++ * through it, is not stopped while a packet class is still sent to it; binds are
++ * refused, and the wipe that follows latches a fault and leaves it running on an
++ * empty table.
++ */
++static bool airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
  {
-@@ -2710,6 +2909,21 @@ static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
+ 	struct airoha_eth *eth = ppe->eth;
+ 	int i;
  
  	lockdep_assert_held(&ppe->en7523_gate_lock);
  
@@ -535,7 +734,7 @@ Tested against a register model only, not on hardware.
 +	 * whoever wipes stops the engine and looks at the generation next.
 +	 */
 +	if (ppe->en7523_port_open)
-+		return;
++		return true;
 +	if (on) {
 +		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_on);
 +		/* the table it was found with may be back in there */
@@ -549,22 +748,54 @@ Tested against a register model only, not on hardware.
  	/* aging bits are what hw_init programs; setting them again is a no-op
  	 * when they are already set, so restoring is unconditional
  	 */
-@@ -2761,9 +2975,22 @@ bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
- 	return false;
+@@ -2733,8 +3060,10 @@ static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
+ 						 sram));
+ 	}
+ 
+-	if (!on && READ_ONCE(en7523_drain) == 1)
+-		airoha_ppe_en7523_gdm_redirect(ppe, true);
++	if (!on && READ_ONCE(en7523_drain) == 1 &&
++	    !airoha_ppe_en7523_gdm_redirect(ppe, true) &&
++	    ppe->en7523_boot_engine)
++		return false;
+ 
+ 	for (i = 0; i < eth->soc->num_ppe; i++) {
+ 		if (on)
+@@ -2744,26 +3073,30 @@ static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
+ 					PPE_GLO_CFG_EN_MASK);
+ 	}
+ 
++	/* reads EN back, so the write has reached the PPE */
++	if (airoha_ppe_en7523_engine_on(ppe) != on)
++		return false;
++
+ 	/* upstream V1 arm(): EN first, ingress last */
+-	if (on)
+-		airoha_ppe_en7523_gdm_redirect(ppe, false);
++	return !on || airoha_ppe_en7523_gdm_redirect(ppe, false);
  }
  
+-bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
 +/* The only state that counts as "on". The engine alone says nothing: it is on
 + * from the boot on.
 + */
 +bool airoha_ppe_en7523_running(struct airoha_ppe *ppe)
-+{
+ {
+-	struct airoha_eth *eth = ppe->eth;
+-	int i;
+-
+-	for (i = 0; i < eth->soc->num_ppe; i++)
+-		if (airoha_fe_rr(eth, REG_PPE_GLO_CFG(i)) & PPE_GLO_CFG_EN_MASK)
+-			return true;
+-
+-	return false;
 +	return READ_ONCE(ppe->en7523_ready) &&
 +	       airoha_ppe_en7523_engine_on(ppe) &&
 +	       !READ_ONCE(ppe->en7523_port_open) &&
 +	       !READ_ONCE(ppe->en7523_quiesced) &&
 +	       !READ_ONCE(ppe->en7523_fault);
-+}
-+
+ }
+ 
  /* Atomic-safe (called under xpon_service_lock, ppe_lock or from IRQ-off
 - * link callbacks). Stops every PPE lookup at once - the v1.2.0 hardware
 - * state, where the PPE never forwards - and defers the table wipe.
@@ -574,7 +805,7 @@ Tested against a register model only, not on hardware.
   */
  static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
  {
-@@ -2774,6 +3001,10 @@ static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
+@@ -2774,6 +3107,10 @@ static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
  
  	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
  	ppe->en7523_quiesce_gen++;
@@ -585,7 +816,7 @@ Tested against a register model only, not on hardware.
  	WRITE_ONCE(ppe->en7523_quiesced, true);
  	airoha_ppe_en7523_engine_write(ppe, false);
  	/* under gate_lock: airoha_ppe_deinit() sets dead under it too and
-@@ -2820,53 +3051,30 @@ static bool airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
+@@ -2820,53 +3157,30 @@ static bool airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
  	return idle;
  }
  
@@ -652,7 +883,7 @@ Tested against a register model only, not on hardware.
  	}
  	/* coherent DRAM table zeroed before the read-back and engine restart */
  	wmb();
-@@ -2875,39 +3083,25 @@ static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe)
+@@ -2875,39 +3189,25 @@ static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe)
  	return bound;
  }
  
@@ -698,7 +929,7 @@ Tested against a register model only, not on hardware.
  			live++;
  	}
  	spin_unlock_bh(&ppe_lock);
-@@ -2917,12 +3111,11 @@ static u32 airoha_ppe_en7523_count_live(struct airoha_ppe *ppe)
+@@ -2917,12 +3217,11 @@ static u32 airoha_ppe_en7523_count_live(struct airoha_ppe *ppe)
  
  /* The SRAM port returns data through REG_PPE_RAM_ENTRY, which keeps the
   * last value written to it. A port that acknowledges a request without
@@ -716,7 +947,7 @@ Tested against a register model only, not on hardware.
   */
  #define EN7523_SRAM_CANARY	0x7523c0deU
  
-@@ -3003,17 +3196,23 @@ static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe *ppe)
+@@ -3003,17 +3302,23 @@ static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe *ppe)
   * state): a timeout is not quiescence.
   */
  #define EN7523_FOE_TABLES	4
@@ -744,7 +975,7 @@ Tested against a register model only, not on hardware.
  	size_t size;
  	unsigned int active;
  	bool leak;
-@@ -3023,7 +3222,7 @@ static bool airoha_ppe_en7523_have_tables(void)
+@@ -3023,7 +3328,7 @@ static bool airoha_ppe_en7523_have_tables(void)
  {
  	int i;
  
@@ -753,7 +984,7 @@ Tested against a register model only, not on hardware.
  		if (!en7523_foe_buf.cpu[i])
  			return false;
  
-@@ -3051,7 +3250,7 @@ static u32 airoha_ppe_en7523_retired_scan(struct airoha_ppe *ppe, int t)
+@@ -3051,7 +3356,7 @@ static u32 airoha_ppe_en7523_retired_scan(struct airoha_ppe *ppe, int t)
  
  	lockdep_assert_held(&ppe->en7523_flush_mutex);
  
@@ -762,7 +993,7 @@ Tested against a register model only, not on hardware.
  		struct airoha_foe_entry *hwe = en7523_foe_buf.cpu[k];
  
  		if ((t >= 0 && k != t) || k == en7523_foe_buf.active ||
-@@ -3165,16 +3364,176 @@ static void airoha_ppe_en7523_requeue_all(struct airoha_ppe *ppe)
+@@ -3165,16 +3470,177 @@ static void airoha_ppe_en7523_requeue_all(struct airoha_ppe *ppe)
  	spin_unlock_bh(&ppe_lock);
  }
  
@@ -779,6 +1010,7 @@ Tested against a register model only, not on hardware.
 +		[EN7523_FAULT_BUSY] = "busy",
 +		[EN7523_FAULT_ORPHAN] = "orphan",
 +		[EN7523_FAULT_REGS] = "registers",
++		[EN7523_FAULT_INGRESS] = "ingress",
 +	};
 +
 +	return why < ARRAY_SIZE(name) ? name[why] : "?";
@@ -938,17 +1170,18 @@ Tested against a register model only, not on hardware.
 +	enum en7523_ppe_fault why = EN7523_FAULT_NONE;
  	unsigned long flags;
 -	bool resumed = false;
-+	bool resumed = false, selftest = true, sw_path;
++	bool resumed = false, selftest = true, sw_path, stopped;
  	int try, err = 0, switch_err;
  	unsigned int retired;
  
-@@ -3182,24 +3541,36 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3182,24 +3648,39 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  
  	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
  	gen = ++ppe->en7523_quiesce_gen;
 +	ppe->en7523_at_rest = false;
  	WRITE_ONCE(ppe->en7523_quiesced, true);
- 	airoha_ppe_en7523_engine_write(ppe, false);
+-	airoha_ppe_en7523_engine_write(ppe, false);
++	stopped = airoha_ppe_en7523_engine_write(ppe, false);
  	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
  
  	airoha_ppe_en7523_wait_idle(ppe);
@@ -964,7 +1197,10 @@ Tested against a register model only, not on hardware.
  	switch_err = airoha_ppe_en7523_switch_table(ppe);
 +	if (switch_err) {
 +		why = EN7523_FAULT_TABLE;
-+	} else {
++	} else if (stopped || ppe->en7523_sram_on) {
++		/* (an engine that could not be stopped would be by this, and
++		 * without the SRAM table nothing in there is matched)
++		 */
 +		sram_live = airoha_ppe_en7523_sram_clean(ppe, &flushed, &unread,
 +							 &selftest);
 +		/* The table was empty, so this is only what the engine learned
@@ -984,7 +1220,7 @@ Tested against a register model only, not on hardware.
  		}
  		live = airoha_ppe_en7523_count_live(ppe);
  		if (!live) {
-@@ -3213,6 +3584,10 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3213,6 +3694,10 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  				airoha_ppe_en7523_retire(retired);
  				live = max(live, 1U);
  			}
@@ -995,7 +1231,7 @@ Tested against a register model only, not on hardware.
  			/* a table retired by an earlier wipe has had its
  			 * settle time: this write is later than that
  			 */
-@@ -3229,30 +3604,36 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3229,44 +3714,81 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  			break;
  		airoha_ppe_en7523_wait_idle(ppe);
  	}
@@ -1029,6 +1265,8 @@ Tested against a register model only, not on hardware.
 +		why = EN7523_FAULT_BUSY;
  	}
 -	WRITE_ONCE(ppe->en7523_last_stale, live);
++	if (!stopped)
++		why = EN7523_FAULT_INGRESS;
  	/* engine still off and binds refused: no slot is bound any more */
 -	if (!live)
 +	if (!why)
@@ -1037,21 +1275,39 @@ Tested against a register model only, not on hardware.
  	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
 -	if (live) {
 -		WRITE_ONCE(ppe->en7523_fault, true);
+-		airoha_ppe_en7523_engine_write(ppe, false);
 +	if (why) {
 +		airoha_ppe_en7523_latch_fault(ppe, why);
- 		airoha_ppe_en7523_engine_write(ppe, false);
++		stopped = airoha_ppe_en7523_engine_write(ppe, false);
  		err = -EIO;
  	} else if (gen == ppe->en7523_quiesce_gen &&
-@@ -3264,9 +3645,29 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
- 				      msecs_to_jiffies(EN7523_PPE_AUDIT_MS));
- 		resumed = true;
+ 		   READ_ONCE(en7523_hw_offload) && !ppe->en7523_fault &&
+ 		   !ppe->en7523_dead) {
+-		WRITE_ONCE(ppe->en7523_quiesced, false);
+-		airoha_ppe_en7523_engine_write(ppe, true);
+-		schedule_delayed_work(&ppe->en7523_audit_work,
+-				      msecs_to_jiffies(EN7523_PPE_AUDIT_MS));
+-		resumed = true;
++		resumed = airoha_ppe_en7523_engine_write(ppe, true);
++		if (resumed) {
++			WRITE_ONCE(ppe->en7523_quiesced, false);
++			schedule_delayed_work(&ppe->en7523_audit_work,
++					      msecs_to_jiffies(EN7523_PPE_AUDIT_MS));
++		} else {
++			why = EN7523_FAULT_INGRESS;
++			airoha_ppe_en7523_latch_fault(ppe, why);
++			stopped = airoha_ppe_en7523_engine_write(ppe, false);
++			err = -EIO;
++		}
  	}
 -	/* engine left off: back to the v1.2.0 state (PPE1 ingress, EN=0) */
 -	if (!resumed)
 -		airoha_ppe_en7523_gdm_redirect(ppe, false);
 +	/* Left off: back to what was found. Not with an engine that was found
 +	 * running when it is not known what the tables hold: it stays stopped and
-+	 * the ingress stays on the CPU ports, until a reboot.
++	 * the ingress stays on the CPU ports, until a reboot. If the ingress cannot
++	 * be moved there, a stopped engine would cut the connection: then it goes
++	 * on running, with nothing of ours in it.
 +	 */
 +	if (!resumed && !ppe->en7523_fault) {
 +		airoha_ppe_en7523_restore(ppe);
@@ -1066,16 +1322,17 @@ Tested against a register model only, not on hardware.
 +			airoha_ppe_en7523_engine_write(ppe, false);
 +			err = -EIO;
 +		}
-+	} else if (!resumed && !ppe->en7523_boot_engine) {
++	} else if (!resumed && (!ppe->en7523_boot_engine || !stopped)) {
 +		airoha_ppe_en7523_restore(ppe);
 +	} else if (!resumed) {
 +		airoha_ppe_en7523_load_regs(ppe, ppe->en7523_regs_off);
 +	}
-+	sw_path = !resumed && airoha_ppe_en7523_sw_path(ppe);
++	sw_path = !resumed && airoha_ppe_en7523_sw_path(ppe) &&
++		  (stopped || !(live || unread));
  	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
  
  	atomic64_inc(&ppe->en7523_stats.flush_runs);
-@@ -3274,8 +3675,9 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
+@@ -3274,8 +3796,9 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
  	if (err) {
  		atomic64_inc(&ppe->en7523_stats.flush_verify_fail);
  		dev_crit(ppe->eth->dev,
@@ -1087,7 +1344,7 @@ Tested against a register model only, not on hardware.
  	} else {
  		dev_info(ppe->eth->dev,
  			 "EN7523 PPE: wiped table (%u bound), verified; engine %s\n",
-@@ -3377,7 +3779,9 @@ static void airoha_ppe_en7523_audit_work(struct work_struct *work)
+@@ -3377,7 +3900,9 @@ static void airoha_ppe_en7523_audit_work(struct work_struct *work)
  		if (!READ_ONCE(ppe->en7523_quiesced) &&
  		    airoha_ppe_en7523_slot_orphan(ppe, suspect)) {
  			orphan = true;
@@ -1098,7 +1355,7 @@ Tested against a register model only, not on hardware.
  			airoha_ppe_en7523_quiesce(ppe);
  		}
  		spin_unlock_bh(&ppe_lock);
-@@ -3449,7 +3853,7 @@ static int airoha_ppe_en7523_sync_flush(void)
+@@ -3449,7 +3974,7 @@ static int airoha_ppe_en7523_sync_flush(void)
  	 */
  	mutex_lock(&flow_offload_mutex);
  	ppe = READ_ONCE(en7523_ppe);
@@ -1107,7 +1364,7 @@ Tested against a register model only, not on hardware.
  	if (ppe && READ_ONCE(ppe->en7523_ready)) {
  		mutex_lock(&ppe->en7523_flush_mutex);
  		err = airoha_ppe_en7523_flush(ppe);
-@@ -3460,44 +3864,79 @@ static int airoha_ppe_en7523_sync_flush(void)
+@@ -3460,44 +3985,79 @@ static int airoha_ppe_en7523_sync_flush(void)
  	return err;
  }
  
@@ -1200,7 +1457,7 @@ Tested against a register model only, not on hardware.
  	spin_lock_bh(&ppe_lock);
  	for (i = 0; i < n; i++) {
  		struct airoha_foe_entry *hwe;
-@@ -3510,8 +3949,8 @@ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up)
+@@ -3510,8 +4070,8 @@ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up)
  		hwe = i < sram_num_entries ?
  		      airoha_ppe_foe_get_entry_locked(ppe, i) :
  		      ppe->foe + i * sizeof(*hwe);
@@ -1211,7 +1468,7 @@ Tested against a register model only, not on hardware.
  			continue;
  		}
  		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) !=
-@@ -3646,7 +4085,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
+@@ -3646,7 +4206,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
  {
  	int i;
  
@@ -1220,7 +1477,7 @@ Tested against a register model only, not on hardware.
  		if (en7523_foe_buf.cpu[i])
  			continue;
  		en7523_foe_buf.cpu[i] =
-@@ -3657,6 +4096,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
+@@ -3657,6 +4217,7 @@ static int airoha_ppe_en7523_alloc_tables(struct airoha_ppe *ppe)
  			dev_err(ppe->eth->dev, "EN7523 PPE unavailable: no memory for FOE table %d, HW NAT locked, Ethernet continues on the CPU path\n",
  				i);
  			ppe->en7523_init_err = -ENOMEM;
@@ -1228,7 +1485,7 @@ Tested against a register model only, not on hardware.
  			WRITE_ONCE(ppe->en7523_fault, true);
  			/* the engine has seen none of them; table 0 stays, it
  			 * is the host's shadow
-@@ -3728,7 +4168,7 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth);
+@@ -3728,7 +4289,7 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth);
   * write-back bound; it can only rule profiles out.
   * Refused while offload is on, while any xPON service is registered, or
   * while the PPE is faulted. The table is wiped and verified before the
@@ -1237,7 +1494,7 @@ Tested against a register model only, not on hardware.
   */
  static char en7523_diag_out[1536];
  static DEFINE_MUTEX(en7523_diag_lock);
-@@ -3752,6 +4192,169 @@ static bool airoha_ppe_en7523_gpon_in_use(struct airoha_eth *eth)
+@@ -3752,6 +4313,176 @@ static bool airoha_ppe_en7523_gpon_in_use(struct airoha_eth *eth)
  	return used;
  }
  
@@ -1302,6 +1559,7 @@ Tested against a register model only, not on hardware.
 +	int i, n = 0, err = 0;
 +	unsigned long flags;
 +	u32 learned = 0;
++	bool stopped;
 +
 +	if (READ_ONCE(en7523_hw_offload))
 +		return -EBUSY;
@@ -1323,11 +1581,12 @@ Tested against a register model only, not on hardware.
 +	mutex_lock(&ppe->en7523_flush_mutex);
 +	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
 +	WRITE_ONCE(ppe->en7523_quiesced, true);
-+	airoha_ppe_en7523_engine_write(ppe, false);
++	stopped = airoha_ppe_en7523_engine_write(ppe, false);
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 +	airoha_ppe_en7523_wait_idle(ppe);
 +	airoha_ppe_en7523_port(ppe, true);
-+	for (i = 0; i < ARRAY_SIZE(order); i++)
++	/* these switch EN off */
++	for (i = 0; stopped && i < ARRAY_SIZE(order); i++)
 +		n += airoha_ppe_en7523_diag_access(ppe, order[i] >> 1,
 +						   order[i] & 1,
 +						   0x5a000000 + (i << 16),
@@ -1360,6 +1619,7 @@ Tested against a register model only, not on hardware.
 +	struct airoha_eth *eth = ppe->eth;
 +	unsigned long flags;
 +	u32 before[2], moved[2];
++	bool there = false, back;
 +	int i, err = 0;
 +
 +	if (!sec || sec > 20)
@@ -1375,26 +1635,30 @@ Tested against a register model only, not on hardware.
 +	for (i = 0; !err && i < 2; i++)
 +		before[i] = airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i));
 +	if (!err)
-+		airoha_ppe_en7523_gdm_redirect(ppe, true);
++		there = airoha_ppe_en7523_gdm_redirect(ppe, true);
 +	for (i = 0; !err && i < 2; i++)
 +		moved[i] = airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX + i));
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 +	if (err)
 +		goto out;
 +
-+	msleep(sec * 1000);
++	/* not to be interrupted: whoever asked may be gone by then */
++	if (there)
++		msleep(sec * 1000);
 +
 +	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
-+	airoha_ppe_en7523_gdm_redirect(ppe, false);
++	back = airoha_ppe_en7523_gdm_redirect(ppe, false);
++	if (!there || !back)
++		err = -EIO;
 +	scnprintf(en7523_diag_out, sizeof(en7523_diag_out),
-+		  "gdm1_fwd 0x%08x -> 0x%08x -> 0x%08x\ngdm2_fwd 0x%08x -> 0x%08x -> 0x%08x\nglo_cfg 0x%08x\ntb_cfg 0x%08x\ntb_base 0x%08x\nsw_path %d\n",
++		  "gdm1_fwd 0x%08x -> 0x%08x -> 0x%08x\ngdm2_fwd 0x%08x -> 0x%08x -> 0x%08x\nglo_cfg 0x%08x\ntb_cfg 0x%08x\ntb_base 0x%08x\nmoved %d\nback %d\nsw_path %d\n",
 +		  before[0], moved[0],
 +		  airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX)),
 +		  before[1], moved[1],
 +		  airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX)),
 +		  airoha_fe_rr(eth, REG_PPE_GLO_CFG(0)),
 +		  airoha_fe_rr(eth, REG_PPE_TB_CFG(0)),
-+		  airoha_fe_rr(eth, REG_PPE_TB_BASE(0)),
++		  airoha_fe_rr(eth, REG_PPE_TB_BASE(0)), there, back,
 +		  airoha_ppe_en7523_as_found(ppe));
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 +out:
@@ -1407,7 +1671,7 @@ Tested against a register model only, not on hardware.
  static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
  {
  	struct airoha_eth *eth = ppe->eth;
-@@ -3781,6 +4384,11 @@ static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
+@@ -3781,6 +4512,11 @@ static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
  	st_fail = atomic64_read(&ppe->en7523_stats.sram_selftest_fail);
  	bt = atomic64_read(&ppe->en7523_stats.engine_busy_timeout);
  	lw = atomic64_read(&ppe->en7523_stats.late_writeback);
@@ -1419,7 +1683,7 @@ Tested against a register model only, not on hardware.
  	glo_off = airoha_fe_rr(eth, REG_PPE_GLO_CFG(0));
  
  	if (!err && busy_test) {
-@@ -3828,14 +4436,18 @@ static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
+@@ -3828,14 +4564,18 @@ static int airoha_ppe_en7523_diag_run(struct airoha_ppe *ppe, bool busy_test)
  	} else {
  		n = scnprintf(en7523_diag_out, sizeof(en7523_diag_out),
  			      "glo_cfg_en0 0x%08x\n", glo_off);
@@ -1441,7 +1705,7 @@ Tested against a register model only, not on hardware.
  		  READ_ONCE(ppe->en7523_gdm_redirected));
  	mutex_unlock(&ppe->en7523_flush_mutex);
  out_unlock:
-@@ -3849,6 +4461,7 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
+@@ -3849,6 +4589,7 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
  					    size_t len, loff_t *ppos)
  {
  	struct airoha_ppe *ppe = file->private_data;
@@ -1449,7 +1713,7 @@ Tested against a register model only, not on hardware.
  	char cmd[16];
  	int err;
  
-@@ -3864,6 +4477,10 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
+@@ -3864,6 +4605,10 @@ static ssize_t airoha_ppe_en7523_diag_write(struct file *file,
  		err = airoha_ppe_en7523_diag_run(ppe, false);
  	else if (!strcmp(cmd, "busy"))
  		err = airoha_ppe_en7523_diag_run(ppe, true);
@@ -1460,7 +1724,7 @@ Tested against a register model only, not on hardware.
  	else
  		err = -EINVAL;
  	mutex_unlock(&en7523_diag_lock);
-@@ -3938,34 +4555,60 @@ static int airoha_ppe_wait_for_npu_init(struct airoha_eth *eth)
+@@ -3938,34 +4683,69 @@ static int airoha_ppe_wait_for_npu_init(struct airoha_eth *eth)
  	return err;
  }
  
@@ -1486,7 +1750,16 @@ Tested against a register model only, not on hardware.
 +	airoha_ppe_en7523_save_regs(ppe, ppe->en7523_regs_off);
 +	ppe->en7523_boot_tb_base = airoha_fe_rr(eth, REG_PPE_TB_BASE(0));
 +	ppe->en7523_boot_engine = airoha_ppe_en7523_engine_on(ppe);
-+	airoha_ppe_en7523_engine_write(ppe, false);
++	if (!airoha_ppe_en7523_engine_write(ppe, false)) {
++		/* nothing but the ingress was touched so far */
++		airoha_ppe_en7523_latch_fault(ppe, EN7523_FAULT_INGRESS);
++		if (airoha_ppe_en7523_engine_on(ppe))
++			airoha_ppe_en7523_gdm_redirect(ppe, false);
++		spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++		dev_crit(eth->dev,
++			 "EN7523 PPE: ingress cannot be moved to the CPU ports; HW NAT locked until reboot, PPE left as it was\n");
++		return -EIO;
++	}
 +	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
 +	airoha_ppe_en7523_wait_idle(ppe);
 +	airoha_ppe_hw_init(ppe);	/* leaves the engine off */
@@ -1543,7 +1816,7 @@ Tested against a register model only, not on hardware.
  
  	npu = airoha_ppe_npu_get(eth);
  	dev_info(eth->dev, "Setting up PPE offload\n");
-@@ -4156,19 +4799,23 @@ EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
+@@ -4156,19 +4936,23 @@ EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
   *     port, so they work when the port does not),
   *   - TB_BASE was never written by this driver (hw_init is lazy on EN7523),
   *     so the engine holds no pointer to the table,
@@ -1551,7 +1824,7 @@ Tested against a register model only, not on hardware.
 - *     silicon. It is not re-steered, because a direct CPU-port ingress is not
 - *     verified on this SoC.
 + *   - the ports are opened with their ingress on the CPU port
-+ *     (airoha_ppe_en7523_open_ingress()), not on the stopped PPE.
++ *     (airoha_ppe_en7523_set_ingress()), not on the stopped PPE.
   * Anything short of that returns an error and the probe fails as before.
   * "EN=0 stops all engine DMA" is still an assumption (UNVERIFIED).
   */
@@ -1570,7 +1843,7 @@ Tested against a register model only, not on hardware.
  	wmb();
  	if (airoha_ppe_en7523_engine_on(ppe))
  		return false;
-@@ -4256,6 +4903,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
+@@ -4256,6 +5040,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
  			return err;
  		}
  		ppe->en7523_init_err = err;
@@ -1578,7 +1851,7 @@ Tested against a register model only, not on hardware.
  		WRITE_ONCE(ppe->en7523_fault, true);
  		dev_err(eth->dev, "EN7523 PPE unavailable (SRAM flush err %d): engine proven stopped, HW NAT locked, Ethernet continues on the CPU path; reboot to retry\n",
  			err);
-@@ -4345,8 +4993,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -4345,8 +5130,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  	 * en7523_foe_buf). The engine must still not keep looking up /
  	 * writing back into it.
  	 */
@@ -1590,7 +1863,7 @@ Tested against a register model only, not on hardware.
  	spin_unlock_irq(&eth->ppe->en7523_gate_lock);
  	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready)) {
  		/* BUSY clear, twice, after EN is off. If it never clears the
-@@ -4355,12 +5005,18 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -4355,12 +5142,18 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  		if (!airoha_ppe_en7523_wait_idle(eth->ppe) ||
  		    airoha_ppe_en7523_busy(eth->ppe))
  			en7523_foe_buf.leak = true;
