@@ -8,7 +8,7 @@ Build the module against the kernel tree of the image first:
   make -C LINUX M=$PWD/tests/twin/wed-selftest ARCH=arm CROSS_COMPILE=... modules
 
 usage: hil_wed.py --qemu QEMU --kernel Image --dtb DTB --nand NAND --ko wed_selftest.ko [--rounds N]
-Needs qemu-ppe-learn.patch (both WEDs at their addresses). MODEL-TESTED only."""
+Needs a twin with both WEDs at their addresses. MODEL-TESTED only."""
 import argparse, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hil_flow as hf

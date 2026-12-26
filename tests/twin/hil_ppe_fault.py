@@ -14,13 +14,18 @@ the connection when HW NAT is tried on a PPE whose SRAM port behaves like PORT?
 
 --boot-en the engine runs from the boot on and both GDMs send to it, as read on hardware; a
           packet that is sent to it while it is stopped is lost (that part is a guess)
+--mixed   the packet classes of GDM1 and GDM2 do not all have the same port when HW NAT is
+          tried: unicast on the PPE, the rest partly not, one class closed
+--plain-twin  the twin with its patches 0001 to 0013 and nothing else: ports works, timeout,
+          timeout-read, timeout-table and timeout-both only
 --rc3     negative control: v1.3.0-rc3. With timeout-read it must show the state read on
           hardware, with timeout-table-late nearly the same after the next wipe; with the last group it does not start at all, so those
           are not what the hardware does
 
 Wi-Fi is not part of the twin. The optics of the twin report alarms, so the
 preflight gets a filtered "omcictl status"; everything else is that of the image.
-Needs qemu-ppe-learn.patch. MODEL-TESTED only; nothing here says how the port of
+Registers, lost packets and the order of the register writes are taken from the twin,
+not from the driver. Needs qemu-ppe-learn.patch, unless --plain-twin is given. MODEL-TESTED only; nothing here says how the port of
 the SoC behaves.
 
 usage: hil_ppe_fault.py --qemu QEMU --olt olt_sim.py --kernel Image --dtb DTB --nand NAND --port PORT [--rc3]"""
@@ -35,11 +40,14 @@ for o in ("qemu", "olt", "kernel", "dtb", "nand", "port"):
     ap.add_argument("--" + o, required=True)
 ap.add_argument("--rc3", action="store_true")
 ap.add_argument("--boot-en", action="store_true")
+ap.add_argument("--mixed", action="store_true")
+ap.add_argument("--plain-twin", action="store_true")
 a = ap.parse_args()
 a.one_port = True
 init = gf.Full.__init__
-gf.Full.__init__ = lambda s, a_, x=(): init(s, a_, [*x, "-global", "en7523-eth.ppe-sram-stopped=" + a.port,
-                                                       "-global", "en7523-eth.ppe-boot-en=" + ("on" if a.boot_en else "off")])
+a.keep_en = a.boot_en and a.plain_twin
+props = hf.port_props(a.port, a.boot_en, not a.plain_twin)
+gf.Full.__init__ = lambda s, a_, x=(): init(s, a_, [*x, *props])
 errs = []
 ok = lambda c, w: (print("  %s %s" % ("ok  " if c else "BAD ", w), flush=True), hf.expect(errs, c, w))
 g, wan, olt, p, o5 = gf.bring_up(a, accel=False)
@@ -48,6 +56,25 @@ ENV = "GW040NS_ACCEL_OMCICTL=/tmp/omcictl "
 seq = [0]
 # with the engine running at boot the port answers at probe in all of them but these
 PROBE = ("dead",) if a.boot_en else ("timeout", "timeout-table", "timeout-both", "dead")
+
+
+mark = [0, 0, (0, 0), 0]
+
+
+def watch():
+    """from now on nothing may be sent to a stopped PPE"""
+    o = g.out
+    mark[:] = [len(g.trace()), o.rd(o.GLO) & 1, o.gdm(), o.drops()]
+
+
+def watched(what):
+    if not a.boot_en:
+        return watch()          # the model lets packets through a stopped PPE then
+    bad, stops = hf.on_stopped_ppe(g.trace()[mark[0]:], mark[1], mark[2])
+    lost = g.out.drops() - mark[3]
+    ok(not bad and not lost, "%s: PPE stopped %d times, packet classes left on it: %d, packets lost there: %d %s" % (
+        what, stops, len(bad), lost, bad[:1] or ""))
+    watch()
 
 
 class Done(Exception):
@@ -72,12 +99,19 @@ def traffic(what, n=30, ppe=None):
     return good, n, h
 
 
+gap = [0]       # longest time without an answer in the last busy()
+
+
 def busy(cmd, limit=120):
     """run CMD in the guest while the client keeps sending; output, exit status, seconds, answered, sent"""
     g.sh("rm -f /tmp/o /tmp/rc; (%s; echo $? > /tmp/rc) > /tmp/o 2>&1 &" % cmd)
     t0, good, n = time.time(), 0, 0
+    last, gap[0] = t0, 0
     while time.time() - t0 < limit:
-        good += sum(shot(0.5) for _ in range(5)); n += 5
+        for _ in range(5):
+            n += 1
+            if shot(0.5):
+                good += 1; gap[0] = max(gap[0], time.time() - last); last = time.time()
         if g.val("cat /tmp/rc 2>/dev/null"):
             break
     out = "\n".join(l.strip() for l in g.sh("cat /tmp/o").split("\n") if "cat /tmp/o" not in l and "__E" not in l)
@@ -172,18 +206,45 @@ try:
 
     if not a.rc3:
         ok(g.stats()["engine"] == a.boot_en and g.stats()["sw_path"] == 1, "never set up: engine as at boot, software path")
+        regs = [g.out.rd(0x1fb50e00 + r) for r in range(0, 0x100, 4)]
+        before = g.out.gdm()
+        watch()
         # the other end of the PPPoE session answers pings, the LAN client does not
         out, rc, sec, good, n = busy("gw040ns-ppe-diag path %s" % gf.REMOTE)
         print("      path: %s" % [l for l in out.split("\n") if l])
-        ok(rc == "0" and "past the PPE 4/4" in out and good >= n - 2, "path: rc=%s, %d of %d answered while the PPE is passed by" % (rc, good, n))
-        if a.boot_en:       # a CPU port that does not take the packets of the GPON side
+        ok(rc == "0" and "past the PPE 2/2" in out and good >= n - 2, "path: rc=%s, %d of %d answered while the PPE is passed by" % (rc, good, n))
+        wr = re.findall(r"wr off=0x(\w+) val=0x(\w+)", g.trace()[mark[0]:])
+        ok({w[0] for w in wr} == {"0500", "1500"} and g.out.gdm() == before and
+           regs == [g.out.rd(0x1fb50e00 + r) for r in range(0, 0x100, 4)],
+           "path writes GDM1/GDM2_FWD_CFG only and puts them back: %s" % " ".join("%s=%s" % w for w in wr))
+        ok(len({(w[0], int(w[1], 16) >> 16) for w in wr}) == 2, "path leaves the upper half of both registers alone")
+        watched("path")
+        # the script and its session are killed while the packets pass the PPE by
+        g.sh("(setsid gw040ns-ppe-diag path %s >/dev/null 2>&1 &); for i in 1 2 3 4 5 6 7 8 9 10; do "
+             "grep -q 'gdm_redirected 1' %s && break; sleep 1; done; killall -9 gw040ns-ppe-diag ping" % (gf.REMOTE, hf.DBG))
+        now = g.out.gdm(); g.pump(5)
+        ok(now != before and g.out.gdm() == before and g.val("pidof gw040ns-ppe-diag") == "",
+           "path: script killed half-way (%08x %08x), the kernel puts the ports back" % now)
+        if a.boot_en and not a.plain_twin:      # a CPU port that does not take the packets of the GPON side
+            s0 = g.val("cat /sys/class/net/pppoe-wan/ifindex")
             g.sh("echo 0 > %s/en7523_drain_port" % hf.P)
             out, rc, sec, good, n = busy("gw040ns-ppe-diag path %s" % gf.REMOTE)
             ok(rc == "1" and "do NOT enable" in out, "path: a CPU port that does not work is noticed (%d of %d answered)" % (good, n))
+            ok(1 < gap[0] < 6 and g.val("cat /sys/class/net/pppoe-wan/ifindex") == s0,
+               "path: no answer for %.1f s then, and the PPPoE session survives" % gap[0])
             g.sh("echo 15 > %s/en7523_drain_port" % hf.P)
             traffic("after that", ppe=False)
+        if a.mixed:
+            o = g.out
+            before = (before[0] & 0xffff0000 | 0x4000, before[1] & 0xffff0000 | 0x455f)
+            for r_, v in zip(o.GDM, before):
+                o.wr(r_, v)
+            ok(o.gdm() == before, "ingress now GDM1 %08x GDM2 %08x" % before)
+        watch()
         ok("RC=0" in g.sh("gw040ns-accel disable; echo RC=$?", 60), "disable before the first enable")
     g.sh("dmesg -c >/dev/null")
+    if a.rc3:
+        before = g.out.gdm()
     out, rc, sec, good, n = enable(600)
     print("      enable: rc=%s, %.0f s, %d of %d answered: %s" % (rc, sec, good, n, out.strip().split("\n")))
     for _ in range(20):
@@ -213,6 +274,11 @@ try:
             print("      disable: rc=%s, %.0f s, %d of %d answered: %s" % (rc, sec, good, n, out.strip().split("\n")[1:3]))
             ok(rc != "0", "rc3: disable fails")
     elif a.port == "dead-read":
+        if a.boot_en:
+            now = g.out.gdm(); want = []
+            for i, v in enumerate(before):
+                want.append(v & 0xffff0000 | sum((5 * i if c == 4 else c) << n_ for c, n_ in zip(hf.classes(v), (12, 8, 4, 0))))
+            ok(list(now) == want and not g.out.rd(g.out.GLO) & 1, "PPE stopped; GDM1 %08x GDM2 %08x, only the classes that were on it moved" % now)
         ok(rc != "0" and "sram-port" in out, "enable fails and names the reason")
         ok(good >= n - 2, "connection during the attempt: %d of %d answered" % (good, n))
         ok(s["engine"] == 0 and s["sw_path"] == 1 and s["last_stale"] == 0 and s["bound"] == 0, "engine off, registers as before, nothing counted as a flow")
@@ -221,11 +287,13 @@ try:
         ok(int(g.val("dmesg | grep -c 'PPE SRAM'") or 99) < 40, "no flood of the console")
         r = g.sh(ENV + "gw040ns-accel enable; echo RC=$?", 90)
         ok("RC=1" in r and "fault latched" in r, "a second enable is refused")
+        watched("fault")
         services("after the fault")
     else:
         ok(rc == "0", "enable succeeds")
         ok(s["engine"] == 1 and s["running"] == 1 and s["fault"] == 0 and s["last_stale"] == 0 and s["last_unreadable"] == 0, "engine runs, no fault")
         ok(fw()[:3] == "1 0", "hw=1 is staged, not on flash: %s" % fw())
+        ok(g.out.gdm() == before, "ingress as before the enable: %08x %08x" % g.out.gdm())
         traffic("HW NAT", 60, ppe=True)
         s = state()
         ok(s["bound"] >= 1 and s["bound_gpon_upstream"] == s["bound"], "bound flows are GPON upstream")
@@ -236,6 +304,7 @@ try:
         out, rc, sec, good, n = busy("fw4 reload; sleep 2")
         ok(good >= n - 3, "firewall reload: %d of %d answered" % (good, n))
         g.pump(5); traffic("HW NAT after the reload", 60, ppe=True)
+        watched("enable and firewall reload")
         ok("kept on" in g.sh("gw040ns-accel keep"), "keep")
         out, rc, sec, good, n = busy("gw040ns-accel disable")
         ok(rc == "0", "disable: rc=%s, %.0f s, %d of %d answered" % (rc, sec, good, n))
@@ -243,6 +312,7 @@ try:
         ok(s["engine"] == a.boot_en and s["running"] == 0 and s["sw_path"] == 1 and s["bound"] == 0 and s["fault"] == 0 and fw().startswith("0 0"),
            "off, engine and registers as before, firewall on software")
         traffic("after disable", ppe=False)
+        ok(g.out.gdm() == before and g.out.rd(g.out.GLO) & 1 == a.boot_en, "ingress and EN as before, read from outside")
         # nobody says keep; and the kernel side goes away under the watcher
         enable(12)
         ok(g.stats()["running"] == 1, "on again, 12 s")
@@ -256,6 +326,7 @@ try:
             g.pump(2)
         ok(fw().startswith("0 0"), "kernel switched off: the watcher puts the firewall back")
         traffic("at the end", ppe=False)
+        watched("disable, end of a trial, kernel switched off")
         services("at the end")
     if not a.rc3:
         ok("N=0" in g.sh("echo N=$(dmesg | grep -cE 'Oops|BUG|WARNING')"), "kernel log clean")

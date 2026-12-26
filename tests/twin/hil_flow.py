@@ -5,7 +5,7 @@ an nftables flowtable. Both ends of every connection are played by this script.
 
 On the EN7523 QEMU twin (lan1 to lan4, or both ends on lan1 with --one-port):
 
-Needs a twin with "ppe-learn" (qemu-ppe-learn.patch here): it reports a slot for
+Needs a twin with "ppe-learn" (part of it by now): it reports a slot for
 a packet it does not know, as the PPE does, so the driver can bind the flow, and
 it then forwards the flow itself. MODEL-TESTED only: which slot is offered, when a
 write-back lands and what a FIN does are choices of the model.
@@ -20,7 +20,7 @@ Only with the RAM-boot image and its shell prompt open; the script refuses any
 other root file system. It takes the network of the router down, changes nothing
 in flash, and leaves the offload off. The network card must not be used for
 anything else. What the PPE forwarded is what the CPU port did not count."""
-import argparse, collections, os, pty, re, select, socket, struct, subprocess, sys, tempfile, termios, time, tty
+import threading, argparse, collections, os, pty, re, select, socket, struct, subprocess, sys, tempfile, termios, time, tty, json
 
 P = "/sys/module/airoha_eth/parameters"
 DBG = "/sys/kernel/debug/ppe/en7523_accel"
@@ -76,6 +76,115 @@ def tcp(src, dst, sp, dp, seq, ack, flags, data=b""):
                ack & 0xffffffff, 0x50, flags, 65000, 0, 0) + data, 16))
 
 
+class Outside:
+    """Registers and memory of the twin, read and written from outside the guest (qtest), and
+    counters of the model (QMP). Does not ask the driver under test anything."""
+    GLO, TB_CFG, TB_BASE, GDM = 0x1fb50e00, 0x1fb50e1c, 0x1fb50e20, (0x1fb50500, 0x1fb51500)
+
+    def __init__(self):
+        self.dir = tempfile.mkdtemp()
+        self.args = ["-accel", "tcg", "-qtest", "unix:%s/qt,server=on,wait=off" % self.dir, "-qtest-log", "none",
+                     "-qmp", "unix:%s/qmp,server=on,wait=off" % self.dir]
+        self.q = self.m = None
+
+    def _line(self, s, buf):
+        while b"\n" not in buf:
+            d = s.recv(1 << 20)
+            if not d:
+                raise SystemExit("FAIL: the twin is gone")
+            buf += d
+        i = buf.index(b"\n"); l = bytes(buf[:i]).decode(); del buf[:i + 1]
+        return l
+
+    def cmd(self, c):
+        if not self.q:
+            self.q = socket.socket(socket.AF_UNIX); self.q.settimeout(20); self.q.connect(self.dir + "/qt"); self.qb = bytearray()
+        self.q.sendall((c + "\n").encode())
+        while True:
+            l = self._line(self.q, self.qb)
+            if l.startswith("OK"):
+                return l[3:]
+            if not l.startswith("IRQ"):
+                raise SystemExit("FAIL: qtest: " + l)
+
+    def rd(self, a):
+        return int(self.cmd("readl 0x%x" % a), 16)
+
+    def wr(self, a, v):
+        self.cmd("writel 0x%x 0x%x" % (a, v))
+
+    def mem(self, a, n):
+        return bytes.fromhex(self.cmd("read 0x%x 0x%x" % (a, n))[2:])
+
+    def keep_en(self):
+        """For a twin whose PPE does not survive the FE reset of the driver: EN is set again from
+        outside right after it, as on the modem, where the engine still runs then. The driver
+        reads EN later in its probe."""
+        def f():
+            while not os.path.exists(self.dir + "/qt"):
+                time.sleep(0.01)
+            while self.rd(self.GLO) & 1:
+                pass
+            self.wr(self.GLO, self.rd(self.GLO) | 1)
+        self.keeper = threading.Thread(target=f, daemon=True); self.keeper.start()
+
+    def gdm(self):
+        return self.rd(self.GDM[0]), self.rd(self.GDM[1])
+
+    def qmp(self, ex, **k):
+        if not self.m:
+            self.m = socket.socket(socket.AF_UNIX); self.m.settimeout(20); self.m.connect(self.dir + "/qmp"); self.mb = bytearray()
+            self._line(self.m, self.mb); self.qmp("qmp_capabilities")
+        self.m.sendall((json.dumps({"execute": ex, "arguments": k}) + "\n").encode())
+        while True:
+            r = json.loads(self._line(self.m, self.mb))
+            if "return" in r:
+                return r["return"]
+            if "error" in r:
+                raise SystemExit("FAIL: qmp: %s" % r["error"])
+
+    def drops(self):
+        """packets sent to a stopped PPE, to a closed port or to the wrong CPU port"""
+        if not hasattr(self, "eth"):
+            self.eth = next("/machine/unattached/" + e["name"] for e in self.qmp("qom-list", path="/machine/unattached")
+                            if e["type"] == "child<en7523-eth>")
+        return self.qmp("qom-get", path=self.eth, property="ppe-debug-disabled-drops")
+
+
+# how the SRAM port of the PPE refuses, in the words of the twin
+PORTS = {"works": (), "timeout": ("ppe-sram-stopped=timeout",), "timeout-read": ("ppe-sram-stopped=read-needs-en",),
+           "timeout-table": ("ppe-sram-off-mode=timeout",), "timeout-both": ("ppe-sram-stopped=timeout", "ppe-sram-off-mode=timeout"),
+           "timeout-table-late": ("ppe-sram-off-mode=timeout-late",), "dead-read": ("ppe-sram-stopped=dead-read",), "dead": ("ppe-sram-stopped=dead",)}
+
+
+def port_props(port, boot_en, strict=True):
+    """options of the twin. boot_en: the PPE runs from the boot on, and loses packets when it is
+    stopped. strict: needs qemu-ppe-learn.patch"""
+    p = [*PORTS[port], *(("ppe-boot-en=on", "ppe-drop-when-disabled=on") if boot_en else ()),
+         *(("ppe-cpu-port-strict=on",) if boot_en and strict else ())]
+    return [y for q in p for y in ("-global", "en7523-eth." + q)]
+
+
+def classes(v):
+    """ports of unicast, broadcast, multicast and other packets in a GDM_FWD_CFG value"""
+    return [v >> n & 15 for n in (12, 8, 4, 0)]
+
+
+def on_stopped_ppe(trace, en, gdm):
+    """Every register write of the driver in order: how often is EN off while a packet class of
+    GDM1 or GDM2 is on PPE1? EN and the two values are those before the first write in TRACE."""
+    gdm, bad, stops = list(gdm), [], 0
+    for off, v in re.findall(r"wr off=0x(0e00|0500|1500) val=0x(\w+)", trace):
+        v = int(v, 16)
+        if off == "0e00":
+            stops += en and not v & 1; en = v & 1
+        else:
+            gdm[off == "1500"] = v
+        if not en and (4 in classes(gdm[0]) or 4 in classes(gdm[1])):
+            bad.append("EN=0 GDM1=%08x GDM2=%08x" % tuple(gdm))
+    return bad, stops
+
+
 class Guest:
     def __init__(self, a, extra=()):
         self.log = tempfile.TemporaryFile()
@@ -88,9 +197,12 @@ class Guest:
                "-kernel", a.kernel, "-dtb", a.dtb,
                "-netdev", "socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (self.n.getsockname()[1], self.peer[1]),
                "-global", "en7523-eth.netdev=n0", "-global", "en7523-eth.ppe-trace=on",
-               "-global", "en7523-eth.ppe-learn=on", *extra, "-nographic", "-no-reboot"]
+               "-global", "en7523-eth.ppe-learn=on", *getattr(a, "twin", ()), *extra, "-nographic", "-no-reboot"]
+        self.out = Outside(); cmd += self.out.args
         self.p = subprocess.Popen(cmd, stdin=sl, stdout=sl, stderr=self.log, close_fds=True)
         os.close(sl)
+        if getattr(a, "keep_en", False):
+            self.out.keep_en()
         self.buf, self.rx, self.gw, self.k = "", [], {}, 0
         self.wait(r"Please press Enter", 150); os.write(self.m, b"\n")
         self.wait(r"root@[^#]*#", 30); self.pump(12)

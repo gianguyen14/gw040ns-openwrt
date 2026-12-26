@@ -5,7 +5,7 @@ the real tools of the running image: do the settings survive, is the image in sl
 what was given, and was nothing outside slot B written?
 
 usage: hil_sysupgrade.py --qemu QEMU --nand BASE --old OLD.bin --new NEW.bin [-n]
-                         [--downgrade] [--hwnat]
+                         [--downgrade] [--hwnat] [--boot-en]
   --nand       raw image (2048+96) with the partition layout of the board. It is
                copied; its slot B is replaced by OLD, its slot A by NEW, which is where
                the running system takes the file from
@@ -70,7 +70,10 @@ def main():
     ap.add_argument("-n", dest="wipe", action="store_true")
     ap.add_argument("--downgrade", action="store_true")
     ap.add_argument("--hwnat", action="store_true")
+    ap.add_argument("--boot-en", action="store_true")
     a = ap.parse_args()
+    if a.boot_en:
+        a.keep_en, a.twin = True, hf.port_props("works", True, False)
     a.one_port, errs = True, []
     ok = lambda c, w: hf.expect(errs, c, w)
     tmp = tempfile.TemporaryDirectory()

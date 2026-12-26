@@ -26,7 +26,7 @@ a.one_port = True
 
 def one(port):
     errs = []
-    g = hf.Guest(a, ["-global", "en7523-eth.ppe-sram-stopped=" + port, "-global", "en7523-eth.ppe-boot-en=" + ("on" if a.boot_en else "off")])
+    g = hf.Guest(a, hf.port_props(port, a.boot_en))
     try:
         t = g.sh("gw040ns-ppe-diag port; echo RC=$?", 60)
         if WANT[port] is None:

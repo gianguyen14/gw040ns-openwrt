@@ -7,7 +7,7 @@
   cut      hw=1 is only staged, then the power goes: nothing on flash
 (the first boot after an upgrade: hil_sysupgrade.py --hwnat)
 
-usage: hil_ppe_reboot.py --qemu QEMU --kernel Image --dtb DTB --nand NAND
+usage: hil_ppe_reboot.py --qemu QEMU --kernel Image --dtb DTB --nand NAND [--boot-en]
 MODEL-TESTED only."""
 import argparse, os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +17,10 @@ from hil_overlay import Box
 ap = argparse.ArgumentParser()
 for o in ("qemu", "kernel", "dtb", "nand"):
     ap.add_argument("--" + o, required=True)
+ap.add_argument("--boot-en", action="store_true", help="the PPE runs at boot and loses packets when stopped; a twin with its patches 0001 to 0013")
 a = ap.parse_args()
+if a.boot_en:
+    a.keep_en, a.twin = True, hf.port_props("works", True, False)
 a.one_port = True
 a.machine = "en7523-gw040ns,pdidr=2,hir=12,nand-image=%s,cow-file=%s" % (a.nand, os.path.join(tempfile.mkdtemp(), "cow"))
 errs = []

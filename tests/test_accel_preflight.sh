@@ -93,7 +93,7 @@ mknet() {	# name ifindex carrier devtype
 run() {
 	env PATH="$D/bin:$PATH" \
 		GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" \
-		GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" \
+		GW040NS_ACCEL_OMCICTL="$D/bin/omcictl" GW040NS_ACCEL_BOB_DIAG="$D/diag" \
 		GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" \
 		GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/tc" \
 		GW040NS_ACCEL_RUN="$D/run" GW040NS_ACCEL_FWINIT="$D/bin/fwinit" GW040NS_ACCEL_TICK=0.05 \
@@ -182,7 +182,7 @@ reset_dev; printf '#!/bin/sh\n[ -e "%s/net/$4" ] || { echo "Cannot find device \
 : > "$D/net/bonding_masters"
 expect "stock qdisc output (noqueue/fq_codel); a non-device entry in /sys/class/net is not queried" ok
 reset_dev; printf '#!/bin/sh\nexit 0\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
-out=$(env PATH="$D/bin:/usr/bin:/bin" GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/no-such-tc" $SH "$ACCEL" preflight 2>&1) && rc=0 || rc=$?
+out=$(env PATH="$D/bin:/usr/bin:/bin" GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" GW040NS_ACCEL_OMCICTL="$D/bin/omcictl" GW040NS_ACCEL_BOB_DIAG="$D/diag" GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/no-such-tc" $SH "$ACCEL" preflight 2>&1) && rc=0 || rc=$?
 if [ "$rc" != 0 ] && echo "$out" | grep -q "tc not available"; then
 	pass=$((pass + 1)); echo "  ok   preflight: tc missing (was skipped, fail-open)"
 else

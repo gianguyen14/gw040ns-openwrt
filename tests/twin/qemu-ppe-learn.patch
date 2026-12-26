@@ -12,6 +12,9 @@ The class of the packet (unicast, broadcast, multicast) selects the port, as in 
 
 A closed port is 0xf, FE_PSE_PORT_DROP of the driver. 0013 takes 7 for it, which is CDM4.
 
+The PPE keeps EN over the FE core reset when ppe-boot-en=on. 0013 clears it, so that the
+option has no effect once the driver has started; the modem reports engine_at_boot 1 there.
+
 The rest is not known of the SoC, and is off by default. Applies to the QEMU tree of the twin
 with qemu-patches 0001 to 0013 (7f44135).
 
@@ -75,7 +78,28 @@ with qemu-patches 0001 to 0013 (7f44135).
          bool off_all_ones = !sram_enabled && s->ppe_sram_off_mode &&
                              strcmp(s->ppe_sram_off_mode, "all-ones") == 0;
          bool off_latched = !sram_enabled && s->ppe_sram_off_mode &&
-@@ -1512,6 +1529,7 @@
+@@ -1304,7 +1321,10 @@
+         /* Only FE_RST_CORE_MASK (BIT(0)) resets PPE; non-core bits (e.g.
+          * GDM3/GDM4 MBI_ARB) must not perturb PPE, QDMA, GDM, GPON or OMCI. */
+         if (v & FE_RST_CORE_MASK) {
+-            s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] &= ~(PPE_GLO_CFG_EN | PPE_GLO_CFG_BUSY);
++            /* On the modem the engine still runs after the driver has written
++             * this reset (engine_at_boot 1), so EN survives with ppe-boot-en. */
++            s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] &=
++                ~((s->ppe_boot_en ? 0 : PPE_GLO_CFG_EN) | PPE_GLO_CFG_BUSY);
+             s->fe_regs[(PPE2_BASE + PPE_OFF_GLO_CFG) >> 2] &= ~(PPE_GLO_CFG_EN | PPE_GLO_CFG_BUSY);
+             for (int p = 0; p < 2; p++) {
+                 s->ppe_wb_armed[p] = false;
+@@ -1316,7 +1336,7 @@
+             if (s->ppe_real_wb_timer) {
+                 timer_del(s->ppe_real_wb_timer);
+             }
+-            s->ppe_engine_state = 0U; /* IDLE */
++            s->ppe_engine_state = s->ppe_boot_en ? 1U : 0U;
+         }
+     } else if (off >= PPE1_BASE && off < PPE1_BASE + 0x400) {
+         en7523_handle_ppe_write(s, 0, off - PPE1_BASE, old_v, v);
+@@ -1512,6 +1532,7 @@
      DEFINE_PROP_STRING("ppe-wb-phase", EN7523EthState, ppe_wb_phase),
      DEFINE_PROP_STRING("wan-sock", EN7523EthState, wan_sock_path),
      DEFINE_PROP_BOOL("ppe-strict-tb-cfg", EN7523EthState, ppe_strict_tb_cfg, false),
@@ -83,14 +107,3 @@ with qemu-patches 0001 to 0013 (7f44135).
      DEFINE_PROP_BOOL("ppe-boot-en", EN7523EthState, ppe_boot_en, false),
      DEFINE_PROP_BOOL("ppe-drop-when-disabled", EN7523EthState, ppe_drop_when_disabled, false),
      DEFINE_PROP_BOOL("ppe-busy-covers-wb", EN7523EthState, ppe_busy_covers_wb, true),
---- a/include/hw/misc/en7523_eth.h
-+++ b/include/hw/misc/en7523_eth.h
-@@ -61,6 +61,8 @@
-     char *ppe_wb_phase;     /* "on-stop" | "on-reprobe" | "post-enable-aging" */
-     bool ppe_strict_tb_cfg; /* gate SRAM/DRAM lookup strictly on TB_CFG BIT(31)/BIT(30) */
-     bool ppe_boot_en;       /* mirror GW040-NS silicon boot handoff: EN=1, GDM1=0x07f04444, GDM2=0x17f14444 */
-+    bool ppe_tb_seen;
-+    bool ppe_cpu_port_strict;
-     bool ppe_drop_when_disabled; /* model HYPOTHESIS: GDM->PPE1(4) drops packets when PPE EN=0 */
-     bool ppe_busy_covers_wb;
-     bool ppe_ack_clear_on_req;

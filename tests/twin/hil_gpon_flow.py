@@ -9,7 +9,7 @@ PPPoE session, NAT, checksums) and carry the right GEM; the downstream direction
 never leaves the CPU path; leaving O5 and the end of the PPPoE session stop
 the PPE before the next packet, and the flow comes back afterwards.
 
-Needs a twin with ppe-learn (qemu-ppe-learn.patch) and the OLT simulator of the
+Needs a twin with ppe-learn and the OLT simulator of the
 twin. MODEL-TESTED only.
 
 usage: hil_gpon_flow.py --qemu QEMU --olt olt_sim.py --kernel Image --dtb DTB --nand NAND"""
