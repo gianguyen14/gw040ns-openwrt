@@ -54,8 +54,9 @@ g, wan, olt, p, o5 = gf.bring_up(a, accel=False)
 KEYS = ("engine", "quiesced", "fault", "bound", "bound_gpon_upstream", "last_stale", "flush_verify_fail", "wipe_retry", "flushed_entries")
 ENV = "GW040NS_ACCEL_OMCICTL=/tmp/omcictl "
 seq = [0]
-# with the engine running at boot the port answers at probe in all of them but these
-PROBE = ("dead",) if a.boot_en else ("timeout", "timeout-table", "timeout-both", "dead")
+# ports that do not answer at probe. With the engine running at boot EN is no reason for that, but
+# the SRAM table is still off then
+PROBE = ("timeout-table", "timeout-both", "dead") if a.boot_en else ("timeout", "timeout-table", "timeout-both", "dead")
 
 
 mark = [0, 0, (0, 0), 0]

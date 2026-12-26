@@ -3,7 +3,7 @@
 HW NAT is **off by default, non-persistent (off after every boot) and
 experimental**. It was tried once on a GW040-NS, with v1.3.0-rc3: it did not start and
 the Internet connection was lost until a reboot (H-27). The fixes since then have
-not been run on hardware ([`PPE-TEST2.md`](PPE-TEST2.md)). Stable v1.2.0 is not
+not been run on hardware ([`PPE-TEST3.md`](PPE-TEST3.md)). Stable v1.2.0 is not
 affected: with `en7523_hw_offload=0` the datapath is the v1.2.0 one.
 
 Labels: `VERIFIED-HW` (seen on the modem), `VERIFIED-STOCK-RE` (stock

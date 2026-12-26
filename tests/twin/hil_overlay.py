@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hil_flow as hf
 
 PAGE, RAW, PPB = 2048, 2144, 64
-REC = struct.Struct("<IIB3x%ds" % RAW)
+HEAD = struct.Struct("<IIB3x")
+RECS = [HEAD.size + n for n in (RAW, 2176)]     # the twin before and after it learned chips with 128 spare bytes
 MAGIC, F_ECC = 0x574f4345, 4
 SLOT_B = 0x1ec0000
 
@@ -33,14 +34,23 @@ class Flash:
     def __init__(self, base, log):
         self.base, self.log = open(base, "rb"), log
 
+    @staticmethod
+    def size(d):
+        """length of a record in the log"""
+        for n in RECS:
+            if len(d) % n == 0 and all(HEAD.unpack_from(d, o)[0] == MAGIC for o in range(0, len(d), n)):
+                return n
+        raise SystemExit("FAIL: unknown format of the write log")
+
     def pages(self):
         r = {}
         if os.path.exists(self.log):
             d = open(self.log, "rb").read()
-            for o in range(0, len(d) - REC.size + 1, REC.size):
-                m, p, f, data = REC.unpack_from(d, o)
+            size = self.size(d)
+            for o in range(0, len(d) - size + 1, size):
+                m, p, f = HEAD.unpack_from(d, o)
                 assert m == MAGIC
-                r[p] = (f, data)
+                r[p] = (f, d[o + HEAD.size:o + HEAD.size + RAW])
         return r
 
     def block(self, n, p=None):
@@ -54,7 +64,8 @@ class Flash:
         return out
 
     def write(self, page, flags, data):
-        open(self.log, "ab").write(REC.pack(MAGIC, page, flags, data))
+        n = self.size(open(self.log, "rb").read())
+        open(self.log, "ab").write(HEAD.pack(MAGIC, page, flags) + data.ljust(n - HEAD.size, b"\0"))
 
 
 class Box(hf.Guest):

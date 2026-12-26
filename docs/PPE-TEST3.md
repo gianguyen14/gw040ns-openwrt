@@ -1,7 +1,7 @@
-# v1.3.0-ppe-test2: sửa HW NAT (PPE) sau lần thử trên modem thật
+# v1.3.0-ppe-test3: sửa HW NAT (PPE) sau lần thử trên modem thật
 
-**Bản này thay test1. Không bật HW NAT trên test1:** test1 dừng engine khi gói vẫn được gửi vào nó, nên
-mạng có thể mất sau khi tắt HW NAT, kể cả khi hết giờ thử.
+**Bản này thay test1 và test2. Không bật HW NAT trên hai bản đó.** Test1 dừng engine khi gói vẫn được gửi
+vào nó. Test2 có thể bỏ sót một phần gói khi cấu hình cổng vào không đồng nhất, và có một cuộc đua với phần xPON (mục 2).
 
 Đây là bản **thử nghiệm**, không phải release và không thay thế bản ổn định. HW NAT, WED
 và NPU vẫn tắt mặc định. Trên modem mới chỉ có test1 với HW NAT tắt (13 PASS). **HW NAT: hardware validation pending.**
@@ -75,8 +75,28 @@ Driver, patch `950-90`:
 - "Không đọc được" đếm riêng (`last_unreadable`), không lẫn với "còn BIND" (`last_stale`).
 - Ghi `1` khởi tạo ngay và chỉ thành công khi engine thật sự chạy.
 - Trước khi dừng engine, gói từ LAN và GPON được chuyển thẳng tới cổng CPU. Mở lại một cổng mạng trong lúc đó cũng vậy.
+- **Mới ở test3, bốn lớp gói.** `GDM_FWD_CFG` có cổng riêng cho unicast, broadcast, multicast và loại khác. Test2 chỉ
+  chuyển khi cả bốn cùng trỏ vào PPE (`0x4444`). Giờ mỗi lớp trỏ vào PPE đều được chuyển; lớp đang đóng (`0xf`), lớp đã ở cổng khác và
+  16 bit điều khiển phía trên giữ nguyên. Khi trả lại, thanh ghi về đúng từng bit.
+- **Mới ở test3, đọc lại.** Mỗi lần ghi đường gói và `EN` đều được đọc lại, sai thì không làm bước sau:
+  không chuyển được đường gói thì không dừng engine đang chạy sẵn; `EN` không bật lại được thì gói ở lại cổng CPU. Cả hai khóa HW NAT với
+  `fault_reason ingress`.
+- **Mới ở test3, cuộc đua với xPON.** `airoha_eth_xpon_retire_all()` đóng GDM2 tối đa 300 ms rồi ghi lại giá trị cũ. Nếu PPE bị dừng đúng lúc
+  đó, GDM2 lại trỏ vào PPE đã dừng (`VERIFIED-SRC`). Giờ mọi thay đổi đi qua một hàm, dưới một khóa.
 - Tắt HW NAT là trả phần cứng về đúng như lúc boot: engine chạy, bảng, 13 thanh ghi và đường gói, rồi đọc lại để xác minh.
 - Khi PPE lỗi: engine dừng, gói đi thẳng tới CPU cho đến khi reboot.
+
+Thứ tự ghi thanh ghi, kiểm tra từ vết ghi của mô hình:
+
+| Việc | Thứ tự |
+|---|---|
+| Dừng | đường gói sang CPU, đọc lại, chờ 20 µs, `EN=0`, đọc lại, chờ `BUSY` |
+| Xóa bảng | đổi bảng DRAM, mở cổng SRAM với bảng rỗng riêng, xóa, đọc lại, đóng cổng, chờ 20 ms, quét lại mọi bảng |
+| Chạy lại | thanh ghi, `TB_BASE`, `EN=1`, đọc lại, đường gói về PPE, đọc lại |
+| Tắt HW NAT | 13 thanh ghi cũ, `TB_BASE` cũ, `EN` như lúc boot, đọc lại, đường gói cũ, so sánh tất cả |
+
+Tiếp:
+
 - Lỗi thì khóa PPE đến khi reboot, tắt công tắc, ghi rõ lý do (`fault_reason`).
 - Thêm các giá trị module gốc có đặt mà rc3 thiếu: giới hạn bind, danh sách giao thức IP, vài bit `PPE_GLO_CFG`.
 - Đọc trạng thái không còn in 512 dòng lỗi ra console.
@@ -91,35 +111,83 @@ Driver, patch `950-90`:
 
 ## 3. Kết quả kiểm thử (mô phỏng)
 
-Tất cả là `MODEL-TESTED`. "Như modem" nghĩa là engine chạy từ lúc boot và gói vào một PPE đã dừng thì mất.
+Tất cả là `MODEL-TESTED`. "Như modem" nghĩa là engine chạy từ lúc boot và gói vào một PPE đã dừng thì mất. Phép đo lấy từ
+bên ngoài guest: thanh ghi và bộ nhớ qua qtest, số gói mất qua bộ đếm của QEMU, thứ tự ghi qua vết thanh ghi. Không dựa vào bộ đếm của driver.
 
-| Kiểm thử | rc3 | test1 | bản này |
-|---|---|---|---|
-| Như modem, cổng SRAM cần `EN=1`: bật rồi tắt (`hil_ppe_fault.py --boot-en --port timeout`) | trạng thái lỗi của modem, 0/30 gói sau đó | bật được, sau khi tắt 0/30 gói | bật, tải lại firewall, tắt: không mất gói; 60/60 gói qua PPE |
-| Như modem, SRAM không bao giờ đọc được (`dead-read`) | - | - | enable thất bại, nêu lý do; mạng, O5, OMCI, PPPoE còn nguyên |
-| Engine tắt lúc boot, 5 kiểu cổng SRAM | hỏng khi cổng cần `EN=1` | đạt | đạt |
-| Đường tránh PPE (`gw040ns-ppe-diag path`) | - | - | `PASS`; nếu cổng CPU sai thì báo `FAIL` và tự trả lại |
-| Driver thật với mô hình thanh ghi, engine chạy và không chạy lúc boot (`test_ppe_gate_source.sh`) | trượt | - | đạt, không lúc nào gói bị gửi vào engine đã dừng |
-| Script `gw040ns-accel` (93 kiểm tra), `gw040ns-ppe-diag` (19) | - | - | đạt |
-| Reboot, mất điện khi `hw=1`; nâng cấp từ rc3 với `hw=1` | `hw=1` còn nguyên | về 0 | về 0 |
-| `gw040ns-ppe-diag port` trên ảnh RAM-boot | - | - | phân biệt đúng các kiểu cổng |
-| 18 bài test ảnh của rc3 | đạt | đạt | đạt |
-| 27 bài test mã nguồn | đạt | đạt | đạt |
+Trên QEMU với patch 0001 đến 0013 **nguyên bản**, không thêm gì:
 
-Lưu ý: tiêu chí của `hil_late_wb.py` đã đổi ở test1 (mốc 5 ms từng FAIL với tiêu chí cũ): SRAM giờ được xóa trước lần dừng cuối nên bài này chấm theo
-bộ đếm của driver. Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang, vì phần quang của twin luôn báo động.
+| Kiểm thử | Kết quả bản này |
+|---|---|
+| Như modem, cổng SRAM bình thường | PASS, 0 gói mất ở PPE đã dừng |
+| Như modem, cổng SRAM cần `EN=1` (`timeout`) | PASS |
+| Như modem, lệnh đọc cần `EN=1`, cấu hình GDM hỗn hợp | PASS |
+| Như modem, bảng SRAM tắt và cổng không trả lời từ lúc boot | PASS: khóa HW NAT, mạng bình thường |
+| Reboot, mất điện khi `hw=1` | PASS, về 0 |
+| Nâng cấp từ rc3 có `hw=1` trên flash; quay lại rc3 | PASS, giữ 6/6 cấu hình |
+| 18 bài test ảnh của rc3 | đạt; `late_wb` FAIL ở lượt đầu vì tiêu chí, chạy lại PASS (xem dưới) |
 
-Trong lượt chạy chín máy ảo cùng lúc, hai ca (`--boot-en --port works`, `--port timeout`) hụt 1/30 gói khi HW NAT chưa chạy và bị tính FAIL. Chạy lại mỗi ca
-hai lần ở tải thấp hơn: cả bốn lần đạt. Nhiều khả năng do máy test quá tải, chưa chứng minh. Log cả hai lượt nằm trong gói.
+0013 xóa `EN` khi driver reset lõi FE, nên `ppe-boot-en` của nó hết tác dụng khi driver đã khởi động. Log trên modem ghi `engine_at_boot 1` ở đúng chỗ đó.
+Với 0013 nguyên bản, bài test đặt lại `EN` từ bên ngoài ngay sau lệnh reset.
 
-Ảnh (build từ commit `2c6c86d`; các commit sau chỉ sửa test và tài liệu):
+Trên 0013 cộng `tests/twin/qemu-ppe-learn.patch` (thêm các kiểu lỗi, giữ `EN` qua reset, cổng đóng là `0xf`). "Hỗn hợp" là `GDM1=07f04000`, `GDM2=17f1455f`:
+
+| Kiểm thử | test2 (đối chứng) | bản này |
+|---|---|---|
+| Hỗn hợp, SRAM không đọc được | **mất mạng hẳn**: 0/30 gói, PPPoE rớt, 67 gói mất ở PPE đã dừng | PASS: enable bị từ chối, 750/750 gói; `GDM1=07f00000`, `GDM2=17f1555f`: lớp đóng `f` và bit điều khiển giữ nguyên |
+| Hỗn hợp, SRAM bình thường | gói bị gửi vào PPE đã dừng, mất 5 gói | PASS, mất 0 gói, thanh ghi về đúng `07f04000`/`17f1455f` |
+| `4444`, SRAM không đọc được | - | PASS |
+| `4444`, cổng SRAM hỏng sau khi bảng bị tắt | - | PASS |
+| `path` với cổng CPU sai | báo FAIL, mất mạng 5,1 s | báo FAIL, mất mạng 3,0 đến 3,5 s, phiên PPPoE còn |
+| `path` rồi giết script giữa chừng | kernel trả lại | kernel trả lại |
+| `gw040ns-ppe-diag port`, năm kiểu cổng, hai trạng thái boot | - | PASS |
+
+Mã driver thật với mô hình thanh ghi (`test_ppe_gate_source.sh`): 77/77 ca ở cả hai trạng thái boot, gồm 144 tổ hợp lớp gói, thanh ghi không nhận giá trị,
+`EN` không bật lại, GDM2 đóng mở quanh lúc dừng, và chuỗi ngẫu nhiên. Driver test2 trượt đúng bốn ca mới. 27/27 bài test mã nguồn đạt.
+
+### `late_wb` 5 ms
+
+Tiêu chí cũ chỉ đọc bộ đếm của driver. Tiêu chí mới đọc chính entry trong RAM của guest: sau lần ghi muộn, entry phải bị xóa, mọi bảng không còn entry BIND,
+engine không chạy lại trên bảng vừa dừng, driver phải ghi nhận, và bật lại phải được. Lần ghi rơi vào hai chỗ: bảng tạm của cổng SRAM (do QEMU ghi) và
+bảng đang chuyển gói (do bài test ghi từ bên ngoài). Với `--in-use --settle`, 5 ms tính từ lúc khoảng chờ 20 ms của driver bắt đầu.
+
+Để chứng minh tiêu chí bắt được lỗi, một kernel chỉ dùng cho test có năm lỗi bật được. Kernel này không nằm trong ảnh.
+
+| Kernel | 5 ms trong khoảng chờ, 4 lần | 5 và 15 ms sau khi dừng |
+|---|---|---|
+| **Bản này** | PASS 4/4 | PASS |
+| Kernel test, không bật lỗi | PASS 4/4 | PASS |
+| Không quét bảng đã nghỉ | FAIL 4/4 | FAIL ở 15 ms |
+| Bỏ thời gian chờ | FAIL 2/4 | có lượt FAIL, có lượt PASS |
+| Không đổi bảng | FAIL 4/4 | FAIL |
+| Không đổi bảng, không chờ | FAIL 0/4 | FAIL |
+| Thấy lần ghi nhưng không xóa | FAIL 4/4 | FAIL |
+
+Một lần chạy không đủ để bắt lỗi "bỏ thời gian chờ": trong QEMU, riêng việc quét bảng đã có lúc lâu hơn 5 ms. Vì vậy bài này phải lặp lại nhiều lần.
+Nếu lần ghi đến trước khi driver đổi bảng, nó bị xóa cùng bảng cũ và không được đếm; bài test nhận biết riêng trường hợp này.
+
+Với lần ghi vào bảng của lần dừng đầu, rc3 bị đánh trượt ở 5 và 15 ms vì không ghi nhận. Ghi muộn 2,5 và 4 giây: HW NAT bị khóa đến khi reboot, mạng đi đường phần mềm.
+
+Giới hạn: khi QEMU ghi muộn một entry BIND sau **mọi** lần dừng, kể cả vào bảng tạm vốn luôn rỗng, driver có lúc khóa HW NAT với lý do `stale`. Đó là hướng an toàn;
+chip có làm vậy hay không là `UNVERIFIED`.
+
+### Các lượt FAIL và chạy lại
+
+- Hai ca (`timeout`, `timeout-read`) hụt 3 đến 6 trên 30 gói khi HW NAT chưa bật, trong lúc máy test đang build kernel. Chạy lại ở tải thấp: PASS, 30/30.
+- `timeout-read` với engine tắt lúc boot hụt 1/30 gói khi HW NAT chưa bật, lúc nhiều máy ảo cùng chạy. Chạy lại hai lần: PASS. Bốn kiểu cổng còn lại PASS ngay.
+- Một ca (`timeout-table`) và các bài nâng cấp FAIL do bài test: kỳ vọng sai, và không đọc được định dạng ghi flash mới của QEMU. Đã sửa bài test.
+- `late_wb` 2,5 giây FAIL vì tiêu chí đòi entry còn nguyên, trong khi driver đã phát hiện, khóa HW NAT và xóa nó. Tiêu chí giờ nhận cả hai trường hợp, vẫn bắt buộc phải khóa.
+
+Log của mọi lượt nằm trong gói. Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang, vì phần quang của twin luôn báo động.
+
+Ảnh (build từ commit `a3e0d2c`; các commit sau chỉ sửa test và tài liệu):
 
 ```
-88ae43fd959277fb4dd1f1502d2b5267d83ff651bb11a66a045f7b7e5c9925bd  squashfs-sysupgrade.bin
-3b2198bdee24ba96f2bac0ed336877fdda7ecdaef9a9bb74fe34be3dd3a77650  initramfs-kernel.bin
+1af8c0c3cdadbee39b1aa5523cb9264fb81131218b70567d383e5499811b9cc6  squashfs-sysupgrade.bin
+e0f7f939378c83f2696c757a11cc6098c0734c24afd9acbec68dabff05c6df84  initramfs-kernel.bin
 ```
 
 QEMU không cho biết tốc độ thật, không có Wi-Fi (chưa kiểm được fallback của Wi-Fi), và không chứng minh cổng SRAM hay PPE đã dừng của chip hoạt động ra sao.
+Việc các lớp gói trên modem có bao giờ khác nhau hay không cũng chưa biết: log duy nhất cho thấy `4444` ở cả hai cổng.
 
 ## 4. Quy trình thử trên modem
 
@@ -139,7 +207,7 @@ gw040ns-ppe-diag busy
 | Kết quả của `port` | Kết luận |
 |---|---|
 | `port_en1_table1`: `write=ack read=ack data=ok` | cách bản này dùng cổng là đúng, sang bước 2 |
-| `port_en0_table1`: có `timeout` | xác nhận nguyên nhân: cổng cần `EN=1` |
+| `port_en0_table1`: có `timeout` | phù hợp với giả thuyết cổng cần `EN=1` |
 | `port_en1_table0` timeout | cổng cần bảng SRAM bật |
 | `port_en1_table1` timeout hoặc `data=bad` | **dừng**: không bật HW NAT, gửi lại kết quả |
 
@@ -151,11 +219,19 @@ gw040ns-ppe-diag busy
 - `gw040ns-validate` không có FAIL; Internet, LAN và Wi-Fi bình thường.
 - `uci get firewall.@defaults[0].flow_offloading_hw` trả về `0`.
 
-**Bước 3. Kiểm tra đường tránh PPE, HW NAT vẫn tắt.** Lệnh chuyển gói thẳng tới CPU trong 5 giây rồi tự trả lại:
+**Bước 3. Kiểm tra đường tránh PPE, HW NAT vẫn tắt.** Lệnh chuyển gói thẳng tới CPU trong 3 giây rồi tự trả lại:
 
 ```sh
 gw040ns-ppe-diag path 1.1.1.1
 ```
+
+Lệnh này **có ghi thanh ghi**: 16 bit thấp của `GDM1_FWD_CFG` và `GDM2_FWD_CFG`, không gì khác. Không ghi flash, không động tới engine.
+
+- Nếu cổng CPU nhận gói: không gián đoạn. Nếu không: mất mạng khoảng 3 giây, cả SSH từ LAN. Test2 để 5 giây, đúng bằng ngưỡng pppd bỏ phiên
+  (5 lần echo, mỗi lần 1 giây), nên phiên PPPoE có thể rớt.
+- Mất SSH không ảnh hưởng: kernel tự trả lại hai thanh ghi khi hết giờ, kể cả khi script đã bị giết. Nối lại rồi xem
+  `logread | grep gw040ns-ppe-diag`.
+- Nếu quá 30 giây mà chưa vào lại được: reboot. Không có gì được lưu lại.
 
 Phải kết thúc bằng `PASS`. Nếu là `FAIL` hoặc bị từ chối: **không bật HW NAT**, gửi lại toàn bộ kết quả.
 
