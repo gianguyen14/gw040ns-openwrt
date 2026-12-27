@@ -1,7 +1,8 @@
 # EXPERIMENTAL, off. Not yet verified on the chip.
 # classes: bc, mc (implies bc), uc = unknown unicast; one meter per port for all
+# only bc,uc and bc,mc,uc are taken until the class bits have been verified
 config port
 	option port 'lan1'
 	option enabled '0'
-	option classes 'bc'
+	option classes 'bc,uc'
 	option rate '10mbit'

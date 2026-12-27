@@ -10,10 +10,18 @@
 #
 # Rules go in with skip_sw: the switch takes them or they are refused. There is no
 # software fallback. "active" is said only after the register was read back.
+#
+# Two sources disagree on which bit is broadcast and which is unknown unicast. Until the
+# chip has been asked, only sets that mean the same either way are taken: with both of
+# them. STORM_TRIAL=1 in the environment lifts that, for the test that is to find out.
+# A port must be in a bridge: else the address of the router is unknown to the switch,
+# and all traffic to it would be metered.
 PREF="49001 49002 49003"
 RUN=/var/run/gw040ns-storm
 
 die() { echo "gw040ns-storm: $*" >&2; exit 1; }
+
+in_bridge() { [ -e "/sys/class/net/$1/brport" ]; }
 
 lan_port() {
 	case "$1" in lan[1-4]) [ -e "/sys/class/net/$1/phys_switch_id" ] ;; *) false ;; esac
@@ -72,6 +80,9 @@ verify() {
 cmd_set() {
 	lan_port "$1" || die "$1 is not a LAN port of the switch"
 	[ -n "$2" ] && [ -n "$3" ] || die "usage: set PORT CLASSES RATE"
+	in_bridge "$1" || die "$1 is not in a bridge: traffic to the router would be limited as well"
+	case $(want_bits "$2") in 5|7) ;; *) [ "$STORM_TRIAL" = 1 ] ||
+		die "'$2' is ambiguous as long as the class bits are not verified on the chip: use bc,uc or bc,mc,uc" ;; esac
 	old=$(cat "$RUN/$1" 2>/dev/null)
 	drop_rules "$1" || die "the rules of $1 cannot be removed"
 	if add_rules "$1" "$2" "$3" && verify "$1" "$2"; then
@@ -117,7 +128,7 @@ cmd_status() {
 		hw=$(tc filter show dev "$d" ingress | awk '/pref 4900[123] /{p = 1} /^filter/ && !/pref 4900[123] /{p = 0} p && $1 == "in_hw" {n++} END {print n + 0}')
 		if [ -z "$req" ]; then
 			st=off; [ "$hw" = 0 ] || st=fault
-		elif [ "$hw" -gt 0 ] && verify "$d" "${req% *}"; then
+		elif in_bridge "$d" && [ "$hw" -gt 0 ] && verify "$d" "${req% *}"; then
 			st=active
 		else
 			st=fault

@@ -22,7 +22,7 @@ class G(hf.Guest):
         for _ in range(10):
             self.k += 1; self.buf = ""; hf.os.write(self.m, ("\necho __E''ND%d_$?__\n" % self.k).encode())
             if self.pump(6, lambda: re.search(r"__END%d_\d+__" % self.k, self.buf)): break
-        self.sh("dmesg -n 1; /etc/init.d/network stop; sleep 2; ip link add br-lan type bridge; ip link set eth0 up; for i in 1 2 3 4; do ip link set lan$i master br-lan; ip link set lan$i up; done; ip link set br-lan up; sleep 4")
+        self.sh("dmesg -n 1; /etc/init.d/network stop; sleep 2; ip link add br-lan type bridge; ip link set eth0 up; for i in 1 2 3 4; do ip link set lan$i master br-lan; ip link set lan$i up; done; ip link set br-lan up; sleep 4; export STORM_TRIAL=1")
 g = G(a, ex)
 PC, X = bytes.fromhex("020000000001"), bytes.fromhex("02000000ab02")
 def prop(n):
@@ -60,6 +60,37 @@ def uc():
     ok(flood(BC) == 0, "broadcast is not limited")
     ok(rc("gw040ns-storm set lan1 bc,mc,uc 1mbit") == 0 and regv(BSR) >> 28 == 0xf, "all three classes share the meter")
     ok(rc("tc filter add dev lan1 ingress pref 49004 flower skip_sw dst_mac ff:ff:ff:ff:ff:ff action police rate 9mbit burst 64k conform-exceed drop/ok") != 0 and regv(BSR) >> 28 == 0xf, "a second rate for the one meter is refused")
+def safe():
+    """as shipped, without STORM_TRIAL. Holds with --cli-order too."""
+    g.sh("unset STORM_TRIAL")
+    for c in ("bc", "uc", "mc", "bc,mc", "xx"): ok(rc("gw040ns-storm set lan1 %s 2mbit" % c) != 0 and regv(BSR) == 0, "refused: %s alone" % c)
+    g.sh("ip link set lan1 nomaster"); ok(rc("gw040ns-storm set lan1 bc,uc 2mbit") != 0 and regv(BSR) == 0, "refused: a port that is in no bridge")
+    g.sh("ip link set lan1 master br-lan; sleep 3"); ok(rc("gw040ns-storm set lan1 bc,uc 2mbit") == 0 and regv(BSR) >> 28 == 0xd, "bc,uc accepted")
+    gw = router(); ok(flood(gw) == 0, "a flood of unicast to the router passes"); a_, b_ = flood(BC), flood(X)
+    ok(a_ > 300 and b_ > 300, "floods are cut: broadcast %d, unknown unicast %d of 600" % (a_, b_))
+    arp = lambda dst=BC: dst + PC + b"\x08\x06" + bytes.fromhex("0001080006040001") + PC + bytes([192, 168, 1, 77]) + bytes(6) + bytes([192, 168, 1, 1])
+    bootp = bytes.fromhex("01010600") + b"\x12\x34\x56\x78" + bytes(20) + PC + bytes(10 + 192) + bytes.fromhex("63825363350101ff")
+    everyday = {"ARP request": arp().ljust(60, b"\0"), "unicast ARP": arp(gw).ljust(60, b"\0"),
+                "DHCP discover": BC + PC + b"\x08\0" + hf.udp("0.0.0.0", "255.255.255.255", 68, 67, bootp),
+                "PPPoE discovery": (BC + PC + bytes.fromhex("8863110900000004") + bytes(4)).ljust(60, b"\0"),
+                "PPPoE session to the router": gw + PC + bytes.fromhex("886411000001") + b"\0\x52\0\x21" + bytes(80)}
+    for n, f in everyday.items():
+        time.sleep(1.1); d = prop("switch-storm-drops")
+        for i in range(50): g.put(f); g.pump(0.01)
+        ok(prop("switch-storm-drops") == d, "50 of '%s' in half a second pass" % n)
+    g.sh("ip addr add 192.168.1.1/24 dev br-lan 2>/dev/null; true")
+    def asks(wait):
+        g.arps = 0; end = time.time() + wait
+        while time.time() < end and not g.arps: g.put(arp().ljust(60, b"\0")); g.pump(0.2)
+        return g.arps
+    f0 = g.frame
+    def frame(f):
+        if f[:6] == PC and b"\x08\x06" in f[12:18]: g.arps += 1
+        return f0(f)
+    g.frame = frame; g.arps = 0
+    ok(asks(5), "the router answers ARP"); flood(BC, 1500); ok(asks(5), "and does so again right after a storm on the same port")
+    v = regv(BSR); g.sh("ip link set lan1 nomaster"); ok("state=fault" in g.sh("gw040ns-storm status lan1"), "status: a port taken out of the bridge is a fault")
+    g.sh("ip link set lan1 master br-lan; export STORM_TRIAL=1")
 def rollback():
     ok(rc("gw040ns-storm set lan1 bc 10mbit") == 0, "10 Mbit/s"); v = regv(BSR)
     for bad in ("bc 5gbit", "bc 1kbit", "xx 5mbit"):
@@ -94,7 +125,7 @@ def policer():
     d = prop("switch-policer-drops"); flood(X); ok(prop("switch-policer-drops") - d > 200, "a flood is cut")
     ok(rc("tc filter del dev lan1 ingress pref 49009") == 0 and regv(0x1900) == 0, "removed")
     ok(re.search(r"7ffc", g.sh("ethtool -d lan1 raw on | hexdump -v -e '2/4 \"%08x \" \"\\n\"' | head -1"), re.I), "registers for ethtool -d")
-C = dict(off=off, bc=bc, uc=uc, rollback=rollback, link=link, uci=uci, policer=policer, fdb=fdb)
+C = dict(off=off, bc=bc, uc=uc, rollback=rollback, link=link, uci=uci, policer=policer, fdb=fdb, safe=safe)
 try:
     for n in a.case or [c for c in C if c != 'fdb']: print("--", n); C[n](); g.sh("gw040ns-storm clear all")
     g.klog(); ok(not hf.KLOG, "kernel log clean" + "".join(hf.KLOG)); hf.KLOG.clear()

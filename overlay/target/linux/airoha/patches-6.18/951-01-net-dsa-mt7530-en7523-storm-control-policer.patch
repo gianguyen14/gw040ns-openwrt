@@ -24,7 +24,7 @@ driver and from observed vendor behaviour, not yet verified on the chip.
 ---
 --- a/drivers/net/dsa/mt7530.c
 +++ b/drivers/net/dsa/mt7530.c
-@@ -3251,6 +3251,359 @@
+@@ -3251,6 +3251,360 @@
  	return 0;
  }
  
@@ -348,6 +348,7 @@ driver and from observed vendor behaviour, not yet verified on the chip.
 +{
 +	u64 cir = div_u64(policer->rate_bytes_per_sec, 125 * IRLCR_CIR_UNIT_KBPS);
 +	struct mt7530_priv *priv = ds->priv;
++	const u32 mant_max = FIELD_MAX(IRLCR_MANT_MASK);
 +	u32 mant, val;
 +
 +	if (priv->id != ID_EN7523)
@@ -355,8 +356,8 @@ driver and from observed vendor behaviour, not yet verified on the chip.
 +	if (!cir || cir > IRLCR_CIR_MAX)
 +		return -ERANGE;
 +
-+	mant = clamp_t(u32, DIV_ROUND_UP(policer->burst, IRLCR_BURST_UNIT), 1,
-+		       FIELD_MAX(IRLCR_MANT_MASK));
++	mant = DIV_ROUND_UP(policer->burst, IRLCR_BURST_UNIT);
++	mant = clamp(mant, 1U, mant_max);
 +	val = FIELD_PREP(IRLCR_CIR_MASK, (u32)cir & 0xffff) |
 +	      (cir >> 16 ? IRLCR_CIR_16 : 0) | IRLCR_EN |
 +	      FIELD_PREP(IRLCR_EXP_MASK, 7) | IRLCR_TBF_MODE |
