@@ -79,5 +79,5 @@ whoever waits for that packet.
 | empty RX ring | recovers; the old kernel does not |
 | storm meter, 1000M and 100M | pass; with the class bits turned round it fails, as it must |
 
-`late_wb` failed now and then with PPE test4 (safely, HW NAT stayed off). It passed here once,
+`late_wb` failed now and then with PPE test4 (safely, HW NAT stayed off). It passed here twice,
 which does not show that it is fixed: nothing in this branch touches it.
