@@ -1,0 +1,248 @@
+Subject: hw/arm, hw/misc: the integrated switch meters what a LAN port lets in
+
+Storm meter (BSR), ingress limiter (IRLCR), the FDB entries the driver writes and
+the addresses learned from frames, for the frames that enter from outside.
+RX_NO_CPU_DSCP is raised when ring 0 has no descriptor left.
+
+Assumptions, none of them from a datasheet: which class bit is which
+(switch-bsr-cli-order=on turns them round), that the window is the period bit,
+frame length without preamble, the place before PSE and PPE, and when
+RX_NO_CPU_DSCP is raised. No MIB counter for the drops, as it is not known which.
+switch-storm-drops and switch-policer-drops (QOM) count them.
+
+Not in it: forwarding between LAN ports, VLAN, STP, mirror, ACL.
+Applies on top of qemu-ppe-learn.patch.
+
+--- a/hw/misc/en7523_eth.c
++++ b/hw/misc/en7523_eth.c
+@@ -902,12 +902,126 @@
+     en7523_qdma_update_irq(q);
+ }
+ 
++/* ---- Integrated switch: what a LAN port lets in ----
++ * Storm meter BSR (0x201c + p * 0x100) and ingress limiter IRLCR (0x1800).
++ * Fields as in the GPL mt762x driver. Assumptions of the model, not of a
++ * datasheet: the meter counts whole frames without preamble and gap, its window
++ * is the period bit, it sits before PSE, PPE and CPU, and nothing counts the
++ * drops in the MIB, because it is not known which counter does.
++ * "Unknown" is a unicast address that is neither learned nor written to the FDB.
++ */
++static int en7523_sw_fdb_find(EN7523EthState *s, const uint8_t *mac)
++{
++    for (int i = 0; i < s->sw_fdb_n; i++) {
++        if (!memcmp(s->sw_fdb[i], mac, 6)) {
++            return i;
++        }
++    }
++    return -1;
++}
++
++static void en7523_sw_fdb_set(EN7523EthState *s, const uint8_t *mac, uint8_t ports, bool fixed)
++{
++    int i = en7523_sw_fdb_find(s, mac);
++
++    if (i < 0) {
++        if (!ports || s->sw_fdb_n == ARRAY_SIZE(s->sw_fdb)) {
++            return;
++        }
++        i = s->sw_fdb_n++;
++        memcpy(s->sw_fdb[i], mac, 6);
++    } else if (!fixed && s->sw_fdb[i][7]) {
++        return;                 /* a static entry does not move */
++    }
++    s->sw_fdb[i][6] = ports;
++    s->sw_fdb[i][7] = fixed && ports;
++}
++
++void en7523_eth_switch_write(DeviceState *dev, uint32_t *regs, uint32_t off)
++{
++    EN7523EthState *s = EN7523_ETH(dev);
++
++    s->sw_regs = regs;
++    if (off == 0x80 && (regs[0x80 >> 2] & 7) == 1) {      /* ATC: write entry */
++        uint32_t a = regs[0x74 >> 2], b = regs[0x78 >> 2], d = regs[0x7c >> 2];
++        uint8_t mac[6] = { a >> 24, a >> 16, a >> 8, a, b >> 24, b >> 16 };
++
++        en7523_sw_fdb_set(s, mac, ((d >> 2) & 3) ? (d >> 4) & 0xff : 0, true);
++    }
++}
++
++static bool en7523_sw_ingress(EN7523EthState *s, int port, const uint8_t *buf, size_t size)
++{
++    static const uint8_t bc[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
++    int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
++    uint32_t bsr, irl, cls, f;
++
++    if (!s->sw_regs || size < 14) {
++        return true;
++    }
++    if (!(s->sw_regs[(0x200c + port * 0x100) >> 2] & BIT(4)) && !(buf[6] & 1)) {
++        en7523_sw_fdb_set(s, buf + 6, 1 << port, false);
++    }
++
++    bsr = s->sw_regs[(0x201c + port * 0x100) >> 2];
++    cls = !memcmp(buf, bc, 6) ? 30 : buf[0] & 1 ? 29 : 28;
++    f = cls == 28 ? en7523_sw_fdb_find(s, buf) : 0;
++    if (cls == 28 && (int)f >= 0 && s->sw_fdb[f][6]) {
++        cls = 0;                /* known unicast */
++    }
++    if (cls && s->sw_bsr_cli_order) {
++        cls = 58 - cls;
++    }
++    if (cls && (bsr & BIT(cls))) {
++        uint32_t n = s->sw_link_speed == 1000 ? (bsr >> 16) & 0xff :
++                     s->sw_link_speed == 100 ? (bsr >> 8) & 0xff : bsr & 0xff;
++        int64_t win = bsr & BIT(26) ? 125 : 1000000;
++        uint64_t max = bsr & BIT(31) ? (uint64_t)n * (64000 << (2 * ((bsr >> 24) & 3))) * win / 8000000
++                                     : (uint64_t)n * (64 << (2 * ((bsr >> 24) & 3)));
++
++        if (now / win != s->sw_storm_win[port]) {
++            s->sw_storm_win[port] = now / win;
++            s->sw_storm_cnt[port] = 0;
++        }
++        s->sw_storm_cnt[port] += bsr & BIT(31) ? size + 4 : 1;
++        if (s->sw_storm_cnt[port] > max) {
++            s->sw_storm_drops++;
++            return false;
++        }
++    }
++
++    irl = s->sw_regs[(0x1800 + port * 0x100) >> 2];
++    if (irl & BIT(15)) {
++        uint64_t bps = ((irl >> 16) | (irl & BIT(12) ? 0x10000 : 0)) * 32000ULL;
++        int64_t cap = MAX((irl & 0x7f) * 512, 2048) * 1000000LL;
++
++        s->sw_pol_tok[port] = MIN(cap, s->sw_pol_tok[port] +
++                                  (int64_t)((now - s->sw_pol_ts[port]) * (bps / 8)));
++        s->sw_pol_ts[port] = now;
++        if (s->sw_pol_tok[port] < (int64_t)(size + 24) * 1000000) {
++            s->sw_pol_drops++;
++            return false;
++        }
++        s->sw_pol_tok[port] -= (int64_t)(size + 24) * 1000000;
++    }
++    return true;
++}
++
+ static ssize_t en7523_eth_receive(NetClientState *nc, const uint8_t *buf,
+                                   size_t size)
+ {
+     EN7523EthState *s = qemu_get_nic_opaque(nc);
+     uint32_t fport = en7523_gdm_fwd_port(s->fe_regs[REG_GDM1_FWD_CFG >> 2], buf, size);
+     bool ppe_en = !!(s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] & PPE_GLO_CFG_EN);
++    uint32_t sptag = (s->rx_port >= 1 && s->rx_port <= 4) ? s->rx_port : 1U;
++
++    if (s->ppe_learn && size > 12 && buf[6] == 2 && buf[7] == 0 && buf[8] == 0 &&
++        buf[11] >= 1 && buf[11] <= 4) {
++        sptag = buf[11];        /* 02:00:00:xx:xx:0N sits behind lanN */
++    }
++    if (!en7523_sw_ingress(s, sptag, buf, size)) {
++        return size;
++    }
+ 
+     /* Explicit FE_PSE_PORT_DROP (7) or opt-in HYPOTHESIS: GDM1->PPE1(4) with EN=0 */
+     if (fport == 7U || (s->ppe_drop_when_disabled && fport == 4U && !ppe_en)) {
+@@ -934,6 +1048,9 @@
+     uint32_t next = (dma_idx + 1) % rsize;
+     if (next == cpu_idx) {
+         q->rx_drops++;
++        /* RX_NO_CPU_DSCP of ring 0. When it is raised is a choice of the model. */
++        q->regs[REG_INT_STATUS1 >> 2] |= BIT(16);
++        en7523_qdma_update_irq(q);
+         return size;
+     }
+ 
+@@ -948,11 +1065,6 @@
+ 
+     cpu_physical_memory_write(buf_addr, buf, size);
+     d.ctrl = cpu_to_le32(QDMA_DESC_DONE | ((uint32_t)size & QDMA_DESC_LEN_MASK));
+-    uint32_t sptag = (s->rx_port >= 1 && s->rx_port <= 4) ? s->rx_port : 1U;
+-    if (s->ppe_learn && size > 12 && buf[6] == 2 && buf[7] == 0 && buf[8] == 0 &&
+-        buf[11] >= 1 && buf[11] <= 4) {
+-        sptag = buf[11];        /* 02:00:00:xx:xx:0N sits behind lanN */
+-    }
+     d.msg0 = cpu_to_le32(sptag << 14);
+     d.msg1 = cpu_to_le32(s->ppe_rx_msg1);
+     cpu_physical_memory_write(daddr, &d, sizeof(d));
+@@ -1537,6 +1649,8 @@
+     DEFINE_PROP_UINT32("ppe-wb-repeat", EN7523EthState, ppe_wb_repeat, 1),
+     DEFINE_PROP_UINT32("ppe-wb-slot", EN7523EthState, ppe_wb_slot, 0),
+     DEFINE_PROP_UINT32("rx-port", EN7523EthState, rx_port, 1),
++    DEFINE_PROP_BOOL("switch-bsr-cli-order", EN7523EthState, sw_bsr_cli_order, false),
++    DEFINE_PROP_UINT32("switch-link-speed", EN7523EthState, sw_link_speed, 1000),
+     DEFINE_PROP_END_OF_LIST(),
+ };
+ 
+@@ -1590,6 +1704,8 @@
+ DEFINE_PPE_DEBUG_U64_GETTER(en7523_eth_get_debug_aging_wb, ppe_aging_wb_fires)
+ DEFINE_PPE_DEBUG_U64_GETTER(en7523_eth_get_debug_misses, ppe_pkt_misses)
+ DEFINE_PPE_DEBUG_U64_GETTER(en7523_eth_get_debug_disabled_drops, ppe_disabled_drops)
++DEFINE_PPE_DEBUG_U64_GETTER(en7523_eth_get_sw_storm_drops, sw_storm_drops)
++DEFINE_PPE_DEBUG_U64_GETTER(en7523_eth_get_sw_pol_drops, sw_pol_drops)
+ 
+ static void en7523_eth_class_init(ObjectClass *oc, void *data)
+ {
+@@ -1618,6 +1734,10 @@
+                               en7523_eth_get_debug_misses, NULL, NULL, NULL);
+     object_class_property_add(oc, "ppe-debug-disabled-drops", "uint64",
+                               en7523_eth_get_debug_disabled_drops, NULL, NULL, NULL);
++    object_class_property_add(oc, "switch-storm-drops", "uint64",
++                              en7523_eth_get_sw_storm_drops, NULL, NULL, NULL);
++    object_class_property_add(oc, "switch-policer-drops", "uint64",
++                              en7523_eth_get_sw_pol_drops, NULL, NULL, NULL);
+ }
+ 
+ static const TypeInfo en7523_eth_info = {
+--- a/include/hw/misc/en7523_eth.h
++++ b/include/hw/misc/en7523_eth.h
+@@ -102,6 +102,14 @@
+     uint64_t ppe_flush_count;
+     uint64_t ppe_sram_off_errors;
+     uint64_t ppe_disabled_drops;
++    /* integrated switch */
++    uint32_t *sw_regs;
++    uint8_t sw_fdb[256][8];     /* address, ports, static */
++    int sw_fdb_n;
++    bool sw_bsr_cli_order;
++    uint32_t sw_link_speed;
++    int64_t sw_storm_win[8], sw_pol_ts[8], sw_pol_tok[8];
++    uint64_t sw_storm_cnt[8], sw_storm_drops, sw_pol_drops;
+     uint64_t ppe_late_wb_fires;
+     uint64_t ppe_aging_wb_fires;
+     uint64_t ppe_pkt_hits;
+@@ -122,6 +130,7 @@
+     NICConf conf;
+ };
+ 
++void en7523_eth_switch_write(DeviceState *dev, uint32_t *regs, uint32_t off);
+ void en7523_eth_set_xpon(DeviceState *dev, DeviceState *xpon);
+ 
+ #endif
+--- a/hw/arm/en7523.c
++++ b/hw/arm/en7523.c
+@@ -76,6 +76,7 @@
+     bool is_trng;
+     DeviceState *xpon;
+     DeviceState *i2c;
++    DeviceState *eth;
+     qemu_irq irq;
+     uint32_t trng_prng;
+     uint32_t gpio_pullup;
+@@ -226,6 +227,9 @@
+             v &= ~BIT(16);
+         }
+         b->regs[offset >> 2] = v;
++        if (b->is_mt7530 && b->eth) {
++            en7523_eth_switch_write(b->eth, b->regs, offset);
++        }
+         if (b->is_scu_np && b->xpon) {
+             if (offset == 0x0094 || offset == 0x0830 || offset == 0x0834) {
+                 en7523_xpon_set_scu_state(b->xpon,
+@@ -598,6 +602,7 @@
+         b->is_scu_np = en7523_mmio_table[i].is_scu_np;
+         b->is_scu_clk = (strcmp(b->name, "scu-clk") == 0);
+         b->is_mt7530 = en7523_mmio_table[i].is_mt7530;
++        b->eth = s->eth;
+         b->is_gpio = en7523_mmio_table[i].is_gpio;
+         if (b->is_scu_np || b->is_scu_clk || b->is_gpio) {
+             b->xpon = s->xpon;

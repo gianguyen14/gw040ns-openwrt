@@ -15,3 +15,4 @@
 930-52-airoha_en7523_all-i2c-mt7621-add-EN7523-SoC-support.patch
 940-03-airoha-eth-pcs-api-legacy.patch
 940-06-airoha-pcs-en7523-api-port.patch
+951-01-net-dsa-mt7530-en7523-storm-control-policer.patch

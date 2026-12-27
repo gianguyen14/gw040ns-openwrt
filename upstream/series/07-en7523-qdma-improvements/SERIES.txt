@@ -4,3 +4,7 @@
 950-35-airoha-eth-en7523-xpon-wan-bql-minimum.patch
 950-36-airoha-eth-per-subqueue-tx-completion-batching.patch
 950-39-airoha-eth-qdma-rx-sync-len-optimization.patch
+951-02-net-airoha-reserve-rx-headroom.patch
+951-03-net-airoha-irq-handler-skip-masked-status.patch
+951-04-net-airoha-tx-doorbell.patch
+951-05-net-airoha-refill-empty-rx-ring.patch
