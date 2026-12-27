@@ -57,7 +57,18 @@ Never on a network in use. Three questions, each a few seconds:
    address. Which of them is cut tells the bit order.
 3. `ethtool -S lan1` before and after: which counter has the drops, if any.
 
-## Regressions on the twin, image of 6dfdb92
+## Bursts and memory pressure on the twin
+
+| Test | Old driver (test4) | This branch | This branch, KASAN + lockdep |
+|---|---|---|---|
+| GPON: 18 burst patterns, full ring, 6 threads | packets left behind in 11 of 20 | none of 3.5 million | none, log clean |
+| LAN: 7 patterns, full ring, 6 threads | left behind in 2 of 9 | none of 3.0 million | none, log clean |
+| 25 rounds without memory for RX | ring dead, 1 of 1024 descriptors | whole again, no buffer twice | same, log clean |
+
+"Left behind" means until somebody sends the next packet on that ring: a delay, or a loss for
+whoever waits for that packet.
+
+## Regressions on the twin
 
 | What | Result |
 |---|---|
