@@ -70,6 +70,21 @@ Both cores were nearly busy, so the CPU may have set the rate; the server and th
 not excluded. All softirq work was on CPU0. Forwarded traffic has no TCP endpoint on the
 modem and must be measured by itself before anything is moved to CPU1.
 
+### Forwarding during a speed test of a client
+
+HW NAT off, one window of 15 s, the client most likely on Wi-Fi (not noted).
+
+| | Idle | During the test |
+|---|---|---|
+| eth1 down / up | 0 / 0 Mbit/s | 312 / 57 Mbit/s |
+| CPU0 busy, softirq | 4 %, 1 % | 60 %, 35 % |
+| CPU1 busy, softirq | 5 %, 0 % | 61 %, 2 % |
+
+The window holds both the download and the upload phase, so the peaks of rate and load were
+higher than these means. On average neither core was full and the load was even, although
+the softirq work was not. This gives no reason to move work to CPU1; a sample per second
+during the download phase would be needed to rule out a short peak on CPU0.
+
 ## On the modem: still to do
 
 Needs a PC on LAN1, a server behind the WAN, and the permission of the owner to flash.
