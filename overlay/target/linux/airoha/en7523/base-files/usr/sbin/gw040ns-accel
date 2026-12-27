@@ -22,7 +22,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-ppe-test3	# test build, not a release
+BUILD=v1.3.0-ppe-test4	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -98,6 +98,24 @@ ofield() { echo "$1" | awk -v k="$2:" '$1 == k {print $2; exit}'; }
 # Strict: exactly "want", anything else (missing, unavailable, junk) fails.
 need() {
 	[ "$2" = "$3" ] || { echo "$1 is '${2:-missing}' (need $3)"; return 1; }
+}
+
+# bridger_only DIR HOOK FILTERS: is this the one filter bridger puts on a bridge port
+# (ingress) or a bridge (egress), and nothing else? It takes a shortcut through the
+# bridge, there is no shaping in it, and the PPE is not told about bridged flows
+# (en7523_offload bit 4). Its other program, bridger_output, drops: not accepted.
+bridger_only() {
+	case "$2" in
+	ingress) [ -d "$1/brport" ] || return 1 ;;
+	egress) [ -d "$1/bridge" ] || return 1 ;;
+	*) return 1 ;;
+	esac
+	echo "$3" | awk '
+		{sub(/[ \t]+$/, "")}
+		$0 == "" || $0 == "filter protocol all pref 47872 bpf chain 0" {next}
+		/^filter protocol all pref 47872 bpf chain 0 handle 0x1 bridger_input:\[[0-9]+\] direct-action not_in_hw id [0-9]+ name bridger_input tag [0-9a-f]+( jited)?$/ {n++; next}
+		{bad = 1}
+		END {exit !(n == 1 && !bad)}'
 }
 
 # Safety pre-checks before switching HW NAT on. FAIL-CLOSED: anything that
@@ -176,7 +194,7 @@ preflight() {
 			return 1
 		fi
 		# ingress/clsact only holds filters and does nothing to a packet by
-		# itself; bridger puts an empty one on every port. The filters count.
+		# itself. The filters count, except the one of bridger.
 		if echo "$q" | grep -q '[a-z]gress_block'; then
 			echo "shared tc block on $v: cannot check for shaping"
 			return 1
@@ -185,7 +203,7 @@ preflight() {
 		for h in $hooks; do
 			fl=$("$TC" filter show dev "$v" "$h" 2>&1) ||
 				{ echo "tc filter show failed for $v $h: cannot check for shaping"; return 1; }
-			[ -z "$fl" ] || {
+			[ -z "$fl" ] || bridger_only "$d" "$h" "$fl" || {
 				echo "tc filters on $v $h would be bypassed by the PPE (SQM/QoS active)"
 				return 1
 			}

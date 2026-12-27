@@ -174,6 +174,28 @@ reset_dev; mktc "$CLSACT" egress 'filter protocol ip pref 1 bpf chain 0'; expect
 reset_dev; mktc 'qdisc ingress ffff: parent ffff:fff1' ingress 'filter protocol all pref 10 u32 action mirred egress redirect dev ifb4pon0'; expect "SQM ingress redirect to an ifb" refuse "tc filters"
 reset_dev; mktc "$CLSACT" ingress 'RTNETLINK answers: Operation not supported' 2; expect "filters cannot be listed" refuse "tc filter show failed"
 reset_dev; mktc "$CLSACT ingress_block 1"; expect "filters in a shared block" refuse "shared tc block"
+# as printed by tc-tiny 6.18 of the image, with the trailing blanks
+BH='filter protocol all pref 47872 bpf chain 0 '
+BF='filter protocol all pref 47872 bpf chain 0 handle 0x1 bridger_input:[5] direct-action not_in_hw id 5 name bridger_input tag 9776a6b9eb951ad6 jited '
+br() {	# HOOK WHAT expectation FILTERS [brport|bridge]
+	reset_dev; mktc "$CLSACT" "$1" "$4"; [ -z "${5:-}" ] || mkdir "$D/net/pon0/$5"
+	if [ "$3" = ok ]; then expect "$2" ok; else expect "$2" refuse "tc filters on pon0 $1"; fi
+}
+NL='
+'
+br ingress "filter of bridger on a bridge port, as on the modem (was refused)" ok "$BH$NL$BF" brport
+br egress "filter of bridger on a bridge" ok "$BH$NL$BF" bridge
+br ingress "filter of bridger, but not on a bridge port" refuse "$BH$NL$BF"
+br egress "filter of bridger on the egress of a bridge port" refuse "$BH$NL$BF" brport
+br ingress "a second filter next to that of bridger" refuse "$BH$NL$BF${NL}filter protocol all pref 1 matchall chain 0" brport
+br ingress "a second program at the same priority" refuse "$BH$NL$BF$NL${BF/0x1/0x2}" brport
+br ingress "that of bridger twice" refuse "$BH$NL$BF$NL$BF" brport
+br ingress "a flower offload rule of bridger" refuse "$BH$NL$BF${NL}filter protocol ip pref 47873 flower chain 0 handle 0x1" brport
+br ingress "another program at the priority of bridger" refuse "$BH$NL${BF//bridger_input/sqm}" brport
+br ingress "bridger_output, which drops" refuse "$BH$NL${BF//bridger_input/bridger_output}" brport
+br ingress "program of bridger at another priority" refuse "${BF/47872/1}" brport
+br ingress "program of bridger with an action behind it" refuse "$BH$NL$BF${NL}	action order 1:  police 0x1 rate 1Mbit" brport
+br ingress "header without a program" refuse "$BH" brport
 for q in cake htb hfsc tbf ets prio; do
 	reset_dev; mktc "qdisc $q 1: root
 $CLSACT"; expect "$q next to an empty clsact" refuse "shaping"

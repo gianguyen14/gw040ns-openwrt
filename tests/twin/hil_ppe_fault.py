@@ -23,7 +23,8 @@ the connection when HW NAT is tried on a PPE whose SRAM port behaves like PORT?
           hardware, with timeout-table-late nearly the same after the next wipe; with the last group it does not start at all, so those
           are not what the hardware does
 
-Wi-Fi is not part of the twin. The optics of the twin report alarms, so the
+Wi-Fi is not part of the twin; a LAN port with the name of an access point stands in for
+it where the filter of bridger is concerned. The optics of the twin report alarms, so the
 preflight gets a filtered "omcictl status"; everything else is that of the image.
 Registers, lost packets and the order of the register writes are taken from the twin,
 not from the driver. Needs qemu-ppe-learn.patch, unless --plain-twin is given. MODEL-TESTED only; nothing here says how the port of
@@ -206,6 +207,23 @@ try:
         r = preflight()
         ok("RC=1" in r and "tc filters on pppoe-wan ingress" in r, "preflight refuses a real filter")
         g.sh("tc filter del dev pppoe-wan ingress")
+        # a port like that of an access point: bridger puts its program on it
+        r = g.sh("ip link set lan4 down; ip link set lan4 name phy0-ap0; ip link set phy0-ap0 master br-lan; "
+                 "ip link set phy0-ap0 up; sleep 1; ip link show phy0-ap0; tc qdisc show dev phy0-ap0")
+        for _ in range(20):
+            fl = g.sh("tc filter show dev phy0-ap0 ingress")
+            if "bridger_input" in fl:
+                break
+            g.pump(1)
+        print("      phy0-ap0: " + repr(r[-600:]))
+        print("      phy0-ap0: " + repr(fl[-700:]))
+        ok("bridger_input" in fl, "bridger has its filter on a bridge port that is not a LAN port")
+        r = preflight()
+        ok("RC=0" in r, "preflight passes with the filter of bridger: %s" % re.findall(r"preflight .*", r)[-1:])
+        g.sh("tc filter add dev phy0-ap0 ingress pref 1 protocol all matchall action pass")
+        r = preflight()
+        ok("RC=1" in r and "tc filters on phy0-ap0 ingress" in r, "preflight refuses another filter next to that of bridger")
+        g.sh("tc filter del dev phy0-ap0 ingress pref 1")
 
     if not a.rc3:
         ok(g.stats()["engine"] == a.boot_en and g.stats()["sw_path"] == 1, "never set up: engine as at boot, software path")
