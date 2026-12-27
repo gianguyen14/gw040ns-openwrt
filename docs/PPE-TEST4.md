@@ -1,10 +1,23 @@
-# v1.3.0-ppe-test3: sửa HW NAT (PPE) sau lần thử trên modem thật
+# v1.3.0-ppe-test4: sửa HW NAT (PPE) sau lần thử trên modem thật
 
-**Bản này thay test1 và test2. Không bật HW NAT trên hai bản đó.** Test1 dừng engine khi gói vẫn được gửi
-vào nó. Test2 có thể bỏ sót một phần gói khi cấu hình cổng vào không đồng nhất, và có một cuộc đua với phần xPON (mục 2).
+**Bản này thay test3.** Khác test3 đúng một chỗ: preflight nhận ra filter của bridger trên cổng Wi-Fi, nên bật được HW NAT mà không phải
+dừng bridger. Driver giữ nguyên. **Không bật HW NAT trên test1 và test2**: test1 dừng engine khi gói vẫn được gửi vào nó, test2 có thể
+bỏ sót một phần gói khi cấu hình cổng vào không đồng nhất, và có một cuộc đua với phần xPON (mục 2).
 
-Đây là bản **thử nghiệm**, không phải release và không thay thế bản ổn định. HW NAT, WED
-và NPU vẫn tắt mặc định. Trên modem mới chỉ có test1 với HW NAT tắt (13 PASS). **HW NAT: hardware validation pending.**
+Đây là bản **thử nghiệm**, không phải release và không thay thế bản ổn định. HW NAT, WED và NPU vẫn tắt mặc định.
+
+## Đã chạy trên modem (test3, 2026-12-27, chỉ có máy dùng Wi-Fi)
+
+| Bước | Kết quả (`VERIFIED-HW`) |
+|---|---|
+| `gw040ns-validate` | 13 PASS, 0 FAIL |
+| `gw040ns-ppe-diag path` | PASS hai lần: cổng CPU nhận gói, hai thanh ghi về đúng giá trị cũ |
+| `preflight` khi bridger chạy | từ chối vì filter trên `phy0-ap0`; dừng bridger thì đạt. Lỗi này sửa ở test4 |
+| `enable 180` | engine chạy, `fault 0`, hai lần `validate` 0 FAIL, vẫn có Internet |
+| Hết giờ thử | tự tắt: `running 0`, `bound 0`, `last_stale 0`, `fault 0`, `sw_path 1`, `engine` như lúc boot, không có ghi muộn |
+
+Mới là một lần chạy và **không có luồng nào trong phần cứng**: driver chỉ nhận luồng từ cổng LAN có dây, luồng Wi-Fi bị từ chối
+(`ingress_reject` tăng tới 10480). Tăng tốc, tắt khi đang có luồng, và reboot khi HW NAT đang bật: **hardware validation pending.**
 
 Nhãn: `VERIFIED-HW` (đọc trên modem), `VERIFIED-SRC` (đọc trong mã nguồn),
 `VERIFIED-STOCK-RE` (dịch ngược `hw_nat.ko` gốc), `MODEL-TESTED` (chỉ mô hình/QEMU),
@@ -107,16 +120,44 @@ Tiếp:
 - `hw=1` chỉ nằm trong `/tmp`, không ghi xuống flash. Script boot giờ chạy thật.
 - Một tiến trình nền đưa firewall về phần mềm khi kernel dừng PPE.
 - Preflight xét filter thật trong `clsact`/`ingress`. Không đọc được filter thì vẫn từ chối; cake, htb, hfsc, tbf… vẫn bị từ chối.
+- Test4: chấp nhận đúng một filter, `bridger_input` của bridger (bpf, độ ưu tiên 47872), khi nó nằm một mình ở ingress của một cổng bridge hoặc
+  egress của một bridge. Nó chỉ đi tắt trong bridge, không giới hạn băng thông. Filter khác, kể cả nằm cạnh nó, và `bridger_output`
+  (chương trình có bỏ gói) vẫn bị từ chối.
 - Validator báo FAIL khi engine không chạy, còn entry stale/không đọc được, hoặc không có luồng nào hướng GPON.
 
 ## 3. Kết quả kiểm thử (mô phỏng)
+
+### Test4
+
+Kernel và device tree giống test3 từng byte (`39ff71d6…`); trong rootfs chỉ khác `gw040ns-accel` và danh mục gói. Vì vậy kết quả tầng driver của test3
+bên dưới vẫn áp dụng, còn các bài tầng ảnh được chạy lại trên test4.
+
+Lỗi trên modem được dựng lại bằng ảnh test3 thật: một cổng LAN đổi tên thành `phy0-ap0` nằm trong `br-lan`, bridger thật tự gắn filter, và preflight
+từ chối với đúng thông báo đã thấy trên modem.
+
+| Kiểm thử trên QEMU 0001 đến 0013 nguyên bản, engine chạy từ lúc boot | test3 | test4 |
+|---|---|---|
+| Preflight khi bridger có filter trên `phy0-ap0` | từ chối, như trên modem | đạt |
+| Thêm một filter khác cạnh filter của bridger | - | từ chối |
+| Bật, tải, reload firewall, tắt, hết giờ thử, với filter của bridger: `works`, `timeout`, `timeout-read` hỗn hợp | - | PASS (`timeout-read` ở lượt chạy lại), 0 gói mất |
+| Reboot, mất điện khi `hw=1`; nâng cấp từ rc3 có `hw=1`; quay lại rc3 | PASS | PASS |
+| 27 bài mã nguồn; riêng preflight 106 ca, trong đó 13 ca mới cho bridger | - | đạt; script test3 trượt đúng hai ca mới "phải chấp nhận" |
+| 18 bài test ảnh | đạt | 17 đạt, `late_wb` FAIL |
+
+- `timeout-read` lượt đầu hụt 2/30 gói khi HW NAT **chưa bật**, lúc nhiều máy ảo cùng chạy. Chạy lại một mình: PASS.
+- **`late_wb` lúc đạt lúc không.** Chế độ mặc định chạy 4 lần: 2 lần PASS, 2 lần FAIL (một lần ở 5 ms, một lần ở 15 ms). Khi FAIL, driver thấy entry lạ lúc
+  kiểm tra bảng vừa xóa và khóa HW NAT đến khi reboot (`fault stale`); không entry nào còn BIND. Máy test đang tải nặng cả hai lần, nhưng chưa chứng
+  minh được đó là nguyên nhân. Với `--in-use --settle`, 5 ms: PASS 4/4. Kernel giống test3 nên đây không phải lỗi mới của test4. Nếu chip có ghi muộn đúng lúc đó, HW NAT có thể
+  tự khóa; tiêu chí của bài test được giữ nguyên.
+
+### Test3
 
 Tất cả là `MODEL-TESTED`. "Như modem" nghĩa là engine chạy từ lúc boot và gói vào một PPE đã dừng thì mất. Phép đo lấy từ
 bên ngoài guest: thanh ghi và bộ nhớ qua qtest, số gói mất qua bộ đếm của QEMU, thứ tự ghi qua vết thanh ghi. Không dựa vào bộ đếm của driver.
 
 Trên QEMU với patch 0001 đến 0013 **nguyên bản**, không thêm gì:
 
-| Kiểm thử | Kết quả bản này |
+| Kiểm thử | Kết quả test3 |
 |---|---|
 | Như modem, cổng SRAM bình thường | PASS, 0 gói mất ở PPE đã dừng |
 | Như modem, cổng SRAM cần `EN=1` (`timeout`) | PASS |
@@ -133,7 +174,7 @@ cấu hình hỗn hợp vẫn FAIL (5 gói mất, có lớp gói còn trỏ vào
 
 Trên 0013 cộng `tests/twin/qemu-ppe-learn.patch` (thêm các kiểu lỗi, giữ `EN` qua reset, cổng đóng là `0xf`). "Hỗn hợp" là `GDM1=07f04000`, `GDM2=17f1455f`:
 
-| Kiểm thử | test2 (đối chứng) | bản này |
+| Kiểm thử | test2 (đối chứng) | test3 |
 |---|---|---|
 | Hỗn hợp, SRAM không đọc được | **mất mạng hẳn**: 0/30 gói, PPPoE rớt, 67 gói mất ở PPE đã dừng | PASS: enable bị từ chối, 750/750 gói; `GDM1=07f00000`, `GDM2=17f1555f`: lớp đóng `f` và bit điều khiển giữ nguyên |
 | Hỗn hợp, SRAM bình thường | gói bị gửi vào PPE đã dừng, mất 5 gói | PASS, mất 0 gói, thanh ghi về đúng `07f04000`/`17f1455f` |
@@ -156,7 +197,7 @@ bảng đang chuyển gói (do bài test ghi từ bên ngoài). Với `--in-use 
 
 | Kernel | 5 ms trong khoảng chờ, 4 lần | 5 và 15 ms sau khi dừng |
 |---|---|---|
-| **Bản này** | PASS 4/4 | PASS |
+| **Test3** | PASS 4/4 | PASS |
 | Kernel test, không bật lỗi | PASS 4/4 | PASS |
 | Không quét bảng đã nghỉ | FAIL 4/4 | FAIL ở 15 ms |
 | Bỏ thời gian chờ | FAIL 2/4 | có lượt FAIL, có lượt PASS |
@@ -181,11 +222,11 @@ chip có làm vậy hay không là `UNVERIFIED`.
 
 Log của mọi lượt nằm trong gói. Bài test của twin nhận một `omcictl status` đã lọc cảnh báo quang, vì phần quang của twin luôn báo động.
 
-Ảnh (build từ commit `a3e0d2c`; các commit sau chỉ sửa test và tài liệu):
+Ảnh test4 (build từ commit `491f63b`; các commit sau chỉ sửa tài liệu):
 
 ```
-1af8c0c3cdadbee39b1aa5523cb9264fb81131218b70567d383e5499811b9cc6  squashfs-sysupgrade.bin
-e0f7f939378c83f2696c757a11cc6098c0734c24afd9acbec68dabff05c6df84  initramfs-kernel.bin
+f843fe6ae74c5a16f8059c43a7419d24027337f294081ea5b0a3ad6405f6f166  squashfs-sysupgrade.bin
+274a7c45b5b92c69edd22dc4202de9be85945c3a5b299ce50f7aed0c89af6122  initramfs-kernel.bin
 ```
 
 QEMU không cho biết tốc độ thật, không có Wi-Fi (chưa kiểm được fallback của Wi-Fi), và không chứng minh cổng SRAM hay PPE đã dừng của chip hoạt động ra sao.
@@ -244,7 +285,7 @@ gw040ns-accel preflight
 gw040ns-accel enable 180
 ```
 
-Trong 3 phút đó tạo upload từ LAN, mở vài trang web, kiểm tra Wi-Fi, rồi chạy:
+Trong 3 phút đó tạo upload từ một máy **cắm dây LAN** (luồng Wi-Fi không vào phần cứng), mở vài trang web, kiểm tra Wi-Fi, rồi chạy:
 
 ```sh
 gw040ns-accel validate
@@ -268,10 +309,9 @@ nếu lệnh báo không xác minh được thì reboot. Gửi lại `gw040ns-ac
 
 ## 5. Còn phải xác minh trên phần cứng
 
-- Cổng SRAM trả lời khi `EN=1` và bảng SRAM bật (bước 1).
 - Luồng thật được bind và gói đi ra GPON đúng, có tăng tốc.
 - Tắt khi đang có tải mà không mất mạng; đọc lại 13 thanh ghi đúng giá trị cũ.
-- PPE đã dừng làm mất gói (nguyên nhân mất Internet) và cổng CPU nhận gói (bước 3). Hữu ích là toàn bộ `gw040ns-accel status` và `dmesg` của lần đó:
+- PPE đã dừng làm mất gói (nguyên nhân mất Internet). Nếu HW NAT lại hỏng, hữu ích là toàn bộ `gw040ns-accel status` và `dmesg` của lần đó:
   `flush_runs 1` nghĩa là hỏng ở lần khởi động đầu, từ `2` trở lên nghĩa là hỏng sau khi engine đã chạy một lần.
 - Hành vi write-back của engine đã dừng (H-01) và chế độ hash (H-32).
 - Wi-Fi, nhiệt độ và chạy dài.

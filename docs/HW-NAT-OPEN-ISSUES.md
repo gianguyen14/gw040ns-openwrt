@@ -2,8 +2,9 @@
 
 HW NAT is **off by default, non-persistent (off after every boot) and
 experimental**. It was tried once on a GW040-NS, with v1.3.0-rc3: it did not start and
-the Internet connection was lost until a reboot (H-27). The fixes since then have
-not been run on hardware ([`PPE-TEST3.md`](PPE-TEST3.md)). Stable v1.2.0 is not
+the Internet connection was lost until a reboot (H-27). With the fixes since then (test3)
+it ran there once for 3 minutes and switched itself off cleanly, with Wi-Fi clients only, so without
+a flow in hardware ([`PPE-TEST4.md`](PPE-TEST4.md)). Stable v1.2.0 is not
 affected: with `en7523_hw_offload=0` the datapath is the v1.2.0 one.
 
 Labels: `VERIFIED-HW` (seen on the modem), `VERIFIED-STOCK-RE` (stock
@@ -48,13 +49,14 @@ modem), `DEFERRED`.
 | H-24 | P0 | No flow towards GPON could bind: xPON netdev looked up with the wrong index. The guard of `en7523_diag` against a running GPON never worked for the same reason | `MODEL-TESTED` (rc1 fails) | FIXED (950-46) |
 | H-25 | P1 | A closed connection, and every idle one after 30 s, wiped the whole table; above about 3 per second the engine was off all the time | `MODEL-TESTED` | FIXED (950-46) for entries the hardware ended itself. Many bound flows removed at once still do this; traffic then uses the CPU |
 | H-26 | P1 | A flush could restart the engine after `remove()`; parameter handlers could use a freed PPE; 32-bit jiffies in the rest time | `VERIFIED-SRC`, `MODEL-TESTED` | FIXED (950-46) |
-| H-27 | P0 | rc3 on hardware: engine 0, fault 1, 512 "stale" entries, disable fails. The driver used the SRAM port in a state in which stock never uses it, and counted every unreadable entry as bound | `VERIFIED-HW` (state), `MODEL-TESTED` (rc3 driver and image reproduce it) | FIXED in the model (950-90); hardware validation pending |
+| H-27 | P0 | rc3 on hardware: engine 0, fault 1, 512 "stale" entries, disable fails. The driver used the SRAM port in a state in which stock never uses it, and counted every unreadable entry as bound | `VERIFIED-HW` (state), `MODEL-TESTED` (rc3 driver and image reproduce it) | FIXED in the model (950-90). One run of test3 on the modem: enable, 3 min, disable, no fault, 0 stale. With bound flows: hardware validation pending |
 | H-28 | P0 | `gw040ns-accel enable` reported success with the engine off: the write of 1 set nothing up before the first flow | `VERIFIED-HW`, `VERIFIED-SRC` | FIXED (950-90, script), tested |
 | H-29 | P0 | `flow_offloading_hw=1` survived every reboot: `USE_PROCD=0` in the init script selects procd, so the script never ran | `VERIFIED-HW` (seen), `VERIFIED-SRC`, reproduced with the rc3 image | FIXED, tested |
 | H-30 | P2 | Preflight took the empty `clsact` of bridger for SQM | `VERIFIED-HW`, `VERIFIED-SRC` | FIXED: the filters decide, tested |
+| H-34 | P2 | Preflight took the filter of bridger on an access point (`bridger_input`, bpf, priority 47872) for SQM, so HW NAT could be enabled only with bridger stopped | `VERIFIED-HW` (gone once bridger is stopped), `VERIFIED-SRC`, reproduced with the test3 image | FIXED: exactly this filter on a bridge port or bridge is accepted, any other is still refused; tested |
 | H-31 | P1 | Registers the stock module programs and rc3 did not: bind limits (0 after reset), the IP protocol list, bits of `PPE_GLO_CFG` | `VERIFIED-STOCK-RE` | FIXED (950-90); effect on hardware pending |
 | H-32 | P1 | Hash configuration differs from stock (`TB_HASH_CFG` bits 24, 28, 29). Not changed: the software index of an entry depends on it | `VERIFIED-STOCK-RE` | OPEN |
-| H-33 | P0 | Why the Internet connection was lost in the rc3 run: rc3 stopped the engine and left the ingress of GDM1 and GDM2 on it. The engine at boot and the ingress are read on hardware; that a stopped PPE loses packets is not, but with that the rc3 image loses the connection in the model and otherwise not | `VERIFIED-HW` (EN=1, ingress), `INFERRED` (the loss) | FIXED in the model: ingress to the CPU ports first, off = as found. `gw040ns-ppe-diag path` tests the CPU ports on the board before HW NAT is enabled |
+| H-33 | P0 | Why the Internet connection was lost in the rc3 run: rc3 stopped the engine and left the ingress of GDM1 and GDM2 on it. The engine at boot and the ingress are read on hardware; that a stopped PPE loses packets is not, but with that the rc3 image loses the connection in the model and otherwise not | `VERIFIED-HW` (EN=1, ingress), `INFERRED` (the loss) | FIXED in the model: ingress to the CPU ports first, off = as found. `gw040ns-ppe-diag path` tests the CPU ports on the board before HW NAT is enabled: passed there twice (`VERIFIED-HW`) |
 
 ## 2. P0
 
