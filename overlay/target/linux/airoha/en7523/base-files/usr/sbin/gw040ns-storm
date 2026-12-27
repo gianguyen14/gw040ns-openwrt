@@ -1,0 +1,149 @@
+#!/bin/sh
+# Hardware storm control of the LAN switch. EXPERIMENTAL: register layout not yet
+# verified on the chip. Off unless switched on.
+#
+#   gw040ns-storm set PORT CLASSES RATE   CLASSES: bc, mc (implies bc), uc, joined by ","
+#                                         RATE as for tc: 5mbit; counted for all classes together
+#   gw040ns-storm clear PORT|all
+#   gw040ns-storm status [PORT]
+#   gw040ns-storm apply                   what /etc/config/gw040ns_storm asks for
+#
+# Rules go in with skip_sw: the switch takes them or they are refused. There is no
+# software fallback. "active" is said only after the register was read back.
+PREF="49001 49002 49003"
+RUN=/var/run/gw040ns-storm
+
+die() { echo "gw040ns-storm: $*" >&2; exit 1; }
+
+lan_port() {
+	case "$1" in lan[1-4]) [ -e "/sys/class/net/$1/phys_switch_id" ] ;; *) false ;; esac
+}
+
+# reg PORT ADDRESS: value the switch holds now, as 8 hex digits
+reg() {
+	ethtool -d "$1" raw on 2>/dev/null | hexdump -v -e '2/4 "%08x " "\n"' |
+		awk -v a="$(printf %08x "$2")" '$1 == a {print $2; f = 1} END {exit !f}'
+}
+
+bsr_addr() { echo $((0x201c + ${1#lan} * 0x100)); }
+
+drop_rules() {
+	for p in $PREF; do tc filter del dev "$1" ingress pref $p 2>/dev/null; done
+	! tc filter show dev "$1" ingress | grep -qE 'pref 4900[123] '
+}
+
+# add_rules PORT CLASSES RATE
+add_rules() {
+	idx=$((49000 + ${1#lan})) n=0 act=
+	tc qdisc show dev "$1" | grep -q clsact || tc qdisc add dev "$1" clsact || return 1
+	for c in $(echo "$2" | tr , ' '); do
+		n=$((n + 1))
+		case $c in
+		bc) m="dst_mac ff:ff:ff:ff:ff:ff" ;;
+		mc) m="dst_mac 01:00:00:00:00:00/01:00:00:00:00:00" ;;
+		uc) m="l2_miss 1 dst_mac 00:00:00:00:00:00/01:00:00:00:00:00" ;;
+		*) echo "unknown class $c" >&2; return 1 ;;
+		esac
+		# the first rule makes the meter, the others share it
+		[ -n "$act" ] || act="police rate $3 burst 64k conform-exceed drop/ok index $idx"
+		tc filter add dev "$1" ingress pref 4900$n protocol all flower skip_sw $m action $act || return 1
+		act="police index $idx"
+	done
+	[ $n -gt 0 ]
+}
+
+want_bits() {
+	b=0
+	for c in $(echo "$1" | tr , ' '); do
+		case $c in bc) b=$((b | 4)) ;; mc) b=$((b | 6)) ;; uc) b=$((b | 1)) ;; esac
+	done
+	echo $b
+}
+
+# kbit/s of the threshold for 1000M in a BSR value
+kbps() { echo $(((($1 >> 16) & 255) * (64 << (2 * (($1 >> 24) & 3))))); }
+
+verify() {
+	v=$(reg "$1" "$(bsr_addr "$1")") || return 1
+	v=$((0x$v))
+	[ $(((v >> 31) & 1)) = 1 ] && [ $(((v >> 28) & 7)) = "$(want_bits "$2")" ] && [ "$(kbps $v)" -gt 0 ]
+}
+
+cmd_set() {
+	lan_port "$1" || die "$1 is not a LAN port of the switch"
+	[ -n "$2" ] && [ -n "$3" ] || die "usage: set PORT CLASSES RATE"
+	old=$(cat "$RUN/$1" 2>/dev/null)
+	drop_rules "$1" || die "the rules of $1 cannot be removed"
+	if add_rules "$1" "$2" "$3" && verify "$1" "$2"; then
+		echo "$2 $3" > "$RUN/$1"
+		return 0
+	fi
+	drop_rules "$1"; rm -f "$RUN/$1"
+	if [ -n "$old" ]; then
+		set -- "$1" $old
+		add_rules "$1" "$2" "$3" && verify "$1" "$2" && echo "$2 $3" > "$RUN/$1" &&
+			die "refused, the previous setting ($old) is back"
+		drop_rules "$1"
+		die "refused, and the previous setting could not be restored: off"
+	fi
+	die "refused by the switch: off"
+}
+
+cmd_clear() {
+	[ "$1" = all ] && set -- lan1 lan2 lan3 lan4
+	rc=0
+	for d; do
+		lan_port "$d" || die "$d is not a LAN port of the switch"
+		drop_rules "$d" && rm -f "$RUN/$d" || { echo "$d: rules not removed" >&2; rc=1; }
+	done
+	return $rc
+}
+
+cmd_status() {
+	echo "chip=$(reg lan1 0x7ffc || echo unreadable) evidence=not-verified-on-silicon"
+	for d in ${1:-lan1 lan2 lan3 lan4}; do
+		lan_port "$d" || die "$d is not a LAN port of the switch"
+		req=$(cat "$RUN/$d" 2>/dev/null)
+		v=$(reg "$d" "$(bsr_addr "$d")") || { echo "$d: requested=\"${req:-off}\" state=fault reason=\"register not readable\""; continue; }
+		x=$((0x$v))
+		eff=off
+		if [ $(((x >> 31) & 1)) = 1 ] && [ $(((x >> 28) & 7)) != 0 ]; then
+			eff=
+			[ $((x >> 30 & 1)) = 1 ] && eff=bc
+			[ $((x >> 29 & 1)) = 1 ] && eff=$eff,mc
+			[ $((x >> 28 & 1)) = 1 ] && eff=$eff,uc
+			eff="${eff#,} $(kbps $x)kbit"
+		fi
+		hw=$(tc filter show dev "$d" ingress | awk '/pref 4900[123] /{p = 1} /^filter/ && !/pref 4900[123] /{p = 0} p && $1 == "in_hw" {n++} END {print n + 0}')
+		if [ -z "$req" ]; then
+			st=off; [ "$hw" = 0 ] || st=fault
+		elif [ "$hw" -gt 0 ] && verify "$d" "${req% *}"; then
+			st=active
+		else
+			st=fault
+		fi
+		echo "$d: requested=\"${req:-off}\" effective=\"$eff\" state=$st in_hw=$hw bsr=0x$v drops=unknown"
+	done
+	echo "drops: the counter of the switch for them is not known; compare ethtool -S lanN before and after"
+}
+
+cmd_apply() {
+	. /lib/functions.sh
+	rc=0
+	cmd_clear all || rc=1
+	port() {
+		config_get_bool e "$1" enabled 0; [ "$e" = 1 ] || return 0
+		config_get p "$1" port; config_get c "$1" classes; config_get r "$1" rate
+		(cmd_set "$p" "$c" "$r") || rc=1
+	}
+	config_load gw040ns_storm; config_foreach port port
+	return $rc
+}
+
+mkdir -p $RUN
+exec 9> /var/lock/gw040ns-storm.lock; flock 9
+c=$1; [ $# -gt 0 ] && shift
+case "$c" in
+set|clear|status|apply) cmd_$c "$@" ;;
+*) sed -n '5,10s/^# *//p' "$0"; exit 1 ;;
+esac

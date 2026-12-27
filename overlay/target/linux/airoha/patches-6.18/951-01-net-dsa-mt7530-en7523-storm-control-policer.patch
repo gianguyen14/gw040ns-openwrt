@@ -1,0 +1,468 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: dsa: mt7530: en7523: storm meter, ingress policer, register dump
+
+The switch of the EN7523 has one storm meter per ingress port, which can
+count broadcast, multicast and unknown unicast (BSR), and an ingress rate
+limiter for all traffic of a port. Offer them through tc:
+
+  tc qdisc add dev lan1 clsact
+  tc filter add dev lan1 ingress pref 1 flower skip_sw dst_mac ff:ff:ff:ff:ff:ff \
+     action police rate 5mbit burst 64k conform-exceed drop/ok index 1
+  tc filter add dev lan1 ingress pref 9 matchall skip_sw \
+     action police rate 100mbit burst 64k conform-exceed drop/ok
+
+There is a single meter per port: rules for more classes are taken only with
+the same police action, and unknown multicast alone is refused because the
+meter counts all multicast. The thresholds of the three link speeds get the
+same rate. Every write is read back, a rule that did not reach the register is
+taken back and reported. The register is as it was after the last rule is gone.
+
+"ethtool -d lanN" shows the registers and the chip revision.
+
+Nothing is switched on by default. Register layout from the GPL mt762x switch
+driver and from observed vendor behaviour, not yet verified on the chip.
+---
+--- a/drivers/net/dsa/mt7530.c
++++ b/drivers/net/dsa/mt7530.c
+@@ -3251,6 +3251,359 @@
+ 	return 0;
+ }
+ 
++/* Registers of a port for "ethtool -d", as pairs of address and value */
++static const struct {
++	u16 base;
++	bool global;
++} mt753x_port_regs[] = {
++	{ MT7530_CREV, true },
++	{ 0x2000 }, { 0x2004 }, { 0x200c }, { 0x2010 }, { 0x2014 },
++	{ 0x201c }, { 0x1800 }, { MT753X_GIRLCR, true },
++	{ 0x1040 }, { MT753X_GERLCR, true }, { 0x3000 }, { 0x3008 },
++	{ MT753X_BPC, true }, { MT753X_RGAC1, true }, { MT753X_RGAC2, true },
++	{ MT753X_MFC, true }, { MT753X_AGC, true },
++};
++
++static int mt753x_get_regs_len(struct dsa_switch *ds, int port)
++{
++	struct mt7530_priv *priv = ds->priv;
++
++	return priv->id == ID_EN7523 ?
++	       ARRAY_SIZE(mt753x_port_regs) * 2 * sizeof(u32) : 0;
++}
++
++static void mt753x_get_regs(struct dsa_switch *ds, int port,
++			    struct ethtool_regs *regs, void *p)
++{
++	struct mt7530_priv *priv = ds->priv;
++	u32 *out = p;
++	int i;
++
++	if (priv->id != ID_EN7523)
++		return;
++
++	regs->version = 1;
++	for (i = 0; i < ARRAY_SIZE(mt753x_port_regs); i++) {
++		u32 reg = mt753x_port_regs[i].base;
++
++		if (!mt753x_port_regs[i].global)
++			reg += port * 0x100;
++		*out++ = reg;
++		*out++ = mt7530_read(priv, reg);
++	}
++}
++
++/* The meter of BSR counts in steps of 64 kbit/s, 256 kbit/s, 1 or 4 Mbit/s, up
++ * to 255 of them, with a threshold of its own for each link speed. They all get
++ * the same rate, so that it stays when the link speed changes. Never round up.
++ */
++static int mt753x_storm_rate(u64 rate_bytes_ps, u32 *rate,
++			     struct netlink_ext_ack *extack)
++{
++	u64 kbps = div_u64(rate_bytes_ps, 125);
++	u32 unit, n;
++
++	for (unit = 0; unit < 4; unit++)
++		if (kbps < (u64)(BSR_STORM_MAX + 1) * (64 << (2 * unit)))
++			break;
++	if (unit == 4) {
++		NL_SET_ERR_MSG_MOD(extack, "Storm rate above 1044 Mbit/s");
++		return -ERANGE;
++	}
++
++	n = (u32)kbps / (64 << (2 * unit));
++	if (!n) {
++		NL_SET_ERR_MSG_MOD(extack, "Storm rate below 64 kbit/s");
++		return -ERANGE;
++	}
++
++	*rate = FIELD_PREP(BSR_STRM_UNIT_MASK, unit) |
++		FIELD_PREP(BSR_STORM_1G_MASK, n) |
++		FIELD_PREP(BSR_STORM_100M_MASK, n) |
++		FIELD_PREP(BSR_STORM_10M_MASK, n);
++	return 0;
++}
++
++static int mt753x_storm_classes(struct flow_cls_offload *cls, u32 *classes)
++{
++	static const u8 group[ETH_ALEN] = { 0x01 };
++	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
++	struct netlink_ext_ack *extack = cls->common.extack;
++	struct flow_match_eth_addrs eth;
++	bool miss = false;
++
++	if (cls->common.chain_index) {
++		NL_SET_ERR_MSG_MOD(extack, "Only chain 0 is supported");
++		return -EOPNOTSUPP;
++	}
++
++	if (rule->match.dissector->used_keys &
++	    ~(BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_META) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS)) ||
++	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS))
++		goto unsupported;
++
++	if (flow_rule_match_has_control_flags(rule, extack))
++		return -EOPNOTSUPP;
++
++	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
++		struct flow_match_control match;
++
++		flow_rule_match_control(rule, &match);
++		if (match.key->addr_type)
++			goto unsupported;
++	}
++
++	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
++		struct flow_match_basic match;
++
++		flow_rule_match_basic(rule, &match);
++		if (match.mask->n_proto || match.mask->ip_proto)
++			goto unsupported;
++	}
++
++	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META)) {
++		struct flow_match_meta match;
++
++		flow_rule_match_meta(rule, &match);
++		if (match.mask->ingress_ifindex || match.mask->ingress_iftype)
++			goto unsupported;
++		if (match.mask->l2_miss) {
++			if (!match.key->l2_miss)
++				goto unsupported;
++			miss = true;
++		}
++	}
++
++	flow_rule_match_eth_addrs(rule, &eth);
++	if (!is_zero_ether_addr(eth.mask->src))
++		goto unsupported;
++
++	if (!miss && is_broadcast_ether_addr(eth.mask->dst) &&
++	    is_broadcast_ether_addr(eth.key->dst)) {
++		*classes = BSR_STRM_BC_INC;
++		return 0;
++	}
++
++	if (ether_addr_equal(eth.mask->dst, group)) {
++		if (!is_multicast_ether_addr(eth.key->dst)) {
++			if (miss) {
++				*classes = BSR_STRM_UC_INC;
++				return 0;
++			}
++		} else if (miss) {
++			/* do not promise to spare joined groups */
++			NL_SET_ERR_MSG_MOD(extack,
++					   "The meter counts all multicast, not only unknown groups");
++			return -EOPNOTSUPP;
++		} else {
++			/* the group bit is set in broadcast too */
++			*classes = BSR_STRM_MC_INC | BSR_STRM_BC_INC;
++			return 0;
++		}
++	}
++
++unsupported:
++	NL_SET_ERR_MSG_MOD(extack,
++			   "Only broadcast, multicast or missed (l2_miss) unicast destinations can be metered");
++	return -EOPNOTSUPP;
++}
++
++static int mt753x_storm_police(struct flow_cls_offload *cls,
++			       const struct flow_action_entry **police)
++{
++	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
++	struct netlink_ext_ack *extack = cls->common.extack;
++	const struct flow_action_entry *act = &rule->action.entries[0];
++
++	if (!flow_offload_has_one_action(&rule->action) ||
++	    act->id != FLOW_ACTION_POLICE) {
++		NL_SET_ERR_MSG_MOD(extack, "Only a single police action is supported");
++		return -EOPNOTSUPP;
++	}
++
++	if (!flow_action_basic_hw_stats_check(&rule->action, extack))
++		return -EOPNOTSUPP;
++
++	if (act->police.exceed.act_id != FLOW_ACTION_DROP ||
++	    (act->police.notexceed.act_id != FLOW_ACTION_PIPE &&
++	     act->police.notexceed.act_id != FLOW_ACTION_ACCEPT)) {
++		NL_SET_ERR_MSG_MOD(extack, "Police must be conform-exceed drop/ok");
++		return -EOPNOTSUPP;
++	}
++
++	if (act->police.rate_pkt_ps || !act->police.rate_bytes_ps ||
++	    act->police.peakrate_bytes_ps || act->police.avrate ||
++	    act->police.overhead) {
++		NL_SET_ERR_MSG_MOD(extack, "Police must be a plain rate in bits per second");
++		return -EOPNOTSUPP;
++	}
++
++	*police = act;
++	return 0;
++}
++
++/* Bring BSR in line with the rules of the port, and look whether it took it */
++static int mt753x_storm_apply(struct mt7530_priv *priv, int port, u32 rate)
++{
++	struct mt7530_port *p = &priv->ports[port];
++	u32 classes = 0, val;
++	int i;
++
++	for (i = 0; i < MT753X_STORM_RULES; i++)
++		classes |= p->storm[i].classes;
++
++	val = classes ? BSR_STRM_MODE_RATE | classes | rate :
++			p->storm_saved & BSR_OWNED;
++	mt7530_rmw(priv, MT753X_BSR_P(port), BSR_OWNED, val);
++
++	return (mt7530_read(priv, MT753X_BSR_P(port)) & BSR_OWNED) == val ?
++	       0 : -EIO;
++}
++
++static int mt753x_cls_flower_add(struct dsa_switch *ds, int port,
++				 struct flow_cls_offload *cls, bool ingress)
++{
++	struct netlink_ext_ack *extack = cls->common.extack;
++	const struct flow_action_entry *act;
++	struct mt7530_priv *priv = ds->priv;
++	struct mt753x_storm_rule *rule = NULL;
++	struct mt7530_port *p = &priv->ports[port];
++	u32 classes, rate, old_rate = 0;
++	bool first = true;
++	int i, ret;
++
++	/* The register is known for this switch only */
++	if (priv->id != ID_EN7523)
++		return -EOPNOTSUPP;
++
++	if (!ingress) {
++		NL_SET_ERR_MSG_MOD(extack, "Only supported on ingress");
++		return -EOPNOTSUPP;
++	}
++
++	ret = mt753x_storm_classes(cls, &classes);
++	if (ret)
++		return ret;
++	ret = mt753x_storm_police(cls, &act);
++	if (ret)
++		return ret;
++	ret = mt753x_storm_rate(act->police.rate_bytes_ps, &rate, extack);
++	if (ret)
++		return ret;
++
++	mutex_lock(&priv->reg_mutex);
++	for (i = 0; i < MT753X_STORM_RULES; i++) {
++		if (!p->storm[i].classes) {
++			if (!rule)
++				rule = &p->storm[i];
++			continue;
++		}
++		first = false;
++		old_rate = p->storm[i].rate;
++		/* One meter for all classes: only a shared police action says
++		 * the same thing to tc.
++		 */
++		if (p->storm[i].police_index != act->hw_index ||
++		    p->storm[i].rate != rate) {
++			NL_SET_ERR_MSG_MOD(extack,
++					   "One storm meter per port: use the same police index for all classes");
++			ret = -EBUSY;
++			goto out;
++		}
++	}
++	if (!rule) {
++		NL_SET_ERR_MSG_MOD(extack, "No more storm rules on this port");
++		ret = -ENOSPC;
++		goto out;
++	}
++
++	if (first)
++		p->storm_saved = mt7530_read(priv, MT753X_BSR_P(port));
++
++	rule->cookie = cls->cookie;
++	rule->police_index = act->hw_index;
++	rule->rate = rate;
++	rule->classes = classes;
++
++	ret = mt753x_storm_apply(priv, port, rate);
++	if (ret) {
++		NL_SET_ERR_MSG_MOD(extack, "The switch did not take the storm rate");
++		memset(rule, 0, sizeof(*rule));
++		if (mt753x_storm_apply(priv, port, old_rate))
++			dev_err(priv->dev, "port %d: storm control is in an unknown state\n",
++				port);
++	}
++out:
++	mutex_unlock(&priv->reg_mutex);
++	return ret;
++}
++
++static int mt753x_cls_flower_del(struct dsa_switch *ds, int port,
++				 struct flow_cls_offload *cls, bool ingress)
++{
++	struct mt7530_priv *priv = ds->priv;
++	struct mt7530_port *p = &priv->ports[port];
++	int i, ret = -ENOENT;
++
++	mutex_lock(&priv->reg_mutex);
++	for (i = 0; i < MT753X_STORM_RULES; i++) {
++		if (!p->storm[i].classes || p->storm[i].cookie != cls->cookie)
++			continue;
++		ret = p->storm[i].rate;
++		memset(&p->storm[i], 0, sizeof(p->storm[i]));
++		ret = mt753x_storm_apply(priv, port, ret);
++		if (ret)
++			dev_err(priv->dev, "port %d: storm control was not updated\n",
++				port);
++		break;
++	}
++	mutex_unlock(&priv->reg_mutex);
++
++	return ret;
++}
++
++/* Everything a port receives, unlike the storm meter */
++static int mt753x_port_policer_add(struct dsa_switch *ds, int port,
++				   struct dsa_mall_policer_tc_entry *policer)
++{
++	u64 cir = div_u64(policer->rate_bytes_per_sec, 125 * IRLCR_CIR_UNIT_KBPS);
++	struct mt7530_priv *priv = ds->priv;
++	u32 mant, val;
++
++	if (priv->id != ID_EN7523)
++		return -EOPNOTSUPP;
++	if (!cir || cir > IRLCR_CIR_MAX)
++		return -ERANGE;
++
++	mant = clamp_t(u32, DIV_ROUND_UP(policer->burst, IRLCR_BURST_UNIT), 1,
++		       FIELD_MAX(IRLCR_MANT_MASK));
++	val = FIELD_PREP(IRLCR_CIR_MASK, (u32)cir & 0xffff) |
++	      (cir >> 16 ? IRLCR_CIR_16 : 0) | IRLCR_EN |
++	      FIELD_PREP(IRLCR_EXP_MASK, 7) | IRLCR_TBF_MODE |
++	      FIELD_PREP(IRLCR_MANT_MASK, mant);
++
++	mt7530_rmw(priv, MT753X_GIRLCR, IGR_BC_MASK, IGR_BC_CRC_IPG_PREAMBLE);
++	mt7530_write(priv, MT753X_IRLCR_P(port), val);
++	if (mt7530_read(priv, MT753X_IRLCR_P(port)) == val)
++		return 0;
++
++	mt7530_write(priv, MT753X_IRLCR_P(port), 0);
++	dev_err(priv->dev, "port %d: the switch did not take the policer\n", port);
++	return -EIO;
++}
++
++static void mt753x_port_policer_del(struct dsa_switch *ds, int port)
++{
++	struct mt7530_priv *priv = ds->priv;
++
++	mt7530_write(priv, MT753X_IRLCR_P(port), 0);
++	if (mt7530_read(priv, MT753X_IRLCR_P(port)) & IRLCR_EN)
++		dev_err(priv->dev, "port %d: the policer is still on\n", port);
++}
++
+ static int mt753x_setup_tc(struct dsa_switch *ds, int port,
+ 			   enum tc_setup_type type, void *type_data)
+ {
+@@ -3388,6 +3741,12 @@
+ 	.set_mac_eee		= mt753x_set_mac_eee,
+ 	.conduit_state_change	= mt753x_conduit_state_change,
+ 	.port_setup_tc		= mt753x_setup_tc,
++	.get_regs_len		= mt753x_get_regs_len,
++	.get_regs		= mt753x_get_regs,
++	.cls_flower_add		= mt753x_cls_flower_add,
++	.cls_flower_del		= mt753x_cls_flower_del,
++	.port_policer_add	= mt753x_port_policer_add,
++	.port_policer_del	= mt753x_port_policer_del,
+ };
+ EXPORT_SYMBOL_GPL(mt7530_switch_ops);
+ 
+--- a/drivers/net/dsa/mt7530.h
++++ b/drivers/net/dsa/mt7530.h
+@@ -272,6 +272,46 @@
+ #define  EGR_BC_CRC			0x4	/* crc */
+ #define  EGR_BC_CRC_IPG_PREAMBLE	0x18	/* crc + ipg + preamble */
+ 
++/* Ingress rate limit control: the layout of ERLCR, with one more bit of rate */
++#define MT753X_IRLCR_P(x)		(0x1800 + ((x) * 0x100))
++#define  IRLCR_CIR_MASK			GENMASK(31, 16)
++#define  IRLCR_EN			BIT(15)
++#define  IRLCR_CIR_16			BIT(12)
++#define  IRLCR_EXP_MASK			GENMASK(11, 8)
++#define  IRLCR_TBF_MODE			BIT(7)
++#define  IRLCR_MANT_MASK		GENMASK(6, 0)
++#define  IRLCR_CIR_UNIT_KBPS		32
++#define  IRLCR_CIR_MAX			0x1ffff
++#define  IRLCR_BURST_UNIT		512
++
++#define MT753X_GIRLCR			0x1ff0
++#define  IGR_BC_MASK			GENMASK(7, 0)
++#define  IGR_BC_CRC_IPG_PREAMBLE	0x18
++
++/* Broadcast storm rate control. There is one meter per ingress port, and
++ * the three class bits select what it counts.
++ */
++#define MT753X_BSR_P(x)			(0x201c + ((x) * 0x100))
++#define  BSR_STRM_MODE_RATE		BIT(31)
++#define  BSR_STRM_BC_INC		BIT(30)
++#define  BSR_STRM_MC_INC		BIT(29)
++#define  BSR_STRM_UC_INC		BIT(28)
++#define  BSR_STRM_CLASS_MASK		GENMASK(30, 28)
++#define  BSR_STRM_PERD			BIT(26)
++#define  BSR_STRM_UNIT_MASK		GENMASK(25, 24)
++#define  BSR_STORM_1G_MASK		GENMASK(23, 16)
++#define  BSR_STORM_100M_MASK		GENMASK(15, 8)
++#define  BSR_STORM_10M_MASK		GENMASK(7, 0)
++#define  BSR_STORM_MAX			0xff
++/* Bit 27 is not known and left as it is found */
++#define  BSR_OWNED			(BSR_STRM_MODE_RATE | \
++					 BSR_STRM_CLASS_MASK | \
++					 BSR_STRM_PERD | \
++					 BSR_STRM_UNIT_MASK | \
++					 BSR_STORM_1G_MASK | \
++					 BSR_STORM_100M_MASK | \
++					 BSR_STORM_10M_MASK)
++
+ /* Register for port STP state control */
+ #define MT7530_SSP_P(x)			(0x2000 + ((x) * 0x100))
+ #define  FID_PST(fid, state)		(((state) & 0x3) << ((fid) * 2))
+@@ -822,7 +862,19 @@
+  *		untagged frames will be assigned to the related VLAN.
+  * @sgmii_pcs:	Pointer to PCS instance for SerDes ports
+  */
++#define MT753X_STORM_RULES	3
++
++/* One tc flower rule that feeds the storm meter of a port */
++struct mt753x_storm_rule {
++	unsigned long cookie;
++	u32 police_index;
++	u32 classes;		/* BSR_STRM_*_INC, 0: unused */
++	u32 rate;		/* unit and thresholds */
++};
++
+ struct mt7530_port {
++	struct mt753x_storm_rule storm[MT753X_STORM_RULES];
++	u32 storm_saved;	/* BSR before the first rule */
+ 	bool enable;
+ 	bool isolated;
+ 	u32 pm;

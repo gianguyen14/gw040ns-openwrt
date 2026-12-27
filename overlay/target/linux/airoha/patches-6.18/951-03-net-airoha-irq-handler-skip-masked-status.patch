@@ -1,0 +1,45 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: read only the interrupt status that is not masked
+
+The handler read and wrote seven status registers per interrupt. Two of them
+are aliases of the first, and three belong to rings the EN7523 does not have.
+Skip what is masked, write back only what is set, and keep the interrupts of
+rings that do not exist off.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2854,6 +2854,18 @@
+ 	airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX4,
+ 			       TX_COHERENT_HIGH_INT_MASK);
+ 
++	/* No RX rings from 16 on and no TX rings from 8 on: nothing to wait for */
++	if (airoha_is(qdma->eth, en7523)) {
++		for (i = 0; i < qdma->eth->soc->irq_banks; i++) {
++			airoha_qdma_irq_disable(&qdma->irq_banks[i],
++						QDMA_INT_REG_IDX2, U32_MAX);
++			airoha_qdma_irq_disable(&qdma->irq_banks[i],
++						QDMA_INT_REG_IDX3, U32_MAX);
++			airoha_qdma_irq_disable(&qdma->irq_banks[i],
++						QDMA_INT_REG_IDX4, U32_MAX);
++		}
++	}
++
+ 	if (airoha_is(qdma->eth, en7523)) {
+ 		airoha_qdma_wr(qdma, 0x30, 0x7C000000);
+ 		airoha_qdma_wr(qdma, 0x34, 0x7C007C00);
+@@ -2922,9 +2934,12 @@
+ 	int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(intr); i++) {
+-		intr[i] = airoha_qdma_rr(qdma, REG_INT_STATUS(i));
+-		intr[i] &= irq_bank->irqmask[i];
+-		airoha_qdma_wr(qdma, REG_INT_STATUS(i), intr[i]);
++		u32 mask = READ_ONCE(irq_bank->irqmask[i]);
++
++		/* A register access is slow. Leave out what is masked anyway. */
++		intr[i] = mask ? airoha_qdma_rr(qdma, REG_INT_STATUS(i)) & mask : 0;
++		if (intr[i])
++			airoha_qdma_wr(qdma, REG_INT_STATUS(i), intr[i]);
+ 	}
+ 
+ 	if (!test_bit(DEV_STATE_INITIALIZED, &qdma->eth->state))

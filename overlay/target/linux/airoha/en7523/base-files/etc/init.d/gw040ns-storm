@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# Hardware storm control, see /etc/config/gw040ns_storm
+START=97
+USE_PROCD=1
+
+start_service() { gw040ns-storm apply; }
+reload_service() { gw040ns-storm apply; }
+stop_service() { gw040ns-storm clear all; }
+service_triggers() { procd_add_reload_trigger gw040ns_storm; }

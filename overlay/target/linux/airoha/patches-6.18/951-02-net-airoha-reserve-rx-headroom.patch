@@ -1,0 +1,72 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: reserve RX headroom to avoid skb reallocation
+
+Received packets had 14 bytes of headroom after the Ethernet header, less than
+the 16 that ip_finish_output2() wants. Every routed packet got a new head: an
+allocation, a copy of the whole packet and a free.
+
+Based on the upstream change by Lorenzo Bianconi
+Link: https://lore.kernel.org/linux-mediatek/20260513-airoha-rx-headroom-v1-1-bd87798e422d@kernel.org/
+
+Without NET_IP_ALIGN, which is 2 on 32-bit ARM and 0 where the upstream change
+was tested, and without headroom in the rings of aggregated packets.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1554,9 +1554,10 @@
+ 		q->queued++;
+ 		nframes++;
+ 
++		offset += q->headroom;
+ 		e->buf = page_address(page) + offset;
+ 		e->dma_addr = page_pool_get_dma_addr(page) + offset;
+-		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size);
++		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size) - q->headroom;
+ 
+ 		WRITE_ONCE(desc->tcp_ts_reply, 0);
+ 		val = airoha_is(qdma->eth, en7523) ?
+@@ -1803,10 +1804,11 @@
+ 		u32 desc_ctrl = le32_to_cpu(READ_ONCE(desc->ctrl));
+ 		u32 len = FIELD_GET(QDMA_DESC_LEN_MASK, desc_ctrl);
+ 
+-		skb = napi_build_skb(e->buf, q->buf_size);
++		skb = napi_build_skb(e->buf - q->headroom, q->buf_size);
+ 		if (!skb)
+ 			return NULL;
+ 
++		skb_reserve(skb, q->headroom);
+ 		__skb_put(skb, len);
+ 		if ((netdev->features & NETIF_F_RXCSUM) &&
+ 		    airoha_qdma_rx_checksum_ok(q->qdma->eth, desc))
+@@ -1879,8 +1881,7 @@
+ 		len = airoha_is(eth, en7523) ?
+ 			FIELD_GET(EN7523_QDMA_DESC_LEN_MASK, desc_ctrl) :
+ 			FIELD_GET(QDMA_DESC_LEN_MASK, desc_ctrl);
+-		data_len = q->skb ? q->buf_size
+-				  : SKB_WITH_OVERHEAD(q->buf_size);
++		data_len = q->skb ? q->buf_size - q->headroom : e->dma_len;
+ 		if (!len || data_len < len)
+ 			goto free_frag;
+ 
+@@ -2129,6 +2130,11 @@
+ 		q->buf_size = SKB_HEAD_ALIGN(EN7523_AIROHA_RXQ_LRO_MAX_AGG_SIZE);
+ 	else
+ 		q->buf_size = lro_q ? pp_params.max_len : pp_params.max_len / 2;
++	/* Room to push headers without a new skb head. Not NET_IP_ALIGN: it is
++	 * not known whether the QDMA takes buffers that are not word aligned.
++	 * An aggregated packet gets a head of its own.
++	 */
++	q->headroom = lro_q ? 0 : NET_SKB_PAD;
+ 	q->ndesc = ndesc;
+ 	netif_napi_add(eth->napi_dev, &q->napi, airoha_qdma_rx_napi_poll);
+ 
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -245,6 +245,7 @@
+ 	int ndesc;
+ 	int free_thr;
+ 	int buf_size;
++	int headroom;
+ 	bool txq_stopped;
+ 
+ 	struct napi_struct napi;
