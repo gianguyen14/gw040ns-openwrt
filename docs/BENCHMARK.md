@@ -56,3 +56,17 @@ Never on a network in use. Three questions, each a few seconds:
 2. `bc` limit at 1 Mbit/s, then 2000 broadcast frames and 2000 to an unknown unicast
    address. Which of them is cut tells the bit order.
 3. `ethtool -S lan1` before and after: which counter has the drops, if any.
+
+## Regressions on the twin, image of 6dfdb92
+
+| What | Result |
+|---|---|
+| source tests | 27 of 27 |
+| image tests: GPON, lifecycle, upgrades from 1.2.0, 1.2.1, rc2, rc3 and back, overlay, NAT flows, OMCI and PLOAM fuzzing, late write-back, wipe, WED module | 18 of 18 |
+| HW NAT on a PPE port that works, does not answer reads, answers late or not at all, engine on at boot, mixed ports | 5 of 5 |
+| HW NAT stays off after a reboot and after a power cut | 2 of 2 on the twin with patches 0001 to 0013; the test cannot run with 0014, where it waits for ever, with the old image too |
+| empty RX ring | recovers; the old kernel does not |
+| storm meter, 1000M and 100M | pass; with the class bits turned round it fails, as it must |
+
+`late_wb` failed now and then with PPE test4 (safely, HW NAT stayed off). It passed here once,
+which does not show that it is fixed: nothing in this branch touches it.
