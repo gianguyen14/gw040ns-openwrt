@@ -25,7 +25,9 @@ MODEL-TESTED is never a statement about the chip, least of all about speed.
 | Storm meter register layout | SOURCE-VERIFIED | GPL mt762x driver, and the module of the vendor on this modem writes the same fields |
 | Which class bit is broadcast | **UNKNOWN**, two sources disagree | GPL names and the default of the vendor say bit 30, the help text of the vendor tool says bit 28 |
 | Storm limit takes effect before the CPU | MODEL-TESTED | a choice of the model |
-| Chip revision of the switch | UNKNOWN | `0x7ffc` not read yet |
+| Chip id of the switch | VERIFIED-SILICON | `0x7ffc` reads `0x75300000`: the id of an MT7530, revision field 0. The switch is still the one inside the SoC. It speaks for the MT7530 register map, but settles neither the class bits nor whether every MT7530 function is there |
+| The new RX, interrupt and TX code carries GPON traffic | VERIFIED-SILICON | test build dp2, 27.12.2026: see BENCHMARK.md. One run of 41 s, 52 minutes after boot |
+| Recovery of an empty RX ring, and bursts that end badly | not seen on silicon | neither came up in that run; the doorbell counters only suggest that bursts occur |
 | Throughput, latency, CPU load of any of this | **not measured** | needs the modem and a wired PC |
 
 ## Tests

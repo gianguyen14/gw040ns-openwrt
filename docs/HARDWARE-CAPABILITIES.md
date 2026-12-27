@@ -7,8 +7,8 @@ labels are explained in [EVIDENCE.md](EVIDENCE.md).
 
 The GW040-NS has **no discrete MT7530**. The LAN ports are on the switch inside
 the EN7523 (`airoha,en7523-switch`, MMIO at `0x1fb58000`), which Linux drives with
-`mt7530.c` through its MT7531/MT7988 code path. The chip id register `0x7ffc` has
-not been read on a modem yet; `ethtool -d lan1` and `gw040ns-storm status` print it.
+`mt7530.c` through its MT7531/MT7988 code path. The chip id register `0x7ffc`
+reads `0x75300000` on the modem: a switch core of the MT7530 family, built into the SoC.
 Registers below are offsets in the switch, `p` is the port.
 
 | Capability | Register | Fields | Limits | Linux interface | State | Evidence |

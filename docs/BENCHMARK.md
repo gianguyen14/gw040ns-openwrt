@@ -32,6 +32,23 @@ do not appear any more, `memcpy` went from 309 to 64 instructions per packet of 
 
 What a register read costs on the EN7523 is not known here, which is why no speed-up is claimed.
 
+## On the modem: dp2, 27.12.2026
+
+Downloads started on the modem itself over GPON, HW NAT off. Not an A/B run, and no forwarding was measured.
+
+| | |
+|---|---|
+| Received on eth1 | 455.6 MB in about 41 s, everything on the line, mean 89 Mbit/s |
+| CPU, both cores, whole window | 42 % busy, the downloading processes included |
+| Sent to the QDMA / dropped / ring full | 69 998 more packets than before the run / 0 / 0 |
+| Interface errors, new drops | 0, 0 (7 drops from before the run) |
+| Ping | 40 of 40, 28 ms mean |
+| Kernel log, `gw040ns-validate` | clean, 13 PASS |
+
+The mean is no maximum: the window is that of the ping, the downloads may have ended before.
+Since boot, `tx_qdma_done` is 400 above `tx_qdma_enq`. The first counts OMCI frames too, the
+second does not; `tx_oam` was not read, so that this explains all 400 is an assumption.
+
 ## On the modem: still to do
 
 Needs a PC on LAN1, a server behind the WAN, and the permission of the owner to flash.
