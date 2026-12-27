@@ -51,6 +51,25 @@ completed, so none was outstanding or lost. There were 333 866 doorbells, 489 fe
 bursts with one doorbell do occur on the modem, and all of their packets completed. The 7
 drops are 7 packets without a GPON service (`tx_cls_miss`).
 
+### One minute of load, 74 minutes after boot
+
+Six downloads at once, again started on the modem itself, HW NAT off. One run, not an A/B run.
+
+| | |
+|---|---|
+| Received on eth1, twelve windows of about 5 s | mean 231, highest 256, lowest 173 Mbit/s |
+| CPU0 | 85 % busy, 52 % of its time in softirq |
+| CPU1 | 89 % busy, 0 % softirq |
+| Sent / outstanding / dropped / ring full | 282 893 / 0 / 0 / 0 |
+| Doorbells | 282 281, 612 fewer than packets |
+| Lowest available memory | 257.9 MB (272.7 MB before) |
+| Ping under load | 60 of 60, 27.0 / 30.5 / 49.5 ms |
+| Receive errors and drops, kernel log, `gw040ns-validate` | 0, clean, 13 PASS |
+
+Both cores were nearly busy, so the CPU may have set the rate; the server and the line are
+not excluded. All softirq work was on CPU0. Forwarded traffic has no TCP endpoint on the
+modem and must be measured by itself before anything is moved to CPU1.
+
 ## On the modem: still to do
 
 Needs a PC on LAN1, a server behind the WAN, and the permission of the owner to flash.
