@@ -80,6 +80,9 @@ HW NAT off, one window of 15 s, the client most likely on Wi-Fi (not noted).
 | CPU0 busy, softirq | 4 %, 1 % | 60 %, 35 % |
 | CPU1 busy, softirq | 5 %, 0 % | 61 %, 2 % |
 
+The speed test of the client itself showed 434 Mbit/s down and 359 Mbit/s up. The radio band and
+the rate of the line were not noted, and it is assumed to be the same test as the window.
+
 The window holds both the download and the upload phase, so the peaks of rate and load were
 higher than these means. On average neither core was full and the load was even, although
 the softirq work was not. This gives no reason to move work to CPU1; a sample per second
