@@ -53,7 +53,7 @@ Keep a patch only if B is better in one of them by more than the spread of A, an
 Never on a network in use. Three questions, each a few seconds:
 
 1. `ethtool -d lan1`, the value at `0x7ffc`: which switch is it.
-2. `bc` limit at 1 Mbit/s, then 2000 broadcast frames and 2000 to an unknown unicast
+2. `STORM_TRIAL=1 gw040ns-storm set lan1 bc 1mbit`, then 2000 broadcast frames and 2000 to an unknown unicast
    address. Which of them is cut tells the bit order.
 3. `ethtool -S lan1` before and after: which counter has the drops, if any.
 

@@ -14,7 +14,7 @@ Registers below are offsets in the switch, `p` is the port.
 | Capability | Register | Fields | Limits | Linux interface | State | Evidence |
 |---|---|---|---|---|---|---|
 | Storm meter | `0x201c+p*0x100` | 31 mode (1 rate, 0 packets), 30 broadcast, 29 multicast, 28 unknown unicast, 26 period (0: 1 s, 1: 125 us), 25:24 unit (64k, 256k, 1M, 4M), 23:16 / 15:8 / 7:0 threshold at 1000M / 100M / 10M | one meter per ingress port, shared by the classes; 255 units | tc flower + police, `skip_sw` | new, off by default | layout SOURCE-VERIFIED, behaviour MODEL-TESTED |
-| - class bit order | same | the vendor command line documents 28 broadcast, 30 unknown unicast | | | GPL order used | **conflict, needs the chip** |
+| - class bit order | same | the vendor command line documents 28 broadcast, 30 unknown unicast | | | GPL order used; `gw040ns-storm` takes only `bc,uc` and `bc,mc,uc`, which are the same either way | **conflict, needs the chip** |
 | - bit 27 | same | set by the vendor for an external switch, meaning unknown | | | left as found | unknown |
 | Ingress limiter | `0x1800+p*0x100` | 31:16 and 12 rate / 32 kbit/s, 15 enable, 11:8 exponent, 7 token bucket, 6:0 burst / 512 bytes | burst 63.5 KiB, all traffic of the port | tc matchall + police | new, off by default | layout from the vendor module, MODEL-TESTED |
 | Egress shaper | `0x1040+p*0x100` | same layout | per port | tc tbf | existed | SOURCE-VERIFIED |
@@ -36,7 +36,7 @@ Consequences of the hardware, not of the driver:
   group addressed and count as multicast.
 - The router's own address is in the FDB of the switch when the ports are in a
   bridge, so traffic to the Internet is not "unknown unicast". With a port outside
-  a bridge it is unknown: do not use `uc` there.
+  a bridge it is unknown, so `gw040ns-storm` refuses such a port.
 
 ## Frame engine and CPU path
 

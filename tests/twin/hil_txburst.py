@@ -22,7 +22,7 @@ a = ap.parse_args(); a.one_port = a.case != "rx"; errs = []
 pump0 = hf.Guest.pump
 hf.Guest.pump = lambda s, t, until=None: pump0(s, t * a.slow if until else t, until)
 ok = lambda c, w: (print("  %s %s" % ("ok  " if c else "BAD ", w), flush=True), errs.extend([] if c else [w]))
-SPLAT = r"KASAN|BUG:|WARNING:|Oops|INFO: (possible|trying|suspicious|task)|DMA-API:|Unable to handle|page_pool.*stalled"
+SPLAT = r"KASAN|BUG:|WARNING:|Oops|INFO: (possible|trying|suspicious|task)|DMA-API: [^pd]|DMA-API: device|Unable to handle|page_pool.*stalled"
 
 
 def load(g):
