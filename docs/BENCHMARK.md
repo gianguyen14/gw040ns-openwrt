@@ -1,0 +1,58 @@
+# Benchmark
+
+## On the twin: work per packet
+
+`tests/twin/pathcost.py` sends UDP from the LAN through NAT to the WAN and counts
+what the kernel executes for it. This is **not throughput**: QEMU has no caches, no
+bus delays and no DMA time. It is good for comparing two kernels, for finding work
+that need not be done, and for nothing else.
+
+- old: PPE test4 (045e3c7). new: this branch. Same QEMU for both, 2304 packets per line.
+- each line is the median of 9 pieces, the table the median of 3 runs. None was lost.
+- instructions are without spin locks, whose waiting depends on the load of the host.
+
+| Path, UDP payload + 42 bytes | Instructions | Register reads | Register writes |
+|---|---|---|---|
+| NAT, 64, single | 23900 -> 23720 (-1 %) | 19.0 -> 9.2 | 17.9 -> 9.0 |
+| NAT, 64, bursts of 32 | 7874 -> 7208 (-8 %) | 5.6 -> 1.4 | 5.2 -> 1.9 |
+| NAT, 1042, single | 24520 -> 23720 (-3 %) | 18.1 -> 9.2 | 17.0 -> 9.0 |
+| NAT, 1042, bursts of 32 | 8957 -> 7651 (-15 %) | 7.6 -> 1.0 | 7.0 -> 1.7 |
+| flowtable, 64, single | 21040 -> 20100 (-4 %) | 18.5 -> 8.8 | 17.4 -> 9.0 |
+| flowtable, 64, bursts of 32 | 7460 -> 6959 (-7 %) | 2.2 -> 1.0 | 2.1 -> 1.7 |
+| flowtable, 1042, single | 21440 -> 20360 (-5 %) | 19.4 -> 9.2 | 18.3 -> 9.0 |
+| flowtable, 1042, bursts of 32 | 8346 -> 7507 (-10 %) | 2.2 -> 1.5 | 2.1 -> 2.0 |
+
+How far to trust it: instructions of single packets move by 1 to 3 % from run to run,
+so the -1 % is nothing. In run 6 the flowtable lines with 1042 bytes were disturbed
+in both kernels (52259 single for the old one, 39848 single and 11738 in bursts for the
+new one); they are in the median. Register accesses in bursts depend on
+how many packets fall into one interrupt (old, NAT 1042: 4.5 to 7.9), for single packets
+they are steady. The copy of each packet is gone: `pskb_expand_head` and its `kmalloc`
+do not appear any more, `memcpy` went from 309 to 64 instructions per packet of 1042 bytes.
+
+What a register read costs on the EN7523 is not known here, which is why no speed-up is claimed.
+
+## On the modem: still to do
+
+Needs a PC on LAN1, a server behind the WAN, and the permission of the owner to flash.
+A is PPE test4, B is this branch, HW NAT off in both. Three runs of 60 s each, in the order A B B A.
+
+| Measure | How |
+|---|---|
+| TCP throughput, both directions | `iperf3 -c SERVER -t 60 [-R] -P 4` |
+| packets per second, loss, jitter | `iperf3 -u -b RATE -l 64`, highest rate with less than 0.1 % loss |
+| latency idle and under load | `ping -i 0.05` during the runs, median and 99th percentile |
+| CPU and interrupts | `/proc/stat`, `/proc/interrupts`, `/proc/softirqs` before and after |
+| memory | `/proc/meminfo` before, during, after |
+| stability | 24 h of mixed load, then `dmesg`, counters, GPON state O5 throughout |
+
+Keep a patch only if B is better in one of them by more than the spread of A, and worse in none.
+
+### Storm meter, on a PC that is connected to nothing but the modem
+
+Never on a network in use. Three questions, each a few seconds:
+
+1. `ethtool -d lan1`, the value at `0x7ffc`: which switch is it.
+2. `bc` limit at 1 Mbit/s, then 2000 broadcast frames and 2000 to an unknown unicast
+   address. Which of them is cut tells the bit order.
+3. `ethtool -S lan1` before and after: which counter has the drops, if any.
