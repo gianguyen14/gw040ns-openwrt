@@ -9,16 +9,12 @@ cd "$(dirname "$0")/.."
 
 # ACCEL: another version of the script, as a negative control
 ACCEL=${ACCEL:-overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel}
-SH=sh
+. tests/ash.sh
 # Fake tools are passed by absolute path: a busybox built with standalone
 # shell would otherwise run its own applet (tc, logger) instead of PATH.
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-# OpenWrt runs ash. The busybox of Ubuntu takes its own rmmod before the one in PATH.
-mkdir "$T/b"; printf '#!/bin/sh\necho mine\n' > "$T/b/rmmod"; chmod +x "$T/b/rmmod"
-[ "$(PATH="$T/b:$PATH" busybox sh -c rmmod 2>/dev/null)" != mine ] || SH="busybox sh"
-echo "shell: $SH"
 pass=0
 fail=0
 

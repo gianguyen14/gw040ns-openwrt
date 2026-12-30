@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 S=overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-silicon
-SH=sh; command -v busybox >/dev/null 2>&1 && SH="busybox sh"
+. tests/ash.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 ok() { pass=$((pass+1)); echo "  ok   $1"; }

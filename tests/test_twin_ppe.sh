@@ -11,8 +11,7 @@ trap 'rm -rf "$T"' EXIT
 fails=0
 ok() { echo "ok   $*"; }
 ko() { echo "FAIL $*"; fails=$((fails + 1)); }
-SH=sh
-command -v busybox >/dev/null 2>&1 && SH="busybox sh"
+. tests/ash.sh
 
 python3 tests/twin/ppe_ref_model.py --check tests/twin/ppe_vectors.json >"$T/m" 2>&1 \
 	&& ok "reference model: vectors current, gate safe per profile" \
