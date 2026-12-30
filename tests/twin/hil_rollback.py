@@ -222,6 +222,13 @@ try:
     while not shot() and time.time() - t0 < 60:
         pass
     print("      5 control: the Internet is back after %.1f s, PPPoE interface %s, was %s" % (time.time() - t0, g.val("cat /sys/class/net/pppoe-wan/ifindex"), ppp))
+    # A new PPPoE session loses one packet after 4 to 7 s, also when HW NAT was never on and
+    # with software offload off (9 of 9 redials; none in 150000 packets without a redial).
+    t0, r = time.time(), []
+    while time.time() - t0 < 15:
+        r.append(shot())
+    print("      5 control: first 15 s of the new session: %d of %d not answered" % (r.count(False), len(r)))
+    ok(r.count(False) <= 1, "5 control: no more than the one packet of a redial")
     traffic("5 control, undone", ppe=False)
     ok("N=0" in g.sh("echo N=$(dmesg | grep -cE 'Oops|BUG|WARNING')"), "kernel log clean")
 

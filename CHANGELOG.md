@@ -13,7 +13,7 @@ For testers. Built on rc3 with the PPE and datapath work since then. HW NAT, WED
 - **Receive (`951-02`, `951-05`):** room for the headers in front of each packet; a ring that ran dry for lack of memory is filled again.
 - **Broadcast storms (`951-01`):** a limit in the switch, for what is the same in either reading of the register.
 - **`gw040ns-accel`:** the trial also ends when the shell or its watcher dies, and takes WED, NPU and LRO out of the path. Counters show whether NPU and LRO did anything.
-- **Known:** when the packet engine stops for ten seconds, pppd gives the session up and dials again, which takes a few seconds more. When the kernel itself stops, nothing in software helps; there is no watchdog device.
+- **Known:** when the packet engine stops for ten seconds, pppd gives the session up and dials again, which takes a few seconds more. Every new PPPoE session loses one packet some seconds after it starts, in the model, also without any offload; the cause is not known yet. When the kernel itself stops, nothing in software helps; there is no watchdog device.
 - Test the speed between two computers, one on each side. A test that runs on the modem says nothing about HW NAT.
 
 ## [v1.3.0-rc3] - prerelease, not run on hardware
