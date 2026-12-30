@@ -3,27 +3,47 @@
 # No image with a package that has a known hole.
 # usage: check-security.sh MANIFEST [ROOTFS]
 #
-# uhttpd before 2026.11.05~93b05e0b:
-#   GHSA-788h-w5m4-j5xv  heap corruption in "ubus list", code execution without login (9.8)
-#   GHSA-p2hf-3hpj-hfpc  abandoned request bodies block LuCI (7.5)
-#   GHSA-8m22-f4hp-hpp4  over-read in "ubus list" (fixed in 2026.10.19~ca796d7d)
+# The list below names the first version with the fix. docs/SECURITY-2026-12.md says what
+# each of them is about.
 set -euo pipefail
-M=$1 ROOT=${2:-} MIN=2026.11.05
+M=$1 ROOT=${2:-}
 bad() { echo "[FAIL] $*" >&2; exit 1; }
 [ -s "$M" ] || bad "no manifest $M"
 ver() { sed -n "s/^$1 - //p" "$M"; }
-n=0
-for p in uhttpd uhttpd-mod-ubus uhttpd-mod-lua uhttpd-mod-ucode; do
+MIN='
+uhttpd 2026.11.05~93b05e0b-r1
+uhttpd-mod-ubus 2026.11.05~93b05e0b-r1
+uhttpd-mod-lua 2026.11.05~93b05e0b-r1
+uhttpd-mod-ucode 2026.11.05~93b05e0b-r1
+dnsmasq 2.93-r7
+dnsmasq-dhcpv6 2.93-r7
+dnsmasq-full 2.93-r7
+dropbear 2026.95-r1
+libmbedtls21 3.6.8-r1
+libopenssl3 3.5.10-r1
+rpcd 2026.10.04~d99f703e-r1
+procd 2026.09.27~675942be-r2
+busybox 1.38.0-r5
+libustream-mbedtls20201210 2026.03.01~99f1c0db-r2
+libustream-openssl20201210 2026.03.01~99f1c0db-r2
+libiwinfo20230701 2026.12.16~fddb8642-r1
+odhcpd-ipv6only 2026.06.28~68f38269-r3
+odhcpd 2026.06.28~68f38269-r3
+hostapd-common 2026.08.07~831364bf-r4
+usteer 2026.12.16~e6549816-r1
+'
+while read -r p min; do
+	[ -n "$p" ] || continue
 	v=$(ver "$p"); [ -n "$v" ] || continue
-	d=${v%%[~-]*}
-	[[ $d =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || bad "$p: version $v not understood"
-	[[ ! $d < $MIN ]] || bad "$p $v is vulnerable, needs $MIN~93b05e0b or later"
-	[ "$v" = "$(ver uhttpd)" ] || bad "$p $v does not match uhttpd $(ver uhttpd)"
-	echo "[PASS] $p $v"; n=$((n + 1))
-done
-[ $n -gt 0 ] || { echo "[PASS] no uhttpd in this image"; exit 0; }
+	[[ $v =~ ^[0-9]+(\.[0-9]+)+(~[0-9a-f]+)?-r[0-9]+$ ]] || bad "$p: version $v not understood"
+	# the commit id says nothing about the order
+	a=$(sed 's/~[0-9a-f]*//' <<<"$v") b=$(sed 's/~[0-9a-f]*//' <<<"$min")
+	[ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n1)" = "$b" ] || bad "$p $v is vulnerable, needs $min or later"
+	case "$p" in uhttpd-mod-*) [ "$v" = "$(ver uhttpd)" ] || bad "$p $v does not match uhttpd $(ver uhttpd)" ;; esac
+	echo "[PASS] $p $v"
+done <<<"$MIN"
 # the manifest is a list of names: look at the program as well
-if [ -n "$ROOT" ]; then
+if [ -n "$ROOT" ] && [ -n "$(ver uhttpd)" ]; then
 	grep -aq 'script requests per source address' "$ROOT/usr/sbin/uhttpd" || bad "the uhttpd in $ROOT is not the fixed one"
 	(cd "$ROOT" && sha256sum usr/sbin/uhttpd usr/lib/uhttpd_*.so)
 fi

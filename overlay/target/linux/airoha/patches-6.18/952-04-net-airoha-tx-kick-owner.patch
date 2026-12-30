@@ -1,0 +1,40 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: OAM frames leave the pending rings of a TX queue alone
+
+tx_kick is protected by the lock of the TX queue. OAM frames are sent without
+that lock, and one that was dropped still looked at the bits and cleared them, at
+the same time as the stack may set one. A lost bit is a packet the hardware is
+not told about until the next one.
+
+Clear the bits when the device is stopped, after the stack has stopped its
+queues, and say in the code that the doorbell needs the lock of the ring.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3632,6 +3632,8 @@
+ 	xpon_control = READ_ONCE(dev->xpon_control_started);
+ 	if (!xpon_control)
+ 		airoha_set_vip_for_gdm_port(dev, false);
++	/* the stack has stopped all TX queues: nobody sets a bit any more */
++	memset(dev->tx_kick, 0, netdev->num_tx_queues * sizeof(*dev->tx_kick));
+ 	for (i = 0; i < netdev->num_tx_queues; i++)
+ 		netdev_tx_reset_subqueue(netdev, i);
+ 
+@@ -4491,6 +4493,7 @@
+ {
+ 	int qid = q - &q->qdma->q_tx[0];
+ 
++	lockdep_assert_held(&q->lock);
+ 	/* Ensure descriptor writes are visible before ringing doorbell. */
+ 	dma_wmb();
+ 	airoha_qdma_wr(q->qdma, REG_TX_CPU_IDX(qid), q->idx_rsv |
+@@ -4778,7 +4781,8 @@
+ 
+ 	dev_kfree_skb_any(skb);
+ 	netdev->stats.tx_dropped++;
+-	if (dev->tx_kick[sq] && !netdev_xmit_more())
++	/* OAM frames come without the lock of the TX queue */
++	if (!xpon_oam && dev->tx_kick[sq] && !netdev_xmit_more())
+ 		airoha_dev_tx_kick(dev, sq);
+ 	rcu_read_unlock();
+ 
