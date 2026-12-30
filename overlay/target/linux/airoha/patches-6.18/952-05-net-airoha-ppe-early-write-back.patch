@@ -1,0 +1,65 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: ppe: EN7523: an early write-back is no reason to give up
+
+After the last stop of the engine the table of the SRAM port is scanned and
+cleared, and then nothing may be written for the settle time of 20 ms; what is
+written is cleared, and the settle time starts again, up to three times. That
+is so for a write after the scan. One that came before the scan had passed the
+entry was added to what must never be left over: the PPE was locked until the
+next reboot, for the same event a few ms earlier.
+
+The window is the 1 to 2 ms of the idle wait and the scan. On a slow computer
+the scan takes longer, which is why the model showed it for 5 and 15 ms, and
+only sometimes.
+
+The table is cleared either way, so let the settle time decide. A write-back
+that does not end still locks the PPE, and so does an SRAM entry that cannot
+be cleared. The same for the diagnostic run, which started a flush without the
+settle time of the table it had just used.
+
+Tested on the QEMU twin only.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -3621,7 +3621,12 @@
+ 	}
+ 	if (!*unread && !live)
+ 		*selftest = airoha_ppe_en7523_sram_selftest(ppe);
+-	live += airoha_ppe_en7523_port_close(ppe, &learned);
++	/* The table of the port is cleared by this. What was written into it since
++	 * the stop is a write-back like one that comes a moment later, which the
++	 * settle time deals with: the caller waits for that and looks again.
++	 */
++	if (airoha_ppe_en7523_port_close(ppe, &learned))
++		atomic64_inc(&ppe->en7523_stats.late_writeback);
+ 	if (*unread)
+ 		atomic64_inc(&ppe->en7523_stats.sram_port_fail);
+ 	atomic64_add(learned, &ppe->en7523_stats.port_learned);
+@@ -3670,9 +3675,11 @@
+ 		sram_live = airoha_ppe_en7523_sram_clean(ppe, &flushed, &unread,
+ 							 &selftest);
+ 		/* The table was empty, so this is only what the engine learned
+-		 * while the port was open. A bound entry is not that.
++		 * while the port was open. A bound entry is a late write-back:
++		 * gone now, and the settle time below has to stay free of more.
+ 		 */
+-		sram_live += airoha_ppe_en7523_wipe(ppe, &learned);
++		if (airoha_ppe_en7523_wipe(ppe, &learned))
++			atomic64_inc(&ppe->en7523_stats.late_writeback);
+ 		atomic64_add(learned, &ppe->en7523_stats.port_learned);
+ 	}
+ 
+@@ -4408,6 +4415,12 @@
+ 						   en7523_diag_out + n,
+ 						   sizeof(en7523_diag_out) - n);
+ 	airoha_ppe_en7523_port_close(ppe, &learned);
++	/* the flush expects tables that have had their settle time */
++	msleep(EN7523_PPE_SETTLE_MS);
++	if (airoha_ppe_en7523_retired_scan(ppe, EN7523_FOE_PORT_TABLE)) {
++		airoha_ppe_en7523_retire(EN7523_FOE_PORT_TABLE);
++		atomic64_inc(&ppe->en7523_stats.late_writeback);
++	}
+ 	/* clears the entry, verifies, and puts the registers back */
+ 	err = airoha_ppe_en7523_flush(ppe);
+ 	scnprintf(en7523_diag_out + n, sizeof(en7523_diag_out) - n,

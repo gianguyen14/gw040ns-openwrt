@@ -14,3 +14,4 @@
 950-52-net-airoha-en7523-leave-tx-ring-6-to-the-npu.patch
 950-53-airoha-ppe-en7523-wed-8-bit-station-number.patch
 950-90-airoha-ppe-en7523-sram-port-software-path.patch
+952-05-net-airoha-ppe-early-write-back.patch
