@@ -58,12 +58,27 @@ def shot(t=1.0):
     d = b"%08d" % seq[0] * 5
     g.rx.clear()
     g.send(hf.CMAC, hf.udp(hf.CIP, gf.REMOTE, 45000, 9000, d))
-    r = g.recv(hf.CMAC, t)
-    return r is not None and r[-len(d):] == d
+    end = time.time() + t
+    while (left := end - time.time()) > 0:      # the answer to an earlier one may still come in
+        r = g.recv(hf.CMAC, left)
+        if r is None:
+            break
+        if r[-len(d):] == d:
+            if r[9] == 17:
+                return True
+            icmp.append(r[20:22]); return False     # the modem itself: "unreachable", with our packet in it
+        late.append((seq[0], r[-8:]))
+    return False
+
+
+late = []       # answers that came after the time of their request
+icmp = []       # type and code of ICMP errors instead of an answer
 
 
 def traffic(what, n=30, ppe=None):
-    h = g.hits(); good = sum(shot() for _ in range(n)); h = g.hits() - h
+    late.clear(); icmp.clear(); h = g.hits(); got = [shot() for _ in range(n)]; good = sum(got); h = g.hits() - h
+    if ppe is not None and good != n:
+        print("      not answered in time: requests %s; answers that came later: %d, ICMP errors: %d" % ([i for i, x in enumerate(got) if not x], len(late), len(icmp)))
     if ppe is not None:
         ok(good == n, "%s: %d of %d answered, %d by the PPE" % (what, good, n, h))
         ok((h > 0) == ppe, "%s: the PPE %s" % (what, "forwards" if ppe else "forwards nothing"))
@@ -202,6 +217,11 @@ try:
     r = traffic("", 10)
     ok(g.val("cat %s/en7523_hw_offload" % hf.P) in ("0", "N") and r[0] == 0, "5 control: sysfs says off, %d of %d answered: noticed" % r[:2])
     o.wr(o.GDM[0], gdm[0]); o.wr(o.GLO, o.rd(o.GLO) | 1)
+    # ten seconds without an answer end the PPPoE session, pppd has to dial again
+    t0 = time.time()
+    while not shot() and time.time() - t0 < 60:
+        pass
+    print("      5 control: the Internet is back after %.1f s, PPPoE interface %s, was %s" % (time.time() - t0, g.val("cat /sys/class/net/pppoe-wan/ifindex"), ppp))
     traffic("5 control, undone", ppe=False)
     ok("N=0" in g.sh("echo N=$(dmesg | grep -cE 'Oops|BUG|WARNING')"), "kernel log clean")
 

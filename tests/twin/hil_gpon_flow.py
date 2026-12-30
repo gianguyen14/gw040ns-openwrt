@@ -194,7 +194,7 @@ def main():
             wan.seen.clear(); g.rx.clear()
             g.send(hf.CMAC, hf.udp(hf.CIP, REMOTE, 45000, 9000, bytes([i & 255]) * n))
             r = g.recv(hf.CMAC, 1.0)
-            return (wan.seen[-1] if wan.seen else None), r is not None and r[-n:] == bytes([i & 255]) * n
+            return (wan.seen[-1] if wan.seen else None), r is not None and r[9] == 17 and r[-n:] == bytes([i & 255]) * n    # UDP: an ICMP error has it inside too
 
         def bound():
             for i in range(25):

@@ -311,7 +311,7 @@ static int txb_rings(char *buf, const struct kernel_param *kp)
 
 		for (i = 0; i < gdm->eth->soc->rx_ring; i++) {
 			struct airoha_queue *q = &qdma->q_rx[i];
-			int k, bad = 0, twice = 0, posted;
+			int k, bad = 0, twice = 0, posted, own = 0, idle = 0;
 			struct page_pool *pp = q->page_pool;
 			u32 *addr;
 
@@ -336,11 +336,24 @@ static int txb_rings(char *buf, const struct kernel_param *kp)
 			sort(addr, posted, sizeof(*addr), txb_cmp, NULL);
 			for (k = 1; k < posted; k++)
 				twice += addr[k] - addr[k - 1] < q->buf_size;
+			/* where the pages of the pool are: under a descriptor, idle in
+			 * the pool, or with neither, which would be a leak
+			 */
+			for (k = 0; k < posted; k++)
+				own += !k || addr[k] >> PAGE_SHIFT != addr[k - 1] >> PAGE_SHIFT;
+			idle = pp->alloc.count;
+			/* from the reader on: what it has taken is cleared later, in batches */
+			for (k = 0; k < pp->ring.size; k++) {
+				if (!READ_ONCE(pp->ring.queue[(pp->ring.consumer_head + k) % pp->ring.size]))
+					break;
+				idle++;
+			}
 			kvfree(addr);
 			n += scnprintf(buf + n, PAGE_SIZE - n,
-				       "qdma%d rx%d ndesc=%d queued=%d posted=%d bad=%d overlap=%d pages=%d\n",
+				       "qdma%d rx%d ndesc=%d queued=%d posted=%d bad=%d overlap=%d pages=%d under=%d idle=%d\n",
 				       r, i, q->ndesc, q->queued, posted, bad, twice,
-				       (int)(pp->pages_state_hold_cnt - atomic_read(&pp->pages_state_release_cnt)));
+				       (int)(pp->pages_state_hold_cnt - atomic_read(&pp->pages_state_release_cnt)),
+				       own, idle);
 		}
 	}
 	dev_put(dev);

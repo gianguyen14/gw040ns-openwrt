@@ -32,13 +32,13 @@ def load(g):
     g.sh("mv /tmp/w.ko /lib/modules/$(uname -r)/txburst.ko; insmod txburst; echo RC=$?"); ok("RC=0" in g.buf, "module loaded")
 
 
-def rings(g, what, first=[None]):
+def rings(g, what):
     l = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", x)) for x in re.findall(r"qdma\d rx\d+ .*", g.sh("cat /sys/module/txburst/parameters/rings"))]
     good = l and all(x["queued"] == x["posted"] == x["ndesc"] - 1 and not x["bad"] and not x["overlap"] for x in l)
-    print("    %s: %s" % (what, "; ".join("%(posted)d of %(ndesc)d posted, bad %(bad)d, overlap %(overlap)d, %(pages)d pages" % x for x in l)))
+    print("    %s: %s" % (what, "; ".join("%(posted)d of %(ndesc)d posted, bad %(bad)d, overlap %(overlap)d, %(pages)d pages, %(under)d under a descriptor, %(idle)d idle" % x for x in l)))
     ok(good, what + ": every descriptor posted once, with its own buffer")
-    if first[0] is None: first[0] = [x["pages"] for x in l]
-    return [x["pages"] - y for x, y in zip(l, first[0])]
+    # a page holds two buffers, so a ring can sit on up to twice the pages without a leak
+    return [x["pages"] - x["under"] - x["idle"] for x in l]
 
 
 def splats(g):
@@ -78,7 +78,7 @@ try:
         g.gw.clear()
         try: g.arp(); ok(True, "the LAN answers")
         except SystemExit: ok(False, "the LAN does not answer any more")
-        g.pump(3 * a.slow); d = rings(g, "after"); ok(max(d) <= 64, "pages held by the pools: %s more" % d)
+        g.pump(3 * a.slow); d = rings(g, "after"); ok(d and min(d) >= 0 and max(d) <= 8, "pages that are neither under a descriptor nor idle, before %s, after %s" % (base, d))
     else:
         dev = "eth1 all 226" if a.case == "gpon" else "eth0 all"
         g.sh("dmesg -c > /dev/null; echo %s > /sys/module/txburst/parameters/run; echo RC=$?" % dev, 400)
