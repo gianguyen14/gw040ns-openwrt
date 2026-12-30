@@ -43,6 +43,20 @@ if uci -q get firewall.@defaults[0] >/dev/null; then
 	EOF
 fi
 
+# The web interface is for the LAN. The zone of the WAN refuses it already; this rule
+# still does when somebody opens that zone. SSH and the LAN are not touched.
+if ! restored firewall && uci -q get firewall.@defaults[0] >/dev/null; then
+	uci -q batch <<-'EOF'
+		set firewall.web_not_from_wan='rule'
+		set firewall.web_not_from_wan.name='No-Web-UI-From-WAN'
+		set firewall.web_not_from_wan.src='wan'
+		set firewall.web_not_from_wan.proto='tcp'
+		set firewall.web_not_from_wan.dest_port='80 443'
+		set firewall.web_not_from_wan.target='REJECT'
+		commit firewall
+	EOF
+fi
+
 uci -q get network.globals >/dev/null && default network.globals.packet_steering 1
 uci -q commit network
 

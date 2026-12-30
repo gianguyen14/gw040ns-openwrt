@@ -14,6 +14,8 @@ fi
 
 echo "Updating & installing feeds (pinned in configs/feeds.conf) ..."
 cp "$REPO_DIR/configs/feeds.conf" "$OWRT_DIR/feeds.conf"
+# the overlay replaces files of a feed: give it its own ones back before the update
+[ ! -d "$OWRT_DIR/feeds/packages/.git" ] || git -C "$OWRT_DIR/feeds/packages" checkout -q -- net/usteer
 (
 	cd "$OWRT_DIR"
 	./scripts/feeds update -a
@@ -22,6 +24,8 @@ cp "$REPO_DIR/configs/feeds.conf" "$OWRT_DIR/feeds.conf"
 
 echo "Applying overlay from $REPO_DIR/overlay -> $OWRT_DIR ..."
 cp -a "$REPO_DIR/overlay/." "$OWRT_DIR/"
+# is part of mbedtls 3.6.8
+rm -f "$OWRT_DIR/package/libs/mbedtls/patches/100-fix-gcc14-build.patch"
 # The feeds step has already scanned targets and packages. cp -a keeps old
 # timestamps, so without this the new device is not seen and defconfig falls
 # back to the EVB.

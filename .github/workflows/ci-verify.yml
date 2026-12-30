@@ -60,6 +60,9 @@ jobs:
       - name: First-boot defaults keep the settings of a sysupgrade
         run: bash tests/test_first_boot_defaults.sh
 
+      - name: Images with a known vulnerable package are refused
+        run: bash tests/test_check_security.sh
+
       - name: NAND bad block table on 32-bit
         run: bash tests/test_nand_bbt.sh
 

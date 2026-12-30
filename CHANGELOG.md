@@ -4,6 +4,12 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 
 ## [Unreleased, for v1.2.1]
 
+### Security
+- **uhttpd 2026.11.05~93b05e0b:** code execution as root without a login through `/ubus` (GHSA-788h-w5m4-j5xv), blocked LuCI and CGI (GHSA-p2hf-3hpj-hfpc).
+- dnsmasq, dropbear, mbedtls, openssl, procd, rpcd, odhcpd, busybox, hostapd, usteer, libiwinfo and ustream-ssl: the security fixes of OpenWrt up to 30 December 2026. See [docs/SECURITY-2026-12.md](docs/SECURITY-2026-12.md) for each of them and for what was left out.
+- **Web interface:** a new installation refuses ports 80 and 443 from the WAN even when the WAN zone is opened.
+- **Build:** `scripts/check-security.sh` refuses an image with one of these packages in an older version.
+
 ### Fixed
 - **Settings lost at the next reboot, `jffs2: cannot read OOB ... error -74` (`960`, `961`):** JFFS2 put its clean marker into spare bytes of the W25N01KV that share an ECC codeword with the first page of the block (datasheet 7.2.4). It now uses the eight bytes without ECC, and one unreadable marker no longer makes the whole overlay unusable.
 - **Settings of the first boot lost:** the overlay guard put a second RAM overlay on top of the normal one.

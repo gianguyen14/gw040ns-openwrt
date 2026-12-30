@@ -66,6 +66,7 @@ archive() { rm -rf "$T/a" "$T/s.tgz" "$T/s.tar"; mkdir -p "$T/a/etc/config"
 what="new system"; base; run
 for l in system.@system[0].{hostname=GW040-NS,timezone=ICT-7} omci.main.olt_profile{=generic,_force=unspecified} \
 	firewall.@defaults[0].flow_offloading{=1,_hw=0} network.globals.packet_steering=1 \
+	firewall.web_not_from_wan{=rule,.src=wan,.target=REJECT} \
 	network.gpon_wan_dev{=device,.name=eth1,.macaddr=02:00:00:00:00:10} wireless.default_radio0.macaddr=02:00:00:00:00:10+1; do has "$l"; done
 no grep -q default_radio1 "$T/db"
 
