@@ -2,6 +2,20 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-dp3] - experimental, not run on hardware
+
+For testers. Built on rc3 with the PPE and datapath work since then. HW NAT, WED, NPU and LRO stay off; `gw040ns-accel enable` starts a trial that ends by itself.
+
+- **Security:** uhttpd 2026.11.05 (GHSA-788h-w5m4-j5xv: root for anyone who reaches the web interface) and the other OpenWrt fixes up to 30 December 2026, the same as in v1.2.1-security1. The build stops at an older package.
+- **HW NAT trial locked itself out (`952-05`):** a write-back of the PPE that came early was taken for a late one and the driver refused to start again. Not a matter of load on the machine that ran the test, as was thought first.
+- **Laser (`952-01`):** a work item could switch the transmitter on again between shutdown and reset. The flag and the pin now change under one lock.
+- **Transmit (`951-04`, `952-02`, `952-04`):** the hardware is told about every packet, also when a burst ends with one that is dropped or with a full ring. A dropped OAM frame no longer touches the state of another queue without its lock.
+- **Receive (`951-02`, `951-05`):** room for the headers in front of each packet; a ring that ran dry for lack of memory is filled again.
+- **Broadcast storms (`951-01`):** a limit in the switch, for what is the same in either reading of the register.
+- **`gw040ns-accel`:** the trial also ends when the shell or its watcher dies, and takes WED, NPU and LRO out of the path. Counters show whether NPU and LRO did anything.
+- **Known:** when the packet engine stops for ten seconds, pppd gives the session up and dials again, which takes a few seconds more. When the kernel itself stops, nothing in software helps; there is no watchdog device.
+- Test the speed between two computers, one on each side. A test that runs on the modem says nothing about HW NAT.
+
 ## [v1.3.0-rc3] - prerelease, not run on hardware
 
 rc2 with the fixes below. HW NAT, WED and NPU stay off by default.
