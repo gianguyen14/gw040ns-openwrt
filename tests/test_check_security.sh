@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# check-security.sh has to refuse what is vulnerable, and the package here has to be the fixed one
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; C=scripts/check-security.sh
+m() { printf 'busybox - 1.37.0-r7\n%b' "$1" >"$T/m"; bash $C "$T/m" >/dev/null 2>&1; }
+yes_() { m "$1" || { echo "[FAIL] refused: $1"; exit 1; }; }
+no_() { if m "$1"; then echo "[FAIL] accepted: $1"; exit 1; fi; }
+yes_ 'uhttpd - 2026.11.05~93b05e0b-r1\nuhttpd-mod-ubus - 2026.11.05~93b05e0b-r1\n'
+yes_ 'uhttpd - 2027.01.02~aaaaaaaa-r1\n'
+yes_ ''
+no_ 'uhttpd - 2026.08.03~60f64bec-r1\nuhttpd-mod-ubus - 2026.08.03~60f64bec-r1\n'	# v1.3.0-rc3
+no_ 'uhttpd - 2026.10.19~ca796d7d-r1\n'
+no_ 'uhttpd - 2026.11.05~93b05e0b-r1\nuhttpd-mod-ubus - 2026.10.19~ca796d7d-r1\n'
+no_ 'uhttpd - 9-r1\n'
+P=overlay/package/network/services/uhttpd
+grep -q '^PKG_SOURCE_DATE:=2026-11-05$' $P/Makefile; grep -q '^PKG_SOURCE_VERSION:=93b05e0b65d91c23c5aa8fdde378df1f174ec71d$' $P/Makefile
+grep -q 'max_requests_per_source "-W"' $P/files/uhttpd.init
+[ "$(grep -c check-security.sh scripts/build.sh)" = 2 ]
+echo "[PASS] images with a vulnerable uhttpd are refused"
