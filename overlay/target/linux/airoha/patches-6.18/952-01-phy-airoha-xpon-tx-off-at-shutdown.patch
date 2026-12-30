@@ -1,0 +1,166 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] phy: airoha: xpon: keep the transmitter off when the system goes down
+
+.shutdown of the MAC driver switched the transmitter off once. Its works and
+interrupts go on until the reset, so an ONU that was registering, or had just
+found its OLT, could switch it on again. Lock it in the PHY driver, the only
+place that drives TX_DISABLE, and change the lock and the pin under one
+spinlock: a caller that was past the check cannot send even a short pulse.
+
+The same idea as in the vGP-42X6V1 tree. Pin, polarity and order of the
+supplies are those of this board and unchanged. Tested on a model only.
+
+This does not cover a panic or an emergency restart, which do not call
+.shutdown.
+---
+--- a/drivers/phy/airoha/phy-airoha-xpon.c
++++ b/drivers/phy/airoha/phy-airoha-xpon.c
+@@ -210,6 +210,10 @@
+ 	struct mutex lifecycle_lock;
+ 	/* Serializes the RX counter command register (latch/clear). */
+ 	spinlock_t counter_lock;
++	/* TX_DISABLE and tx_shut */
++	spinlock_t tx_lock;
++	/* The system goes down: off, whatever the MAC driver still asks for. */
++	bool tx_shut;
+ };
+ 
+ static u32 airoha_xpon_phy_read(struct airoha_xpon_phy *priv, u32 reg)
+@@ -904,16 +908,59 @@
+ 	}
+ }
+ 
+-static void
++/* The only place that drives TX_DISABLE. Returns false if the transmitter was
++ * asked for but stays off.
++ */
++static bool
+ airoha_xpon_phy_set_tx_gpio(struct airoha_xpon_phy *priv, bool enable)
+ {
+-	if (!priv->tx_disable_gpio)
+-		return;
++	unsigned long flags;
+ 
++	if (gpiod_cansleep(priv->tx_disable_gpio)) {
++		/* No lock around this one: look at the flag again afterwards. */
++		enable = enable && !READ_ONCE(priv->tx_shut);
++		gpiod_set_value_cansleep(priv->tx_disable_gpio, !enable);
++		smp_mb();	/* pairs with airoha_xpon_phy_lock_tx() */
++		if (enable && READ_ONCE(priv->tx_shut)) {
++			gpiod_set_value_cansleep(priv->tx_disable_gpio, 1);
++			enable = false;
++		}
++		return enable;
++	}
++
++	/* The flag and the pin change together, so that not even a short pulse
++	 * gets out after it is locked.
++	 */
++	spin_lock_irqsave(&priv->tx_lock, flags);
++	enable = enable && !priv->tx_shut;
+ 	/* TX_DISABLE is described using its asserted (disable) polarity. */
+-	gpiod_set_value_cansleep(priv->tx_disable_gpio, !enable);
++	gpiod_set_value(priv->tx_disable_gpio, !enable);
++	spin_unlock_irqrestore(&priv->tx_lock, flags);
++
++	return enable;
++}
++
++static void airoha_xpon_phy_lock_tx(struct airoha_xpon_phy *priv)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&priv->tx_lock, flags);
++	WRITE_ONCE(priv->tx_shut, true);
++	spin_unlock_irqrestore(&priv->tx_lock, flags);
++	smp_mb();	/* pairs with airoha_xpon_phy_set_tx_gpio() */
++	airoha_xpon_phy_set_tx_gpio(priv, false);
+ }
+ 
++/* For .shutdown: from here on nothing switches the transmitter on again. */
++void airoha_xpon_phy_shut_tx(struct phy *phy)
++{
++	struct airoha_xpon_phy *priv = phy ? phy_get_drvdata(phy) : NULL;
++
++	if (priv)
++		airoha_xpon_phy_lock_tx(priv);
++}
++EXPORT_SYMBOL_GPL(airoha_xpon_phy_shut_tx);
++
+ int airoha_xpon_phy_set_tx_enable(struct phy *phy, bool enable)
+ {
+ 	struct airoha_xpon_phy *priv;
+@@ -925,7 +972,12 @@
+ 	if (!priv)
+ 		return -ENODEV;
+ 
+-	airoha_xpon_phy_set_tx_gpio(priv, enable);
++	if (!airoha_xpon_phy_set_tx_gpio(priv, enable) && enable) {
++		dev_err_ratelimited(priv->dev,
++				    "transmitter stays off: the system goes down\n");
++		return -EACCES;
++	}
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(airoha_xpon_phy_set_tx_enable);
+@@ -1717,6 +1769,7 @@
+ 	priv->trans_invert = airoha_xpon_phy_trans_invert(dev);
+ 	mutex_init(&priv->lifecycle_lock);
+ 	spin_lock_init(&priv->counter_lock);
++	spin_lock_init(&priv->tx_lock);
+ 	INIT_DELAYED_WORK(&priv->ready_work, airoha_xpon_phy_ready_work);
+ 
+ 	/*
+@@ -1837,7 +1890,7 @@
+ };
+ MODULE_DEVICE_TABLE(of, airoha_xpon_phy_of_match);
+ 
+-static void airoha_xpon_phy_shutdown(struct platform_device *pdev)
++static void airoha_xpon_phy_remove(struct platform_device *pdev)
+ {
+ 	struct airoha_xpon_phy *priv = platform_get_drvdata(pdev);
+ 
+@@ -1858,9 +1911,20 @@
+ 	mutex_unlock(&priv->lifecycle_lock);
+ }
+ 
++static void airoha_xpon_phy_shutdown(struct platform_device *pdev)
++{
++	struct airoha_xpon_phy *priv = platform_get_drvdata(pdev);
++
++	if (!priv)
++		return;
++	/* First, and without a mutex a stuck worker could hold. */
++	airoha_xpon_phy_lock_tx(priv);
++	airoha_xpon_phy_remove(pdev);
++}
++
+ static struct platform_driver airoha_xpon_phy_driver = {
+ 	.probe = airoha_xpon_phy_probe,
+-	.remove = airoha_xpon_phy_shutdown,
++	.remove = airoha_xpon_phy_remove,
+ 	.shutdown = airoha_xpon_phy_shutdown,
+ 	.driver = {
+ 		.name = "airoha-xpon-phy",
+--- a/include/linux/phy/phy-airoha-xpon.h
++++ b/include/linux/phy/phy-airoha-xpon.h
+@@ -43,6 +43,7 @@
+ 	struct phy *phy, enum airoha_xpon_phy_gpon_oper_state state);
+ int airoha_xpon_phy_set_gpon_bit_delay(struct phy *phy, u8 delay);
+ int airoha_xpon_phy_set_tx_enable(struct phy *phy, bool enable);
++void airoha_xpon_phy_shut_tx(struct phy *phy);
+ int airoha_xpon_phy_set_tx_calibration_mode(struct phy *phy, bool enable);
+ 
+ #endif /* __LINUX_PHY_AIROHA_XPON_H */
+--- a/drivers/net/ethernet/airoha/airoha_xpon.c
++++ b/drivers/net/ethernet/airoha/airoha_xpon.c
+@@ -5139,6 +5139,8 @@
+ 
+ 	if (!priv)
+ 		return;
++	/* Works and interrupts still run and could switch it on again. */
++	airoha_xpon_phy_shut_tx(priv->phy);
+ 	airoha_xpon_tx_enable(priv, false);
+ }
+ 

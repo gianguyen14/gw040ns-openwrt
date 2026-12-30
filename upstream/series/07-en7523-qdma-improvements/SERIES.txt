@@ -8,3 +8,5 @@
 951-03-net-airoha-irq-handler-skip-masked-status.patch
 951-04-net-airoha-tx-doorbell.patch
 951-05-net-airoha-refill-empty-rx-ring.patch
+952-02-net-airoha-tx-next-index.patch
+952-03-net-airoha-count-lro.patch

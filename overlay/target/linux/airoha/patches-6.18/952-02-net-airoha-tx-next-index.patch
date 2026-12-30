@@ -1,0 +1,52 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: keep the index of the next TX descriptor in the ring
+
+The doorbell took it from the first entry of the free list. That list cannot be
+empty: a packet is refused as long as queued + frags >= ndesc, so one descriptor
+always stays free. The doorbell should not depend on a condition in another
+function, though, and an empty list would send the hardware to a random index.
+Remember the index where it is set, under the same lock.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2651,6 +2660,7 @@
+ 				     list);
+ 		index = e - q->entry;
+ 	}
++	q->tx_next = index;
+ 	/* Set TX_DMA_IDX to TX_CPU_IDX to notify the hw the QDMA TX ring is
+ 	 * empty.
+ 	 */
+@@ -4480,13 +4490,11 @@
+ static void airoha_qdma_tx_doorbell(struct airoha_queue *q)
+ {
+ 	int qid = q - &q->qdma->q_tx[0];
+-	struct airoha_queue_entry *e;
+ 
+-	e = list_first_entry(&q->tx_list, struct airoha_queue_entry, list);
+ 	/* Ensure descriptor writes are visible before ringing doorbell. */
+ 	dma_wmb();
+ 	airoha_qdma_wr(q->qdma, REG_TX_CPU_IDX(qid), q->idx_rsv |
+-		       FIELD_PREP(TX_RING_CPU_IDX_MASK, e - q->entry));
++		       FIELD_PREP(TX_RING_CPU_IDX_MASK, q->tx_next));
+ }
+ 
+ /* A burst of the stack ends here, but its last packet was not queued, or went
+@@ -4704,6 +4712,7 @@
+ 		i++;
+ 	}
+ 	q->queued += i;
++	q->tx_next = index;
+ 	if (dev->flags & AIROHA_PRIV_F_XPON_MANAGED)
+ 		airoha_atomic64_max(&dev->xpon_dp_stats.tx_ring_high_watermark,
+ 				    q->queued);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -247,6 +247,7 @@
+ 	int buf_size;
+ 	int headroom;
+ 	u32 idx_rsv;		/* CPU_IDX register without the index */
++	u16 tx_next;		/* first descriptor the hw does not own yet */
+ 	bool txq_stopped;
+ 
+ 	struct napi_struct napi;

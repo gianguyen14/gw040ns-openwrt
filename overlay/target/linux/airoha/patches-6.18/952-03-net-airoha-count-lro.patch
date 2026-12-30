@@ -1,0 +1,98 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: count what the hardware LRO merged
+
+ethtool -S: hw_lro_packets, hw_lro_segs and hw_lro_dropped of the QDMA block the
+port is on. Without them, merging by the hardware cannot be told from GRO.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1798,6 +1798,14 @@
+ 
+ 	if (!raw && FIELD_GET(QDMA_ETH_RXMSG_AGG_COUNT_MASK, msg2) > 1) { /* LRO */
+ 		skb = airoha_qdma_lro_rx_skb(q, desc, e);
++		u64_stats_update_begin(&q->lro_syncp);
++		if (skb) {
++			u64_stats_inc(&q->lro_packets);
++			u64_stats_add(&q->lro_segs, skb_shinfo(skb)->gso_segs);
++		} else {
++			u64_stats_inc(&q->lro_dropped);
++		}
++		u64_stats_update_end(&q->lro_syncp);
+ 		if (!skb)
+ 			return NULL;
+ 	} else {
+@@ -2109,6 +2117,7 @@
+ 	bool lro_q;
+ 
+ 	q->qdma = qdma;
++	u64_stats_init(&q->lro_syncp);
+ 	lro_q = airoha_qdma_is_lro_queue(q);
+ 
+ 	q->entry = devm_kzalloc(eth->dev, ndesc * sizeof(*q->entry),
+@@ -5915,8 +5924,35 @@
+ 	"xpon_tx_skb_nonlinear",
+ 	"xpon_tx_gso",
+ 	"xpon_tx_checksum_partial",
++	"hw_lro_packets",
++	"hw_lro_segs",
++	"hw_lro_dropped",
+ };
+ 
++/* Of all rings of the QDMA block: the ports of one block share them. */
++static void airoha_qdma_lro_stats(struct airoha_qdma *qdma, u64 *data)
++{
++	int i;
++
++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++		struct airoha_queue *q = &qdma->q_rx[i];
++		unsigned int start;
++		u64 v[3];
++
++		if (!q->ndesc)
++			continue;
++		do {
++			start = u64_stats_fetch_begin(&q->lro_syncp);
++			v[0] = u64_stats_read(&q->lro_packets);
++			v[1] = u64_stats_read(&q->lro_segs);
++			v[2] = u64_stats_read(&q->lro_dropped);
++		} while (u64_stats_fetch_retry(&q->lro_syncp, start));
++		data[0] += v[0];
++		data[1] += v[1];
++		data[2] += v[2];
++	}
++}
++
+ static int airoha_ethtool_get_sset_count(struct net_device *netdev, int sset)
+ {
+ 	if (sset != ETH_SS_STATS)
+@@ -5959,6 +5995,7 @@
+ 	for (i = 0; i < 7; i++)
+ 		data[i] = hw[i];
+ 
++	memset(&data[49], 0, 3 * sizeof(*data));
+ 	data[7]  = atomic64_read(&dev->xpon_oam_rx_packets);
+ 	data[8]  = atomic64_read(&dev->xpon_oam_rx_bytes);
+ 	data[9]  = atomic64_read(&dev->xpon_oam_rx_delivered);
+@@ -5994,6 +6031,7 @@
+ 		data[35] = airoha_qdma_rr(qdma, REG_TXQ_CNGST_QUEUE_THR);
+ 		data[36] = airoha_qdma_rr(qdma, REG_PSE_BUF_USAGE_CFG);
+ 		data[37] = airoha_qdma_rr(qdma, REG_PSE_BUF_USAGE_CFG1);
++		airoha_qdma_lro_stats(qdma, &data[49]);
+ 	} else {
+ 		data[32] = 0;
+ 		data[33] = 0;
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -254,6 +255,12 @@
+ 	struct sk_buff *skb;
+ 
+ 	struct list_head tx_list;
++
++	/* RX: what the hw merged. Written by NAPI only. */
++	struct u64_stats_sync lro_syncp;
++	u64_stats_t lro_packets;
++	u64_stats_t lro_segs;
++	u64_stats_t lro_dropped;
+ };
+ 
+ struct airoha_tx_irq_queue {

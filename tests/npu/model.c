@@ -5,7 +5,7 @@
 #include "airoha_npu_en7523.c"
 
 #define N_REG 0x313000
-int verbose, live_dma, live_pages, live_skbs, fail_pages = -1;
+int verbose, live_dma, live_pages, live_skbs, fail_pages = -1, dbg_mode;
 u64 now_us;
 struct regmap scu; struct platform_device the_pdev;
 void *mmio_base;
@@ -345,13 +345,60 @@ static void t_stop(void)
 	CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
 }
 
+/* what "status" says about a key, or -1 */
+static long long st(const char *key)
+{
+	struct seq_file m = { .private = npu };
+	char *p, k[40];
+
+	/* reading must not write a register: the stand-in would act on it */
+	u32 *before = malloc(N_REG);
+	memcpy(before, mmio_base, N_REG);
+	npu_status_show(&m, NULL);
+	CHECK(!memcmp(before, mmio_base, N_REG)); free(before);
+	snprintf(k, sizeof(k), "%s ", key);
+	for (p = m.buf; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+		if (!strncmp(p, k, strlen(k))) return strtoll(p + strlen(k), NULL, 0);
+	return -1;
+}
+/* the counters against what the stand-in really delivered */
+static void t_counters(void)
+{
+	struct seq_file m = {}; long long bytes = 0; char pat[16];
+
+	up(); head[0] = head[1] = 0;
+	CHECK(dbg_mode == 0400 && st("mbox_ok") == 12 && !st("mbox_refused") && !st("mbox_timeout"));
+	CHECK(st("running") == 1 && st("enabled") == 1 && !st("dead") && st("ready_marker") == NPU_BOOT_READY);
+	CHECK(!st("band0_rx_packets") && !st("band1_rx_drops"));
+	for (int i = 0; i < 1000; i++) { deliver(1, 60 + i, 60 + i, 1, true, 0); bytes += 60 + i; if (i % 9 == 0) irq(); }
+	deliver(1, 3500, 8000, 1, false, 0); deliver(1, 3500, 8000, 2, false, 3500); deliver(1, 1000, 8000, 3, true, 7000); irq();
+	CHECK(st("band1_rx_packets") == 1001 && st("band1_rx_bytes") == bytes + 8000);
+	CHECK(st("band1_rx_fragments") == 3 && !st("band1_rx_drops") && !st("band0_rx_packets"));
+	CHECK(got[1] == 1001 && st("band1_cpu_idx") == (head[1] - 1) % 512);
+	/* every kind of loss counts one packet */
+	deliver(0, 0, 0, 1, true, 0); irq(); CHECK(st("band0_rx_drops") == 1);
+	deliver(0, 200, 100, 1, true, 0); irq(); CHECK(st("band0_rx_drops") == 2);
+	deliver(0, 3500, 8000, 1, false, 0); deliver(0, 1000, 8000, 3, true, 0); irq(); CHECK(st("band0_rx_drops") == 3);
+	fail_pages = 0; deliver(0, 78, 78, 1, true, 0); irq(); CHECK(st("band0_rx_drops") == 4);
+	CHECK(!st("band0_rx_packets") && !st("band0_rx_bytes") && !got[0]);
+	/* mailbox: refused, then silent */
+	fw.refuse_from = fw.cmds + 1; en7523_npu_sta_flush(npu, 0, 1); CHECK(st("mbox_refused") == 1 && !st("dead"));
+	fw.refuse_from = 0; fw.silent_from = fw.cmds + 1; en7523_npu_sta_flush(npu, 0, 1);
+	CHECK(st("mbox_timeout") == 1 && st("dead") == 1 && st("mbox_ok") == 12);
+	/* no address of a ring, buffer or region in it */
+	m.private = npu; npu_status_show(&m, NULL);
+	for (int b = 0; b < 2; b++) { snprintf(pat, sizeof(pat), "%x", npu->ring[b].dma); CHECK(!strstr(m.buf, pat)); }
+	CHECK(!strstr(m.buf, "84000000") && !strstr(m.buf, "85000000"));
+}
+
 int main(int argc, char **argv)
 {
 	static const struct { const char *n; void (*f)(void); } t[] = {
 		{ "start: commands and arguments as decoded", t_start }, { "receive: one buffer, several, ring wrap", t_rx },
 		{ "receive: bad lengths, missing parts, no memory", t_rx_bad }, { "receive: 200000 random descriptors", t_rx_fuzz },
 		{ "no firmware installed", t_no_firmware }, { "firmware does not come up", t_boot_timeout },
-		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop } };
+		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop },
+		{ "counters and debugfs status", t_counters } };
 	int bad = 0;
 
 	verbose = argc > 1; setbuf(stdout, NULL);

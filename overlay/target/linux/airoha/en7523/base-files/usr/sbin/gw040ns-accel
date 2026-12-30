@@ -22,7 +22,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp2	# test build, not a release
+BUILD=v1.3.0-exp-dp3	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -427,6 +427,10 @@ do_status() {
 	echo "firewall offload : sw=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0) hw=$(fw_hw)"
 	t=$(trial_left)
 	[ -z "$t" ] || echo "trial            : $t s left, then software again ('gw040ns-accel keep' ends the trial)"
+	dbg_read bound bound_gpon_upstream running
+	if [ "$DBG_running" != 1 ]; then echo "hardware NAT     : off, everything goes through the CPU"
+	elif [ "${DBG_bound_gpon_upstream:-0}" -gt 0 ] 2>/dev/null; then echo "hardware NAT     : $DBG_bound_gpon_upstream upstream flows bound"
+	else echo "hardware NAT     : on, but NO flow bound: nothing is forwarded in hardware, not proven to work"; fi
 	if [ -r "$DBG" ]; then
 		echo "--- $DBG"
 		cat "$DBG"
@@ -481,7 +485,7 @@ do_validate() {
 			if [ "$run" != 1 ] || [ "$DBG_last_stale" != 0 ] || [ "$DBG_last_unreadable" != 0 ]; then
 				bad "$b bound entries are not valid HW flows (running=$run last_stale=${DBG_last_stale:-missing} last_unreadable=${DBG_last_unreadable:-missing})"
 			elif [ "$b" = 0 ]; then
-				note "No bound HW flows (generate WAN traffic, then re-run)"
+				note "No bound HW flows: hardware NAT is NOT proven to work (needs routed traffic of a LAN client, not of the router itself; then re-run)"
 			elif [ "$bu" = 0 ]; then
 				bad "$b entries bound but none towards GPON: only LAN to GPON flows are offloaded, so these are not ours"
 			else

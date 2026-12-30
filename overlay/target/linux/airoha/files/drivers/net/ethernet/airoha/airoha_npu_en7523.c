@@ -25,6 +25,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
@@ -41,8 +42,10 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/seq_file.h>
 #include <linux/soc/airoha/en7523_npu.h>
 #include <linux/spinlock.h>
+#include <linux/u64_stats_sync.h>
 #include <linux/workqueue.h>
 #include <net/page_pool/helpers.h>
 
@@ -144,7 +147,12 @@ struct npu_rx_ring {
 	/* packet in several buffers */
 	struct sk_buff *part;
 	u8 part_no;
-	u32 drops;
+
+	/* written by NAPI only */
+	struct u64_stats_sync syncp;
+	u64_stats_t packets, bytes;
+	u64_stats_t frags;	/* buffers that held only a part of a packet */
+	u64_stats_t drops;
 };
 
 /* BAR frames arrive in NAPI context, the mailbox sleeps */
@@ -164,6 +172,7 @@ struct en7523_npu {
 	struct mutex lock;	/* mailbox and state */
 	struct npu_mbox_msg *msg;
 	dma_addr_t msg_dma;
+	unsigned long mbox_ok, mbox_refused, mbox_timeout;
 
 	struct work_struct bar_work;
 	spinlock_t bar_lock;	/* the queue below */
@@ -227,15 +236,18 @@ static int npu_msg(struct en7523_npu *npu, int band, int op, int id, u32 *val)
 	err = read_poll_timeout(npu_rr, ctrl, ctrl & MBOX_DONE, 50,
 				NPU_MBOX_TIMEOUT_US, false, npu, REG_MBOX_CTRL);
 	if (err) {
+		npu->mbox_timeout++;
 		/* it may still answer, into a buffer the next request would use */
 		npu_died(npu, "mailbox timeout");
 		return err;
 	}
 	if (FIELD_GET(MBOX_STATUS, ctrl) != MBOX_STATUS_OK) {
+		npu->mbox_refused++;
 		dev_dbg(npu->dev, "command %d/%d refused, status %lu\n", op, id,
 			(unsigned long)FIELD_GET(MBOX_STATUS, ctrl));
 		return -EOPNOTSUPP;
 	}
+	npu->mbox_ok++;
 	dma_rmb();
 	if (op == NPU_OP_GET)
 		*val = le32_to_cpu(npu->msg->data[0]);
@@ -273,13 +285,20 @@ static void npu_rx_release(struct npu_rx_ring *r, int i)
 	npu_wr(r->npu, REG_RX_CPU_IDX(r - r->npu->ring), i);
 }
 
+static void npu_rx_count(struct npu_rx_ring *r, u64_stats_t *what)
+{
+	u64_stats_update_begin(&r->syncp);
+	u64_stats_inc(what);
+	u64_stats_update_end(&r->syncp);
+}
+
 static void npu_rx_drop_part(struct npu_rx_ring *r)
 {
 	if (!r->part)
 		return;
 	dev_kfree_skb_any(r->part);
 	r->part = NULL;
-	r->drops++;
+	npu_rx_count(r, &r->drops);
 }
 
 /* Take the packet, or the part of one, out of descriptor i. Returns a finished
@@ -297,7 +316,7 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 	if (!len || len > NPU_RX_BUF_LEN || total < len ||
 	    total > NPU_RX_MAX_LEN) {
 		npu_rx_drop_part(r);
-		r->drops++;
+		npu_rx_count(r, &r->drops);
 		return NULL;
 	}
 
@@ -307,13 +326,13 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 	if (len == total) {
 		npu_rx_drop_part(r);
 		if (npu_rx_refill(r, i)) {	/* keep the buffer, lose the packet */
-			r->drops++;
+			npu_rx_count(r, &r->drops);
 			return NULL;
 		}
 		skb = napi_build_skb(page_address(page), PAGE_SIZE);
 		if (!skb) {
 			page_pool_put_full_page(r->pool, page, true);
-			r->drops++;
+			npu_rx_count(r, &r->drops);
 			return NULL;
 		}
 		skb_reserve(skb, NPU_RX_HEADROOM);
@@ -323,10 +342,13 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 	}
 
 	/* several buffers: copy, as the vendor does; the buffer stays */
+	npu_rx_count(r, &r->frags);
 	if (no == 1) {
 		npu_rx_drop_part(r);
 		r->part = napi_alloc_skb(&r->napi, total);
 		r->part_no = 0;
+		if (!r->part)
+			npu_rx_count(r, &r->drops);
 	}
 	skb = r->part;
 	if (!skb || no != r->part_no + 1 || skb_tailroom(skb) < len) {
@@ -340,7 +362,7 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 	r->part = NULL;
 	if (skb->len != total) {
 		dev_kfree_skb_any(skb);
-		r->drops++;
+		npu_rx_count(r, &r->drops);
 		return NULL;
 	}
 
@@ -375,8 +397,13 @@ static int npu_rx_poll(struct napi_struct *napi, int budget)
 		npu_rx_release(r, i);
 		r->idx = (i + 1) % NPU_RX_RING_SIZE;
 		done++;
-		if (skb)
+		if (skb) {
+			u64_stats_update_begin(&r->syncp);
+			u64_stats_inc(&r->packets);
+			u64_stats_add(&r->bytes, skb->len);
+			u64_stats_update_end(&r->syncp);
 			npu->ops->rx(npu->priv, band, skb);
+		}
 	}
 	npu->ops->rx_done(npu->priv, band, napi);
 
@@ -813,6 +840,45 @@ void en7523_npu_stop(struct en7523_npu *npu)
 }
 EXPORT_SYMBOL_GPL(en7523_npu_stop);
 
+/* Read only: counters, flags and registers without side effects. No addresses. */
+static int npu_status_show(struct seq_file *m, void *v)
+{
+	struct en7523_npu *npu = m->private;
+	int i;
+
+	seq_printf(m, "used %d\nrunning %d\nenabled %d\ndead %d\nready_marker 0x%08x\n",
+		   READ_ONCE(npu->used), READ_ONCE(npu->running),
+		   READ_ONCE(npu->enabled), READ_ONCE(npu->dead),
+		   npu_rr(npu, REG_MIB(31)));
+	seq_printf(m, "mbox_ok %lu\nmbox_refused %lu\nmbox_timeout %lu\n",
+		   READ_ONCE(npu->mbox_ok), READ_ONCE(npu->mbox_refused),
+		   READ_ONCE(npu->mbox_timeout));
+
+	for (i = 0; i < EN7523_NPU_BANDS; i++) {
+		struct npu_rx_ring *r = &npu->ring[i];
+		u64 packets, bytes, frags, drops;
+		unsigned int start;
+
+		do {
+			start = u64_stats_fetch_begin(&r->syncp);
+			packets = u64_stats_read(&r->packets);
+			bytes = u64_stats_read(&r->bytes);
+			frags = u64_stats_read(&r->frags);
+			drops = u64_stats_read(&r->drops);
+		} while (u64_stats_fetch_retry(&r->syncp, start));
+		seq_printf(m, "band%d_rx_packets %llu\nband%d_rx_bytes %llu\n",
+			   i, packets, i, bytes);
+		seq_printf(m, "band%d_rx_fragments %llu\nband%d_rx_drops %llu\n",
+			   i, frags, i, drops);
+		seq_printf(m, "band%d_dma_idx %u\nband%d_cpu_idx %u\n",
+			   i, npu_rr(npu, REG_RX_DMA_IDX(i)),
+			   i, npu_rr(npu, REG_RX_CPU_IDX(i)));
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(npu_status);
+
 static int en7523_npu_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -864,6 +930,7 @@ static int en7523_npu_probe(struct platform_device *pdev)
 		struct npu_rx_ring *r = &npu->ring[i];
 
 		r->npu = npu;
+		u64_stats_init(&r->syncp);
 		netif_napi_add(npu->napi_dev, &r->napi, npu_rx_poll);
 		npu_wr(npu, REG_RX_INT_EN(i), 0);
 		r->irq = platform_get_irq(pdev, i);
@@ -874,6 +941,10 @@ static int en7523_npu_probe(struct platform_device *pdev)
 			goto err_napi;
 	}
 	platform_set_drvdata(pdev, npu);
+	/* stays: the driver cannot be unbound, see suppress_bind_attrs */
+	debugfs_create_file("status", 0400,
+			    debugfs_create_dir("airoha_npu", NULL),
+			    npu, &npu_status_fops);
 
 	return 0;
 

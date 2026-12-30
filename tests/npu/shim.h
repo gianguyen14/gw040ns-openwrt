@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef unsigned long long u64;
 typedef u32 __le32; typedef u32 dma_addr_t; typedef u64 phys_addr_t; typedef unsigned gfp_t;
 #define __iomem
 #define BIT(n) (1U << (n))
@@ -161,3 +161,23 @@ struct of_device_id { const char *compatible; };
 struct device_driver { const char *name; const struct of_device_id *of_match_table; bool suppress_bind_attrs; };
 struct platform_driver { int (*probe)(struct platform_device *); struct device_driver driver; };
 #define builtin_platform_driver(d)
+
+/* counters and debugfs */
+struct u64_stats_sync { unsigned seq; };
+typedef struct { u64 v; } u64_stats_t;
+#define u64_stats_init(s) ((s)->seq = 0)
+#define u64_stats_update_begin(s) (assert(!((s)->seq & 1)), (s)->seq++)	/* no writer in a writer */
+#define u64_stats_update_end(s) ((s)->seq++)
+#define u64_stats_inc(p) ((p)->v++)
+#define u64_stats_add(p, n) ((p)->v += (n))
+#define u64_stats_read(p) ((p)->v)
+#define u64_stats_fetch_begin(s) ((s)->seq)
+#define u64_stats_fetch_retry(s, n) (assert(!((n) & 1)), (s)->seq != (n))
+struct seq_file { void *private; char buf[2048]; int n; };
+#define seq_printf(m, ...) ((m)->n += snprintf((m)->buf + (m)->n, sizeof((m)->buf) - (m)->n, __VA_ARGS__))
+struct file_operations { int unused; };
+#define DEFINE_SHOW_ATTRIBUTE(x) static const struct file_operations x##_fops
+struct dentry;
+extern int dbg_mode;
+#define debugfs_create_dir(n, p) ((struct dentry *)NULL)
+#define debugfs_create_file(n, m, p, d, f) (dbg_mode = (m), (void)(p), (void)(d), (void)(f))
