@@ -76,6 +76,33 @@ reset_dev() {
 	printf '#!/bin/sh\nexit 0\n' > "$D/bin/tc"
 	printf '#!/bin/sh\nexit 0\n' > "$D/bin/fwinit"
 	printf '#!/bin/sh\n[ -e %s/nft_fail ] || echo "flags offload;"\n' "$D" > "$D/bin/nft"
+	# what procd does for gw040ns-trial: starts the watcher again whenever it dies
+	cat > "$D/bin/watchinit" <<-EOF
+	#!/bin/sh
+	[ ! -e "$D/no_procd" ] || exit 0
+	(while [ -e "$D/run/watch" ]; do GW040NS_ACCEL_ONCE=1 $SH "$ACCEL" watch & echo \$! > "$D/watcher"; wait \$!; done) </dev/null >/dev/null 2>&1 &
+	EOF
+	# Wi-Fi driver: WED and NPU are what the switches were when it was loaded
+	echo 0 > "$D/params/en7523_wed"; mkdir -p "$D/sysmod"; : > "$D/calls"
+	cat > "$D/bin/rmmod" <<-EOF
+	#!/bin/sh
+	[ ! -e "$D/rmmod_fail" ] || exit 1
+	echo "rmmod \$1" >> "$D/calls"; rm -rf "$D/sysmod/\$1" "$D/wed_attached"
+	EOF
+	cat > "$D/bin/modprobe" <<-EOF
+	#!/bin/sh
+	echo "modprobe \$*" >> "$D/calls"; mkdir -p "$D/sysmod/\$1/parameters"
+	case "\$2" in npu_enable=1) echo Y ;; *) echo N ;; esac > "$D/sysmod/\$1/parameters/npu_enable"
+	[ "\$(cat "$D/params/en7523_wed")" = 0 ] || : > "$D/wed_attached"
+	EOF
+	printf '#!/bin/sh\nexit 0\n' > "$D/bin/wifi"
+	cat > "$D/bin/ethtool" <<-EOF
+	#!/bin/sh
+	case "\$1" in
+	-k) echo "rx-gro-hw: \$(cat "$D/lro_\$2" 2>/dev/null || echo off)" ;;
+	-K) [ -e "$D/lro_stuck" ] || echo "\$4" > "$D/lro_\$2" ;;
+	esac
+	EOF
 	chmod +x "$D/bin/"*
 }
 
@@ -97,6 +124,7 @@ run() {
 		GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" \
 		GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/tc" \
 		GW040NS_ACCEL_RUN="$D/run" GW040NS_ACCEL_FWINIT="$D/bin/fwinit" GW040NS_ACCEL_TICK=0.05 \
+		GW040NS_ACCEL_WATCHINIT="$D/bin/watchinit" GW040NS_ACCEL_SYSMOD="$D/sysmod" GW040NS_ACCEL_ETHTOOL="$D/bin/ethtool" \
 		$SH "$ACCEL" "$@" 2>&1
 }
 
@@ -282,10 +310,33 @@ reset_dev; engine_on; touch "$D/nft_fail"; echeck "no offload flowtable" 1 "did 
 reset_dev; engine_on; echeck "junk as trial time" 1 "must be" abc
 reset_dev; engine_on; echeck "running engine" 0 "trial for 60 s"
 is "  hw=1 is only staged: a reboot forgets it" "$(cat "$D/fw_hw") $(cat "$D/fw_staged" 2>/dev/null)" "0 1"
-run keep >/dev/null || true; is "  keep ends the trial" "$(ls "$D/run" 2>/dev/null)" watch
-silicon > "$D/dbg"; gone; is "  the PPE faults while it runs: the watcher ends" "$(ls "$D/run")" ""; off_now
+run keep >/dev/null || true; is "  keep ends the trial" "$(ls "$D/run" 2>/dev/null | tr '\n' ' ')" "alive ppe watch "
+silicon > "$D/dbg"; gone; is "  the PPE faults while it runs: the watcher ends" "$(ls "$D/run")" alive; off_now
 reset_dev; engine_on; run enable 10 >/dev/null || true; echo 1 > "$D/run/deadline" 2>/dev/null || true; gone
-is "  nobody said keep: the watcher ends" "$(ls "$D/run")" ""; off_now
+is "  nobody said keep: the watcher ends" "$(ls "$D/run")" alive; off_now
+
+reset_dev; engine_on; run enable 10 >/dev/null || true; w=$(cat "$D/watcher"); kill -9 "$w"; sleep 0.5
+is "  the watcher is killed: another one runs" "$([ "$(cat "$D/watcher")" != "$w" ] && kill -0 "$(cat "$D/watcher")" && echo yes)" yes
+echo 1 > "$D/run/deadline"; gone; is "  and it still ends the trial" "$(ls "$D/run")" alive; off_now
+reset_dev; engine_on; touch "$D/no_procd"; echeck "no watcher: refused, the switch is not touched" 1 "watcher does not run"
+is "  switch" "$(cat "$D/params/en7523_hw_offload")" N
+
+echo "== WED, NPU and LRO: off means out of the datapath =="
+wifi_on() { echo "$1" > "$D/params/en7523_wed"; PATH="$D/bin:$PATH" modprobe mt7915e "npu_enable=$2"; }
+reset_dev; run arm 10 >/dev/null; wifi_on 1 0; echo on > "$D/lro_eth0"
+is "  WED is attached, LRO on" "$(ls "$D/wed_attached" 2>/dev/null | wc -l) $(cat "$D/lro_eth0")" "1 on"
+echo 1 > "$D/run/deadline"; gone
+is "  time over: the driver was loaded again without WED" "$([ -e "$D/wed_attached" ] || echo out) $(cat "$D/params/en7523_wed") $(cat "$D/lro_eth0")" "out 0 off"
+reset_dev; wifi_on 0 1; run disable >/dev/null
+is "  NPU: loaded again without it" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" N
+reset_dev; wifi_on 0 0; : > "$D/calls"; run disable >/dev/null
+is "  nothing was on: Wi-Fi is left alone" "$(cat "$D/calls")" ""
+reset_dev; wifi_on 1 0; touch "$D/rmmod_fail"; set +e; out=$(run disable); rc=$?; set -e
+is "  the driver cannot be unloaded: not reported as off" "$rc $(echo "$out" | grep -c FAIL-CLOSED)" "1 1"
+rm "$D/rmmod_fail"; set +e; run disable >/dev/null; rc=$?; set -e
+is "  and tried again, although en7523_wed reads 0 by now" "$rc $([ -e "$D/wed_attached" ] || echo out)" "0 out"
+reset_dev; echo on > "$D/lro_eth1"; touch "$D/lro_stuck"; set +e; run disable >/dev/null; rc=$?; set -e
+is "  LRO that stays on is a failure" "$rc" 1
 
 # a kernel that rejects the write (fault latched, -EIO) must not look like success
 reset_dev; echo 1 > "$D/fw_hw"; mkdir "$D/params/ro"; rm "$D/params/en7523_hw_offload"

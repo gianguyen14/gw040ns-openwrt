@@ -7,6 +7,9 @@
 #                                   switches itself off again after SECONDS (180)
 #                                   unless "keep" is given: a trial that cuts the
 #                                   Internet off ends by itself
+#   gw040ns-accel arm [SECONDS]     only set the time limit, before something else is
+#                                   switched on by hand (WED, NPU, LRO): everything
+#                                   goes back to software when it is over
 #   gw040ns-accel keep              the trial is good: stay on until reboot
 #   gw040ns-accel disable           immediate, kernel-verified disable -> software path
 #   gw040ns-accel preflight         run the fail-closed enable checks only
@@ -18,6 +21,9 @@
 # to flash. Disabling stops the PPE engine, wipes every hardware flow and puts the
 # PPE registers back before it returns (verified by the kernel). While HW NAT is on
 # a watcher checks the PPE and goes back to software when the kernel stopped it.
+# procd starts the watcher again when it dies; it does not depend on the shell that
+# started the trial. Nothing here helps when the kernel itself hangs: there is no
+# hardware watchdog on this board that is known to work, switch the power off then.
 
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
@@ -57,6 +63,53 @@ dbg_read() {
 		case "$_v" in *[!A-Za-z0-9_-]*) _v= ;; esac
 		eval "DBG_$_k=\$_v"
 	done
+}
+
+# WED and NPU belong to the Wi-Fi driver from the moment it loads: en7523_wed is
+# only read then, so writing 0 while the driver runs leaves the WED in the path.
+# The driver has to be loaded again. LRO is a feature flag of the port.
+SYSMOD=${GW040NS_ACCEL_SYSMOD:-/sys/module}
+ETHTOOL=${GW040NS_ACCEL_ETHTOOL:-ethtool}
+# test harness with fake parameters but no fake ethtool: hands off the real ports
+[ "$PARAMS" = /sys/module/airoha_eth/parameters ] || [ -n "$GW040NS_ACCEL_ETHTOOL" ] || ETHTOOL=false
+
+lro_off() {
+	command -v "$ETHTOOL" >/dev/null 2>&1 || return 0
+	for d in eth0 eth1; do
+		"$ETHTOOL" -k "$d" 2>/dev/null | grep -q '^rx-gro-hw: on' || continue
+		"$ETHTOOL" -K "$d" rx-gro-hw off 2>/dev/null
+		"$ETHTOOL" -k "$d" 2>/dev/null | grep -q '^rx-gro-hw: off' ||
+			{ WHY="LRO of $d could not be switched off"; return 1; }
+		log "LRO of $d off"
+	done
+}
+
+# limit SECONDS command...: 124 when it takes longer. A command that hangs in the
+# kernel cannot be killed, but the rest of the rollback goes on.
+limit() {
+	lim=$1; shift
+	"$@" >/dev/null 2>&1 &
+	pid=$! i=0
+	while kill -0 "$pid" 2>/dev/null; do
+		[ "$i" -lt "$lim" ] || { kill -9 "$pid" 2>/dev/null; return 124; }
+		sleep 1; i=$((i + 1))
+	done
+	wait "$pid"
+}
+
+wifi_accel_off() {
+	[ -e "$PARAMS/en7523_wed" ] || return 0
+	wed=$(rparam en7523_wed) npu=$(cat "$SYSMOD/mt7915e/parameters/npu_enable" 2>/dev/null)
+	case "$wed" in 0) ;; *) echo 0 > "$PARAMS/en7523_wed" ;; esac
+	[ "$(rparam en7523_wed)" = 0 ] || { WHY="en7523_wed does not read back as 0"; return 1; }
+	[ -d "$SYSMOD/mt7915e" ] || { rm -f "$RUN/wifi"; return 0; }
+	[ "$wed" != 0 ] || [ "$npu" = Y ] || [ -e "$RUN/wifi" ] || return 0
+	mkdir -p "$RUN"; : > "$RUN/wifi"	# not done yet, also when somebody else wrote the 0
+	limit 30 rmmod mt7915e || { WHY="the Wi-Fi driver with WED/NPU cannot be unloaded"; return 1; }
+	limit 60 modprobe mt7915e npu_enable=0 || { WHY="the Wi-Fi driver does not load again"; return 1; }
+	rm -f "$RUN/wifi"
+	limit 60 wifi up
+	log "Wi-Fi driver loaded again without WED and NPU"
 }
 
 fw_hw() { uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0; }
@@ -248,14 +301,35 @@ kernel_off() {
 }
 
 stop_watch() {
-	rm -f "$RUN/watch" "$RUN/deadline"
+	rm -f "$RUN/watch" "$RUN/deadline" "$RUN/ppe"
+}
+
+# start_watch SECONDS: the time limit and the process that keeps it. False when that
+# process does not run: then nothing may be switched on.
+WATCHINIT=${GW040NS_ACCEL_WATCHINIT:-/etc/init.d/gw040ns-trial}
+start_watch() {
+	mkdir -p "$RUN" || return 1
+	echo "$(($(awk '{print int($1)}' /proc/uptime) + $1))" > "$RUN/deadline"
+	: > "$RUN/watch"
+	rm -f "$RUN/alive"
+	"$WATCHINIT" restart >/dev/null 2>&1
+	n=0
+	while [ ! -e "$RUN/alive" ]; do
+		n=$((n + 1))
+		[ "$n" -le 10 ] || { stop_watch; return 1; }
+		sleep 1
+	done
+}
+
+seconds() {
+	case "$1" in ''|*[!0-9]*) echo "SECONDS must be a number" >&2; return 1 ;; esac
+	[ "$1" -ge 10 ] && [ "$1" -le 86400 ] || { echo "SECONDS must be 10 to 86400" >&2; return 1; }
 }
 
 do_off() {
 	# Kernel first: stops the PPE and wipes every HW flow, before the firewall.
 	# Return: 0 ok, 1 ok + firewall changed, 2 kernel not verified (fail-closed)
 	rc=0
-	stop_watch
 	if ! kernel_off; then
 		log "FAIL-CLOSED: $WHY. The firewall is set to software; reboot to be sure of the datapath."
 		rc=2
@@ -269,6 +343,10 @@ do_off() {
 		fi
 		[ "$rc" = 0 ] && rc=1
 	fi
+	lro_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
+	wifi_accel_off || { log "FAIL-CLOSED: $WHY; reboot"; rc=2; }
+	# last: a watcher that is killed half way starts over
+	stop_watch
 	return "$rc"
 }
 
@@ -323,32 +401,40 @@ rollback() {
 	do_disable
 }
 
-# In the background while HW NAT is on: ends the trial, and brings the firewall in
-# line when the kernel has switched the PPE off.
+# Kept running by procd (gw040ns-trial). Everything it knows is in $RUN, so a new one
+# goes on where the last one died.
 do_watch() {
-	while sleep "${GW040NS_ACCEL_TICK:-5}"; do
-		[ "$(cat "$RUN/watch" 2>/dev/null)" = "$1" ] || return 0	# replaced or off
-		end=$(cat "$RUN/deadline" 2>/dev/null)
-		if [ -n "$end" ] && [ "$(awk '{print int($1)}' /proc/uptime)" -ge "$end" ]; then
-			rollback "trial time is over and nobody said 'gw040ns-accel keep'"
-			return 0
+	while :; do
+		if [ -e "$RUN/watch" ]; then
+			: > "$RUN/alive"
+			end=$(cat "$RUN/deadline" 2>/dev/null)
+			if [ -n "$end" ] && [ "$(awk '{print int($1)}' /proc/uptime)" -ge "$end" ]; then
+				rollback "trial time is over and nobody said 'gw040ns-accel keep'"
+			elif [ -e "$RUN/ppe" ] && ! ppe_running_soon && [ -e "$RUN/ppe" ]; then
+				rollback "$WHY"
+			fi
+			# could not be verified: said so in the log, trying for ever does not help
+			[ -n "$GW040NS_ACCEL_ONCE" ] && [ ! -e "$RUN/watch" ] && return 0
 		fi
-		if ! ppe_running_soon; then
-			[ "$(cat "$RUN/watch" 2>/dev/null)" = "$1" ] || return 0
-			rollback "$WHY"
-			return 0
-		fi
+		sleep "${GW040NS_ACCEL_TICK:-2}"
 	done
+}
+
+do_arm() {
+	trial=${1:-180}
+	seconds "$trial" || return 1
+	start_watch "$trial" || { log "no watcher: not armed"; return 1; }
+	log "everything goes back to software after $trial s, unless 'gw040ns-accel keep'"
 }
 
 do_enable() {
 	trial=${1:-180}
-	case "$trial" in ''|*[!0-9]*) echo "enable: SECONDS must be a number" >&2; return 1 ;; esac
-	[ "$trial" -ge 10 ] && [ "$trial" -le 86400 ] || { echo "enable: SECONDS must be 10 to 86400" >&2; return 1; }
+	seconds "$trial" || return 1
 	reason=$(preflight) || { log "enable refused: $reason"; return 1; }
 
-	wparam en7523_offload "$(compute_mask)" || return 1
-	wparam en7523_gpon_dir 1 || return 1
+	# first the way back, then the switch
+	start_watch "$trial" || { log "enable refused: the watcher does not run"; return 1; }
+	wparam en7523_offload "$(compute_mask)" && wparam en7523_gpon_dir 1 || { stop_watch; return 1; }
 	if ! wparam en7523_hw_offload 1; then
 		dbg_read fault_reason last_stale last_unreadable
 		log "kernel could not start the PPE (fault: ${DBG_fault_reason:-unknown} stale=${DBG_last_stale:-?} unreadable=${DBG_last_unreadable:-?})"
@@ -372,21 +458,19 @@ do_enable() {
 		rollback "$WHY"
 		return 1
 	fi
-	mkdir -p "$RUN"
-	id="$$-$(awk '{print $1}' /proc/uptime)"
+	: > "$RUN/ppe"
+	# the time counts from here, not from the checks before it
 	echo "$(($(awk '{print int($1)}' /proc/uptime) + trial))" > "$RUN/deadline"
-	echo "$id" > "$RUN/watch"
-	"$0" watch "$id" </dev/null >/dev/null 2>&1 &
 	log "EN7523 HW offload running (mask=$(rparam en7523_offload), upstream only), trial for $trial s"
 	echo "Check the Internet and run 'gw040ns-accel validate' while traffic flows, then 'gw040ns-accel keep'."
 	echo "Without 'keep' it goes back to software after $trial s. It is always off after a reboot."
 }
 
 do_keep() {
-	[ -e "$RUN/watch" ] || { echo "HW offload is not on" >&2; return 1; }
-	ppe_running_soon || { rollback "$WHY"; return 1; }
+	[ -e "$RUN/watch" ] || { echo "no trial is running" >&2; return 1; }
+	[ ! -e "$RUN/ppe" ] || ppe_running_soon || { rollback "$WHY"; return 1; }
 	rm -f "$RUN/deadline"
-	log "EN7523 HW offload kept on until reboot"
+	log "kept on until reboot"
 }
 
 trial_left() {
@@ -544,13 +628,14 @@ case "$1" in
 	status) do_status "$2" ;;
 	enable) do_enable "$2" ;;
 	keep) do_keep ;;
-	watch) do_watch "$2" ;;
+	arm) do_arm "$2" ;;
+	watch) do_watch ;;
 	disable) do_disable ;;
 	validate) do_validate ;;
 	apply) do_apply "$2" ;;
 	preflight) r=$(preflight) && echo "preflight OK" || { echo "preflight FAILED: $r"; exit 1; } ;;
 	*)
-		sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 		exit 1
 		;;
 esac

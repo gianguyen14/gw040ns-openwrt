@@ -38,6 +38,7 @@ chmod +x \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-ppe-diag" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-silicon" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-accel" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-trial" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/uci-defaults/98_gw040ns_accel"
 
 echo "Installing config: configs/gw040ns-full.config ..."
