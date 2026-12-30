@@ -10,12 +10,15 @@ cd "$(dirname "$0")/.."
 # ACCEL: another version of the script, as a negative control
 ACCEL=${ACCEL:-overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel}
 SH=sh
-command -v busybox >/dev/null 2>&1 && SH="busybox sh"	# OpenWrt runs ash
 # Fake tools are passed by absolute path: a busybox built with standalone
 # shell would otherwise run its own applet (tc, logger) instead of PATH.
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# OpenWrt runs ash. The busybox of Ubuntu takes its own rmmod before the one in PATH.
+mkdir "$T/b"; printf '#!/bin/sh\necho mine\n' > "$T/b/rmmod"; chmod +x "$T/b/rmmod"
+[ "$(PATH="$T/b:$PATH" busybox sh -c rmmod 2>/dev/null)" != mine ] || SH="busybox sh"
+echo "shell: $SH"
 pass=0
 fail=0
 
@@ -323,11 +326,9 @@ is "  switch" "$(cat "$D/params/en7523_hw_offload")" N
 
 echo "== WED, NPU and LRO: off means out of the datapath =="
 wifi_on() { echo "$1" > "$D/params/en7523_wed"; PATH="$D/bin:$PATH" modprobe mt7915e "npu_enable=$2"; }
-reset_dev; run arm 10 >/dev/null; wifi_on 1 0; echo on > "$D/lro_eth0"; : > "$D/calls"
+reset_dev; run arm 10 >/dev/null; wifi_on 1 0; echo on > "$D/lro_eth0"
 is "  WED is attached, LRO on" "$(ls "$D/wed_attached" 2>/dev/null | wc -l) $(cat "$D/lro_eth0")" "1 on"
 echo 1 > "$D/run/deadline"; gone
-# the Wi-Fi driver comes last, after the packets are back on the CPU
-for _ in $(seq 100); do ! grep -q modprobe "$D/calls" || break; sleep 0.1; done
 is "  time over: the driver was loaded again without WED" "$([ -e "$D/wed_attached" ] || echo out) $(cat "$D/params/en7523_wed") $(cat "$D/lro_eth0")" "out 0 off"
 reset_dev; wifi_on 0 1; run disable >/dev/null
 is "  NPU: loaded again without it" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" N
