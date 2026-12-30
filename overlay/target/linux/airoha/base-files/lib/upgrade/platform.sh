@@ -210,6 +210,26 @@ gw040ns_check_hdr2_image() {
 	return 0
 }
 
+# With /overlay in RAM (rootfs_data could not be mounted) the running
+# configuration is not the one on flash. An upgrade would save the former and
+# erase the latter. "sysupgrade -F" overrides this.
+gw040ns_check_overlay() {
+	[ -e /tmp/.gw040ns-overlay-fallback ] ||
+		[ -e /tmp/.fstools-overlay-recovery ] || return 0
+
+	local num
+	num=$(sed -n 's/^mtd\([0-9]*\):.*"rootfs_data".*/\1/p' /proc/mtd)
+	echo "ERROR: /overlay is in RAM, the configuration on flash could not be mounted." >&2
+	if [ -n "$num" ]; then
+		echo "An upgrade would erase it for good. Save it first: dd if=/dev/mtdblock$num of=/tmp/rootfs_data.bin," >&2
+		echo "copy that file away, then upgrade with -F (and -n to start with defaults)." >&2
+	else
+		echo "There is no rootfs_data partition: the root file system in the slot was not recognised." >&2
+		echo "To replace it, upgrade with -F (and -n to start with defaults)." >&2
+	fi
+	return 1
+}
+
 platform_check_image() {
 	local board=$(board_name)
 
@@ -218,7 +238,8 @@ platform_check_image() {
 		return 0
 		;;
 	vnpt,gw040-ns)
-		gw040ns_check_hdr2_image "$1"
+		gw040ns_check_hdr2_image "$1" || return 1
+		gw040ns_check_overlay
 		return $?
 		;;
 	esac

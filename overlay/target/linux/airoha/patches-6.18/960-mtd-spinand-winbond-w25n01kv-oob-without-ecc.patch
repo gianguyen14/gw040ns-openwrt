@@ -1,0 +1,46 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] mtd: spinand: winbond: w25n01kv: only offer OOB bytes without ECC
+
+Source: W25N01KVxxxE datasheet, revision A, section 7.2.4: "the user needs to
+program one sector and User Data I of paired spare area at one time". Seen on a
+GW040-NS as "jffs2: cannot read OOB for EB at ..., error -74" followed by a
+failed mount.
+
+Volumes written with the old layout stay readable: a marker in the old place
+counts as missing, which JFFS2 handles.
+
+--- a/drivers/mtd/nand/spi/winbond.c
++++ b/drivers/mtd/nand/spi/winbond.c
+@@ -166,9 +166,31 @@
+ 	return 0;
+ }
+ 
++/*
++ * Of the 16 spare bytes of a sector, 0-1 are for the bad block marker, 2-3 are
++ * free and have no ECC (User Data II), 4-15 are free and share the ECC of the
++ * 512 bytes of the sector (User Data I). The chip computes that ECC for each
++ * program operation, so the datasheet asks to program a sector and its User
++ * Data I at once. JFFS2 does not: it writes its clean marker into the OOB of an
++ * erased block and the first page later. The page can then not be read any
++ * more (-EBADMSG). Offer the bytes without ECC only; 8 of them are enough for the
++ * clean marker.
++ */
++static int w25n01kv_ooblayout_free(struct mtd_info *mtd, int section,
++				   struct mtd_oob_region *region)
++{
++	if (section > 3)
++		return -ERANGE;
++
++	region->offset = (16 * section) + 2;
++	region->length = 2;
++
++	return 0;
++}
++
+ static const struct mtd_ooblayout_ops w25n01kv_ooblayout = {
+ 	.ecc = w25n01kv_ooblayout_ecc,
+-	.free = w25n02kv_ooblayout_free,
++	.free = w25n01kv_ooblayout_free,
+ };
+ 
+ static const struct mtd_ooblayout_ops w25n02kv_ooblayout = {

@@ -7,7 +7,18 @@
 # leaving mtd6 (rootfs_data) untouched for inspection or manual recovery.
 
 gw040ns_overlay_guard() {
+	# fstools already fell back to RAM (its patch 900): only report it
+	if [ -e /tmp/.fstools-overlay-recovery ]; then
+		echo "gw040ns-overlay-guard: /overlay is in RAM, rootfs_data untouched" > /dev/kmsg
+		touch /tmp/.gw040ns-overlay-fallback
+		return 0
+	fi
 	grep -q ' /overlay ' /proc/mounts && return 0
+	# No persistent overlay yet, but / is one already: the normal first boot. fstools
+	# has put it in RAM until JFFS2 is ready and copies it over at the end of the
+	# boot. A second one on top would hide it, and what the first boot has
+	# configured would be lost.
+	grep -q ' / overlay ' /proc/mounts && return 0
 
 	echo "gw040ns-overlay-guard: /overlay failed to mount; preserving rootfs_data untouched and falling back to RAM overlay" > /dev/kmsg
 	if type ramoverlay >/dev/null 2>&1; then

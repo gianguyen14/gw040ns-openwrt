@@ -1,0 +1,41 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] jffs2: do not fail the mount because of one unreadable clean marker
+
+mtd_read_oob() returns -EBADMSG if the page or its OOB has an uncorrectable ECC
+error. The scan passed that on, and a single such block (a power cut during a
+write is enough) made the whole file system unusable. The data path has
+always accepted the same error and relied on the node CRC. Do the same for the
+clean marker: treat it as missing. Any other error still fails the mount.
+
+--- a/fs/jffs2/wbuf.c
++++ b/fs/jffs2/wbuf.c
+@@ -1044,6 +1044,14 @@
+ 	ops.datbuf = NULL;
+ 
+ 	ret = mtd_read_oob(c->mtd, jeb->offset, &ops);
++	/* Not a reason to give up the whole file system: nodes are checked by
++	 * their own CRC, and a block without any is erased before it is used.
++	 */
++	if (mtd_is_eccerr(ret) && ops.oobretlen == ops.ooblen) {
++		pr_warn("uncorrectable OOB for EB at %08x, clean marker ignored\n",
++			jeb->offset);
++		return 1;
++	}
+ 	if ((ret && !mtd_is_bitflip(ret)) || ops.oobretlen != ops.ooblen) {
+ 		pr_err("cannot read OOB for EB at %08x, requested %zd bytes, read %zd bytes, error %d\n",
+ 		       jeb->offset, ops.ooblen, ops.oobretlen, ret);
+@@ -1086,6 +1094,14 @@
+ 	ops.datbuf = NULL;
+ 
+ 	ret = mtd_read_oob(c->mtd, jeb->offset, &ops);
++	/* Not a reason to give up the whole file system: nodes are checked by
++	 * their own CRC, and a block without any is erased before it is used.
++	 */
++	if (mtd_is_eccerr(ret) && ops.oobretlen == ops.ooblen) {
++		pr_warn("uncorrectable OOB for EB at %08x, clean marker ignored\n",
++			jeb->offset);
++		return 1;
++	}
+ 	if ((ret && !mtd_is_bitflip(ret)) || ops.oobretlen != ops.ooblen) {
+ 		pr_err("cannot read OOB for EB at %08x, requested %zd bytes, read %zd bytes, error %d\n",
+ 		       jeb->offset, ops.ooblen, ops.oobretlen, ret);

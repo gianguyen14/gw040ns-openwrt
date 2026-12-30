@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # GPON optical safety, boot-safety, flowtable deadlock & overlay protection regression suite
 set -euo pipefail
+# "! command" does not stop a script with set -e
+no() { if "$@"; then echo "[FAIL] ${BASH_SOURCE[0]}:${BASH_LINENO[0]}: $*" >&2; exit 1; fi; }
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PDIR="$REPO_DIR/overlay/target/linux/airoha/patches-6.18"
@@ -9,7 +11,7 @@ BDIR="$REPO_DIR/overlay/target/linux/airoha/en7523/base-files"
 
 # 1. 0x0408 extended preamble MUST default to false (zero-init static) and use 0600 permissions
 grep -q '^\+static bool en7523_allow_ext_preamble;' "$PDIR/950-22-airoha-xpon-phy-runtime-gate-en7523-ext-preamble-0408.patch"
-! grep -q 'en7523_allow_ext_preamble.*=.*true' "$PDIR/950-22-airoha-xpon-phy-runtime-gate-en7523-ext-preamble-0408.patch"
+no grep -q 'en7523_allow_ext_preamble.*=.*true' "$PDIR/950-22-airoha-xpon-phy-runtime-gate-en7523-ext-preamble-0408.patch"
 grep -q 'module_param(en7523_allow_ext_preamble, bool, 0600)' "$PDIR/950-22-airoha-xpon-phy-runtime-gate-en7523-ext-preamble-0408.patch"
 echo "[PASS] 950-22: en7523_allow_ext_preamble defaults to false with 0600 permissions"
 

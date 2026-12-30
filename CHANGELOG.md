@@ -2,6 +2,26 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [Unreleased, for v1.2.1]
+
+### Security
+- **uhttpd 2026.11.05~93b05e0b:** code execution as root without a login through `/ubus` (GHSA-788h-w5m4-j5xv), blocked LuCI and CGI (GHSA-p2hf-3hpj-hfpc).
+- dnsmasq, dropbear, mbedtls, openssl, procd, rpcd, odhcpd, busybox, hostapd, usteer, libiwinfo and ustream-ssl: the security fixes of OpenWrt up to 30 December 2026. See [docs/SECURITY-2026-12.md](docs/SECURITY-2026-12.md) for each of them and for what was left out.
+- **Web interface:** a new installation refuses ports 80 and 443 from the WAN even when the WAN zone is opened.
+- **Build:** `scripts/check-security.sh` refuses an image with one of these packages in an older version.
+
+### Fixed
+- **Settings lost at the next reboot, `jffs2: cannot read OOB ... error -74` (`960`, `961`):** JFFS2 put its clean marker into spare bytes of the W25N01KV that share an ECC codeword with the first page of the block (datasheet 7.2.4). It now uses the eight bytes without ECC, and one unreadable marker no longer makes the whole overlay unusable.
+- **Settings of the first boot lost:** the overlay guard put a second RAM overlay on top of the normal one.
+- **Settings lost after a power cut (fstools `900`, `901`):** an overlay that only lost a marker is no longer taken for empty; an overlay that cannot be mounted is left alone and reported.
+- **Every upgrade reset the OLT profile, host name, time zone, flow offloading, packet steering and changed MAC addresses.** The first-boot script also runs after a sysupgrade; it now leaves alone what was taken over from the old system. An upgrade *to* v1.2.0 or older still resets them.
+- **An inode leaked by every whiteout rename on JFFS2 (`962`).**
+- **Bad blocks found at run time (`963`):** one block in sixteen that was marked bad while the system ran was still taken for good until the next boot.
+- **`sysupgrade` while the overlay is in RAM** is refused.
+- **Build:** the overlay now contains the mt76 changes the released images were built with, `configs/feeds.conf` pins the feeds, and a build that lost the device or its packages stops.
+
+Tested on the QEMU twin with the v1.3.0 branch, not on hardware.
+
 ## [v1.2.0-gw040ns]
 
 ### Added

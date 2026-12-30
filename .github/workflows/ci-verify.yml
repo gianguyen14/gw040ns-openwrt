@@ -57,6 +57,24 @@ jobs:
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
 
+      - name: Overlay fallback guard
+        run: bash tests/test_overlay_guard.sh
+
+      - name: First-boot defaults keep the settings of a sysupgrade
+        run: bash tests/test_first_boot_defaults.sh
+
+      - name: Images with a known vulnerable package are refused
+        run: bash tests/test_check_security.sh
+
+      - name: NAND bad block table on 32-bit
+        run: bash tests/test_nand_bbt.sh
+
+      - name: fstools overlay recovery, fault injection on the pinned source
+        run: |
+          git clone -q https://git.openwrt.org/project/fstools.git /tmp/fstools
+          git -C /tmp/fstools checkout -q 2aa16407fdedb3f1e1b915879f4d6772c5fe896c
+          sh scripts/test-overlay-recovery.sh /tmp/fstools
+
       - name: Release packaging, NUL-safe SHA256SUMS & atomic fail-closed mock tests
         run: bash tests/test_release_packaging.sh
 
