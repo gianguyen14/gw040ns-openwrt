@@ -2267,7 +2267,12 @@ static u32 airoha_ppe_en7523_sram_clean(struct airoha_ppe *ppe, u32 *flushed,
 	}
 	if (!*unread && !live)
 		*selftest = airoha_ppe_en7523_sram_selftest(ppe);
-	live += airoha_ppe_en7523_port_close(ppe, &learned);
+	/* The table of the port is cleared by this. What was written into it since
+	 * the stop is a write-back like one that comes a moment later, which the
+	 * settle time deals with: the caller waits for that and looks again.
+	 */
+	if (airoha_ppe_en7523_port_close(ppe, &learned))
+		atomic64_inc(&ppe->en7523_stats.late_writeback);
 	if (*unread)
 		atomic64_inc(&ppe->en7523_stats.sram_port_fail);
 	atomic64_add(learned, &ppe->en7523_stats.port_learned);
@@ -2310,9 +2315,11 @@ static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
 		sram_live = airoha_ppe_en7523_sram_clean(ppe, &flushed, &unread,
 							 &selftest);
 		/* The table was empty, so this is only what the engine learned
-		 * while the port was open. A bound entry is not that.
+		 * while the port was open. A bound entry is a late write-back:
+		 * gone now, and the settle time below has to stay free of more.
 		 */
-		sram_live += airoha_ppe_en7523_wipe(ppe, &learned);
+		if (airoha_ppe_en7523_wipe(ppe, &learned))
+			atomic64_inc(&ppe->en7523_stats.late_writeback);
 		atomic64_add(learned, &ppe->en7523_stats.port_learned);
 	}
 
