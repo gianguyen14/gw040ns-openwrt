@@ -11,3 +11,5 @@
 952-02-net-airoha-tx-next-index.patch
 952-03-net-airoha-count-lro.patch
 952-04-net-airoha-tx-kick-owner.patch
+953-04-airoha-en7523-tx-flow-control-and-lan-pacing.patch
+953-05-airoha-napi-defer-hard-irqs.patch

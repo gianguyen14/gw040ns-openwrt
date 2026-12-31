@@ -42,6 +42,9 @@ struct en7523_npu_ops {
 	void (*dead)(void *priv);
 };
 
+/* airoha_eth: TX ring 6 and TX IRQ queue 1 of QDMA0 are the NPU's from now on */
+int airoha_eth_en7523_npu_claim(void);
+
 #if IS_ENABLED(CONFIG_NET_AIROHA_EN7523_NPU)
 struct en7523_npu *en7523_npu_start(struct device *dev,
 				    enum en7523_npu_port port,

@@ -1,0 +1,128 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: leave the NPU alone until it is used
+
+airoha_npu_en7523.c is a file of its own in this tree and has the other half of this:
+the probe wrote to the interrupt registers of the NPU and enabled its interrupts,
+which is why the node was disabled in the device tree. Do both when the Wi-Fi
+driver starts the NPU. Then the node can be enabled and a board without the
+firmware never touches the block; the status file does not read it either.
+
+Before the NPU boots check that TX ring 6 and TX IRQ queue 1 of QDMA0 are as they were
+set up: the firmware takes them over and starts at entry 0. The host stops
+listening to that IRQ queue at this point and not from the start.
+
+Not verified on hardware.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -16,6 +16,7 @@
+ #include <linux/printk.h>
+ #include <linux/ratelimit.h>
+ #include <linux/rtnetlink.h>
++#include <linux/soc/airoha/en7523_npu.h>
+ #include <linux/tcp.h>
+ #include <linux/udp.h>
+ #include <linux/if_vlan.h>
+@@ -2611,13 +2612,58 @@ consume:
+ 				    xpon_batch_pkts);
+ 	}
+ 
+-	if (done < budget && napi_complete(napi))
++	if (done < budget && napi_complete(napi) &&
++	    !(id == AIROHA_EN7523_NPU_TX_IRQ && READ_ONCE(eth->npu_claimed) &&
++	      airoha_qdma_npu_txq(qdma)))
+ 		airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX0,
+ 				       TX_DONE_INT_MASK(id));
+ 
+ 	return done;
+ }
+ 
++static struct airoha_eth *airoha_en7523_eth;	/* one per SoC */
++
++/* The NPU is about to boot and will take TX ring 6 and TX IRQ queue 1 of QDMA0.
++ * The host never sends through that ring when the device tree has the NPU, but
++ * nothing else says that both are as they were set up, and the firmware starts
++ * at entry 0. Refuse if either has been used.
++ */
++int airoha_eth_en7523_npu_claim(void)
++{
++	struct airoha_eth *eth = READ_ONCE(airoha_en7523_eth);
++	struct airoha_tx_irq_queue *irq_q;
++	struct airoha_qdma *qdma;
++	u32 cpu, dma, status;
++
++	if (!eth || !eth->npu_txq)
++		return -ENODEV;
++
++	qdma = &eth->qdma[0];
++	irq_q = &qdma->q_tx_irq[AIROHA_EN7523_NPU_TX_IRQ];
++	cpu = FIELD_GET(TX_RING_CPU_IDX_MASK,
++			airoha_qdma_rr(qdma, REG_TX_CPU_IDX(AIROHA_EN7523_NPU_TXQ)));
++	dma = FIELD_GET(TX_RING_DMA_IDX_MASK,
++			airoha_qdma_rr(qdma, REG_TX_DMA_IDX(AIROHA_EN7523_NPU_TXQ)));
++	status = airoha_qdma_rr(qdma, REG_IRQ_STATUS(AIROHA_EN7523_NPU_TX_IRQ));
++	if (READ_ONCE(qdma->q_tx[AIROHA_EN7523_NPU_TXQ].queued) || cpu != dma ||
++	    FIELD_GET(IRQ_HEAD_IDX_MASK, status) ||
++	    FIELD_GET(IRQ_ENTRY_LEN_MASK, status)) {
++		dev_err(eth->dev, "TX ring 6 is not as it was set up (cpu %u dma %u irq 0x%08x), not given to the NPU\n",
++			cpu, dma, status);
++		return -EBUSY;
++	}
++
++	WRITE_ONCE(eth->npu_claimed, true);
++	airoha_qdma_irq_disable(&qdma->irq_banks[0], QDMA_INT_REG_IDX0,
++				TX_DONE_INT_MASK(AIROHA_EN7523_NPU_TX_IRQ));
++	napi_synchronize(&irq_q->napi);
++	/* a poll that was running may have enabled it again */
++	airoha_qdma_irq_disable(&qdma->irq_banks[0], QDMA_INT_REG_IDX0,
++				TX_DONE_INT_MASK(AIROHA_EN7523_NPU_TX_IRQ));
++
++	return 0;
++}
++
+ static int airoha_qdma_init_tx_queue(struct airoha_queue *q,
+ 				     struct airoha_qdma *qdma, int size)
+ {
+@@ -2956,10 +3002,7 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
+ 	}
+ 	/* setup tx irqs */
+ 	airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX0,
+-			       TX_COHERENT_LOW_INT_MASK |
+-			       (airoha_qdma_npu_txq(qdma) ?
+-				INT_TX_MASK & ~TX_DONE_INT_MASK(AIROHA_EN7523_NPU_TX_IRQ) :
+-				INT_TX_MASK));
++			       TX_COHERENT_LOW_INT_MASK | INT_TX_MASK);
+ 	airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX4,
+ 			       TX_COHERENT_HIGH_INT_MASK);
+ 
+@@ -6601,6 +6644,8 @@ static int airoha_register_gdm_devices(struct airoha_eth *eth)
+ 	}
+ 
+ 	set_bit(DEV_STATE_REGISTERED, &eth->state);
++	if (airoha_is(eth, en7523))
++		WRITE_ONCE(airoha_en7523_eth, eth);
+ 
+ 	return 0;
+ }
+@@ -6790,6 +6835,7 @@ static void airoha_remove(struct platform_device *pdev)
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	WRITE_ONCE(airoha_en7523_eth, NULL);
+ 	airoha_wed_exit();
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -994,8 +994,9 @@ struct airoha_eth {
+ 
+ 	struct net_device *napi_dev;
+ 
+-	/* the NPU of the EN7523 is in use, see airoha_qdma_get_txq() */
++	/* the device tree has the NPU of the EN7523, see airoha_qdma_get_txq() */
+ 	bool npu_txq;
++	bool npu_claimed;		/* and it has been started */
+ 
+ 	struct airoha_qdma qdma[AIROHA_MAX_NUM_QDMA];
+ 	struct airoha_gdm_port **ports;

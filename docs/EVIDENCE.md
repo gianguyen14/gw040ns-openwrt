@@ -38,8 +38,15 @@ MODEL-TESTED is never a statement about the chip, least of all about speed.
 | `tests/twin/hil_ring.py` | recovery of an empty RX ring | the kernel without 951-05 fails it |
 | `tests/twin/hil_txburst.py` | every packet of a burst reaches the hardware: dropped last packet, other ring, full ring, 6 threads; RX ring and page pool stay whole | the driver without 951-04 leaves packets behind, without 951-05 the RX ring stays empty |
 | `tests/twin/hil_switch.py` | storm meter end to end, refusals, rollback, lost settings, concurrency; ARP, DHCP and PPPoE pass (`--case safe`) | `--cli-order`: the class bits turned round fail the case `bc`, and must not fail `safe` |
+| `tests/twin/hil_gpon_down.py` | GPON to LAN in the PPE: the same frame as over the CPU, switch off and on, O5 lost, PPPoE ended | packets of another VLAN, untagged and from the LAN do not bind the flow |
+| `tests/twin/hil_gpon_ipv6.py` | IPv6 both ways, source address after the bridge got another one | not offloaded without its bits |
+| `tests/twin/hil_wifi_ppe.py` | downloads of a Wi-Fi client through the PPE and the CPU port: every size, frames in several buffers (`--split`), TCP several at a time, a client that moves (`--roam`) | nothing offloaded by default and after switching off |
+| `tests/twin/hil_wifi_accel.py` | `gw040ns-wifi-check` with the firewall and bridge of the image and a client that never stops downloading | the script says NOT PROVEN when the PPE does nothing (`test_accel_preflight.sh`) |
+| `tests/twin/hil_tune.py` | txfc, pace, coalesce, lro: only their own registers, all put back | registers read from outside the guest |
 
-The model of the switch is `tests/twin/qemu-switch.patch`; its assumptions are listed in it.
+The model of the switch is `tests/twin/qemu-switch.patch`, that of the PPE towards LAN and CPU
+`tests/twin/qemu-ppe-downstream.patch`; their assumptions are listed in them. The radios are simulated by
+`mac80211_hwsim`: nothing here says anything about mt76, the air or speed.
 
 Debug kernel: KASAN, lockdep, DMA-API, list, object and atomic-sleep checks, with the same
 tests. KCSAN does not exist for 32-bit ARM, so data races are covered by lockdep and by the
@@ -53,6 +60,10 @@ they do not report for the old ones.
 | 951-01 | written here; field names after the GPL mt762x switch driver | GPL-2.0 |
 | 951-02 | adapted from Lorenzo Bianconi's patch, signed off, on the linux-mediatek list | GPL-2.0 |
 | 951-03, 951-04 | written here | GPL-2.0 |
+| 953-01, 03, 06, 07 | written here | GPL-2.0 |
+| 953-02 | written here; idea and proof on other boards by Mehmet Salih (EX3501-T0) and laserbirdx (EX530v) | GPL-2.0 |
+| 953-04 | settings found by Benjamin Larsson | GPL-2.0 |
+| 953-05 | after an idea of idiazraz (GN630V) | GPL-2.0 |
 | 951-05 | adapted from Vitaliy Sochnev's patch, signed off, on the linux-mediatek list | GPL-2.0 |
 
 One public file that turned up in a search was marked confidential by its owner. It was

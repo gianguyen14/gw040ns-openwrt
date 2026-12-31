@@ -88,8 +88,9 @@
 		interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>;
 	};
 
-	/* Network processor, for Wi-Fi receive only. Never enabled on hardware so
-	 * far; its firmware is not part of any image.
+	/* Network processor, for Wi-Fi receive only. The driver leaves it alone until
+	 * mt7915e is loaded with npu_enable=1 and the owner has installed its
+	 * firmware, which is not part of any image. Never run on this board so far.
 	 */
 	npu: npu@1e900000 {
 		compatible = "airoha,en7523-npu";
@@ -100,7 +101,6 @@
 		airoha,scu = <&scu>;
 		memory-region = <&npu_binary>, <&npu_pkt>;
 		memory-region-names = "binary", "pkt";
-		status = "disabled";
 	};
 
 	/* Airoha EN7523 Frame Engine, QDMA0/QDMA1, GDMP (hardware-proven layout) */

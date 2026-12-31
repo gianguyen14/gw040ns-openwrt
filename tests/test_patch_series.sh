@@ -55,7 +55,7 @@ if [ -n "$KSRC" ] && [ -d "$KSRC/drivers/net/ethernet/airoha" ]; then
 	trap 'rm -rf "$TMP_RT"' EXIT
 	# everything from 950-35 to the top of the series: a patch can only be
 	# taken off when all later ones are off
-	mapfile -t STACK < <(cd "$PATCH_DIR" && ls 950-3[5-9]-*.patch 950-[4-9][0-9]-*.patch 95[12]-*.patch)
+	mapfile -t STACK < <(cd "$PATCH_DIR" && ls 950-3[5-9]-*.patch 950-[4-9][0-9]-*.patch 95[123]-*.patch)
 	mapfile -t FILES < <(cd "$PATCH_DIR" && sed -nE 's#^\+\+\+ b/([^[:space:]]+).*#\1#p' "${STACK[@]}" | sort -u)
 	(cd "$KSRC" && tar cf - "${FILES[@]}") | tar xf - -C "$TMP_RT"
 	for ((i=${#STACK[@]}-1; i>=0; i--)); do

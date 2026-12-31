@@ -120,7 +120,11 @@ typedef int irqreturn_t;
 enum { IRQ_NONE, IRQ_HANDLED };
 #define synchronize_irq(i) do { } while (0)
 #define platform_get_irq(p, i) (118 + (i))
-#define devm_request_irq(d, i, f, fl, n, p) 0
+#define seq_puts(m, s) seq_printf(m, "%s", s)
+#define IRQF_NO_AUTOEN 1
+extern int irqs_on, irq_flags;
+#define devm_request_irq(d, i, f, fl, n, p) (irq_flags |= (fl), 0)
+static inline void enable_irq(int i) { irqs_on++; }
 
 /* registers and firmware */
 u32 mmio_read(void *a);

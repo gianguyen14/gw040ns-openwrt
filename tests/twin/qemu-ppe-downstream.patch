@@ -1,0 +1,369 @@
+PPE model: packets from GPON, IPv6 5-tuple with the source address of the UPD memory, output to the
+switch and to the CPU port (reason 0x16), fragments refused, padding cut. ppe-cpu-split=on delivers in 512 byte buffers.
+Apply after qemu-ppe-learn.patch and qemu-switch.patch. The behaviour is a choice of the model, not measured on the chip.
+--- a/hw/misc/en7523_eth.c
++++ b/hw/misc/en7523_eth.c
+@@ -78,6 +78,19 @@
+ #define PPE_OFF_RAM_BASE          0x0320
+ #define PPE_OFF_UPDMEM_CTRL       0x0370
+ #define   PPE_UPDMEM_ACK          BIT(31)
++#define PPE_OFF_UPDMEM_DATA       0x0374
++#define CDM1_CRSN_QSEL(_r)        (0x0400 + 0x10 + ((_r) & ~3U))
++#define PPE_CRSN_HIT_CPU          0x16U     /* hit bind, forced to the CPU */
++/* IPv6 5-tuple entry of 64 bytes (struct airoha_foe_ipv6) */
++#define FOE6_W_PORTS              9
++#define FOE6_W_DATA               10
++#define FOE6_W_IB2                11
++#define FOE6_W_L2C                12
++#define FOE6_W_DMAC_HI            13
++#define FOE6_W_VLAN2_DMAC_LO      14
++#define FOE6_W_SMAC_ID            15        /* [20:16] slot of the UPD memory, [15:0] PPPoE */
++#define FOE_TYPE(_ib1)            (((_ib1) >> 25) & 7U)
++#define FOE_TYPE_IPV6_5T          5U
+ 
+ /* 64-byte FOE entry word indices (matching airoha_foe_ipv4_hnapt & sim/ppe_twin_engine.py) */
+ #define FOE_W_IB1                 0
+@@ -373,6 +386,9 @@
+     return (cfg >> 12) & 0xfU; /* UCFQ */
+ }
+ 
++static bool en7523_ppe_try_forward(EN7523EthState *s, const uint8_t *buf,
++                                   size_t size, bool wan);
++
+ static void en7523_wan_sock_read(void *opaque)
+ {
+     EN7523EthState *s = opaque;
+@@ -411,7 +427,10 @@
+             } else if (s->ppe_drop_when_disabled && fport == 4U && !ppe_en && !is_oam) {
+                 /* HYPOTHESIS: non-OAM frame steered to PPE1(4) while EN=0 is lost */
+                 s->ppe_disabled_drops++;
+-            } else {
++            } else if (is_oam || !en7523_ppe_try_forward(s, s->wan_rx_buf + 12, flen, true)) {
++                if (!is_oam && s->ppe_learn && (s->ppe_rx_msg1 & 0x7fffU) != 0x7fffU) {
++                    msg1 = (msg1 & ~0xfffffU) | (s->ppe_rx_msg1 & 0xfffffU);
++                }
+                 en7523_qdma1_deliver_rx(s, msg0, msg1, s->wan_rx_buf + 12, flen);
+             }
+         }
+@@ -468,8 +487,56 @@
+     return n > EN7523_PPE_DRAM_ENTRIES_MAX ? EN7523_PPE_DRAM_ENTRIES_MAX : n;
+ }
+ 
++/* The engine gives a packet to the CPU: CDM1, no source port, reason 0x16. The queue
++ * is the one the driver chose for this reason. */
++static void en7523_ppe_to_cpu(EN7523EthState *s, uint32_t entry, const uint8_t *buf,
++                              size_t size)
++{
++    EN7523Qdma *q = &s->qdma[0];
++    int ring = (s->fe_regs[CDM1_CRSN_QSEL(PPE_CRSN_HIT_CPU) >> 2] >>
++                ((PPE_CRSN_HIT_CPU & 3U) * 4)) & 0xfU;
++    uint32_t base = q->regs[QDMA_RX_RING_BASE(ring) >> 2];
++    uint32_t rsize = q->regs[QDMA_RX_RING_SIZE(ring) >> 2] & 0xffffU;
++    size_t part = s->ppe_cpu_split ? 512 : size, off = 0;
++    uint32_t need = (size + part - 1) / part;
++    uint32_t cpu_idx = q->regs[QDMA_RX_CPU_IDX(ring) >> 2] & 0xffffU;
++
++    if (!base || !rsize || (cpu_idx + rsize - q->rx_dma_idx[ring] - 1) % rsize < need) {
++        q->rx_drops++;
++        return;
++    }
++    while (off < size) {
++        uint32_t idx = q->rx_dma_idx[ring];
++        hwaddr daddr = (hwaddr)base + (hwaddr)idx * sizeof(struct airoha_hw_desc);
++        size_t n = MIN(part, size - off);
++        struct airoha_hw_desc d;
++
++        cpu_physical_memory_read(daddr, &d, sizeof(d));
++        cpu_physical_memory_write(le32_to_cpu(d.addr), buf + off, n);
++        off += n;
++        d.ctrl = cpu_to_le32(QDMA_DESC_DONE | (off < size ? QDMA_DESC_MORE : 0) | (uint32_t)n);
++        d.msg0 = 0;
++        d.msg1 = cpu_to_le32((PPE_CRSN_HIT_CPU << 15) | (entry & 0x7fffU));
++        cpu_physical_memory_write(daddr, &d, sizeof(d));
++        q->rx_dma_idx[ring] = (idx + 1) % rsize;
++        q->regs[QDMA_RX_DMA_IDX(ring) >> 2] = q->rx_dma_idx[ring];
++    }
++    q->rx_pkts++;
++    q->rx_bytes += size;
++    q->regs[REG_INT_STATUS1 >> 2] |= BIT(ring);
++    en7523_qdma_update_irq(q);
++}
++
++/* Does this entry belong to the packet? key[] is what the entry holds behind ib1. */
++static bool en7523_ppe_match(const uint32_t *w, const uint32_t *key, int n, bool v6)
++{
++    return ((w[FOE_W_IB1] >> FOE_IB1_STATE_SHIFT) & 3U) == FOE_STATE_BIND &&
++           (FOE_TYPE(w[FOE_W_IB1]) == FOE_TYPE_IPV6_5T) == v6 &&
++           !memcmp(w + 1, key, n * 4);
++}
++
+ static bool en7523_ppe_try_forward(EN7523EthState *s, const uint8_t *buf,
+-                                   size_t size)
++                                   size_t size, bool wan)
+ {
+     bool in_sram = false;
+     uint32_t slot = 0;
+@@ -482,7 +549,7 @@
+     if (!(s->fe_regs[(PPE1_BASE + PPE_OFF_GLO_CFG) >> 2] & PPE_GLO_CFG_EN)) {
+         return false;
+     }
+-    if (en7523_gdm_fwd_port(s->fe_regs[REG_GDM1_FWD_CFG >> 2], buf, size) != 4U) {
++    if (en7523_gdm_fwd_port(s->fe_regs[(wan ? REG_GDM2_FWD_CFG : REG_GDM1_FWD_CFG) >> 2], buf, size) != 4U) {
+         return false;
+     }
+     size_t l3 = 0, pppoe_len_off = 0;
+@@ -490,15 +557,26 @@
+     if (!en7523_parse_l3_offset(buf, size, &l3, &et, &pppoe_len_off)) {
+         return false;
+     }
+-    if (et != 0x0800 || size < l3 + 20) {
++    bool v6 = et == 0x86dd;
++    if ((et != 0x0800 && !v6) || size < l3 + (v6 ? 40 : 20)) {
+         return false;
+     }
+     const uint8_t *ip = buf + l3;
+-    size_t ihl = (size_t)(ip[0] & 0x0fU) * 4;
+-    uint8_t proto = ip[9];
++    size_t ihl = v6 ? 40 : (size_t)(ip[0] & 0x0fU) * 4;
++    uint8_t proto = v6 ? ip[6] : ip[9];
+     if (ihl < 20 || size < l3 + ihl + 8 || (proto != 6 && proto != 17)) {
+         return false;
+     }
++    if (!v6 && ((ip[6] & 0x3f) || ip[7])) {
++        return false;           /* fragment: no ports in all of them */
++    }
++    /* without the padding of a short frame */
++    size_t ip_len = v6 ? 40 + (((size_t)ip[4] << 8) | ip[5]) : (((size_t)ip[2] << 8) | ip[3]);
++    if (ip_len < ihl + 8 || l3 + ip_len > size) {
++        return false;
++    }
++    uint32_t key[9];
++    int nkey = v6 ? 9 : 3;
+     uint32_t sip = ((uint32_t)ip[12] << 24) | ((uint32_t)ip[13] << 16) |
+                    ((uint32_t)ip[14] << 8) | ip[15];
+     uint32_t dip = ((uint32_t)ip[16] << 24) | ((uint32_t)ip[17] << 16) |
+@@ -506,6 +584,20 @@
+     const uint8_t *l4 = ip + ihl;
+     uint32_t ports = ((uint32_t)l4[0] << 24) | ((uint32_t)l4[1] << 16) |
+                      ((uint32_t)l4[2] << 8) | l4[3];
++    if (v6) {
++        for (int k = 0; k < 8; k++) {
++            key[k] = ldl_be_p(ip + 8 + k * 4);
++        }
++        for (int k = 0; k < 8; k++) {
++            sip = k ? sip * 31 + key[k] : key[k];
++        }
++        dip = key[7];
++        key[8] = ports;
++    } else {
++        key[0] = sip;
++        key[1] = dip;
++        key[2] = ports;
++    }
+ 
+     /* Search SRAM (0..511) then DRAM (TB_BASE[0..dram_entries-1]) for matching BIND entry */
+     uint32_t found[16];
+@@ -515,13 +607,7 @@
+     bool hit = false;
+     if (sram_lookup_en) {
+         for (int i = 0; i < EN7523_PPE_SRAM_ENTRIES; i++) {
+-            uint32_t ib1 = s->ppe_sram[0][i][FOE_W_IB1];
+-            if (((ib1 >> FOE_IB1_STATE_SHIFT) & 3U) != FOE_STATE_BIND) {
+-                continue;
+-            }
+-            if (s->ppe_sram[0][i][FOE_W_ING_SIP] == sip &&
+-                s->ppe_sram[0][i][FOE_W_ING_DIP] == dip &&
+-                s->ppe_sram[0][i][FOE_W_ING_PORTS] == ports) {
++            if (en7523_ppe_match(s->ppe_sram[0][i], key, nkey, v6)) {
+                 memcpy(found, s->ppe_sram[0][i], sizeof(found));
+                 in_sram = true;
+                 slot = i;
+@@ -539,11 +625,7 @@
+             for (int k = 0; k < 16; k++) {
+                 w[k] = le32_to_cpu(w[k]);
+             }
+-            if (((w[FOE_W_IB1] >> FOE_IB1_STATE_SHIFT) & 3U) != FOE_STATE_BIND) {
+-                continue;
+-            }
+-            if (w[FOE_W_ING_SIP] == sip && w[FOE_W_ING_DIP] == dip &&
+-                w[FOE_W_ING_PORTS] == ports) {
++            if (en7523_ppe_match(w, key, nkey, v6)) {
+                 memcpy(found, w, sizeof(found));
+                 slot = i;
+                 hit = true;
+@@ -568,10 +650,9 @@
+                     return false;       /* collision: CPU path, no offer */
+                 }
+             }
+-            w[FOE_W_IB1] = (1u << FOE_IB1_STATE_SHIFT) | (proto == 17 ? 1u << 30 : 0);
+-            w[FOE_W_ING_SIP] = sip;
+-            w[FOE_W_ING_DIP] = dip;
+-            w[FOE_W_ING_PORTS] = ports;
++            w[FOE_W_IB1] = (1u << FOE_IB1_STATE_SHIFT) | (proto == 17 ? 1u << 30 : 0) |
++                           (v6 ? FOE_TYPE_IPV6_5T << 25 : 0);
++            memcpy(w + 1, key, nkey * 4);
+             en7523_ppe_store(s, in_sram, slot, w);
+             s->ppe_rx_msg1 = (0x10U << 20) | (0x0fU << 15) | (in_sram ? slot : 16384 + slot);
+             if (s->ppe_trace) {
+@@ -605,16 +686,27 @@
+     }
+ 
+     /* Build rewritten frame: L2 + optional VLAN + optional PPPoE + IPv4 + L4 */
+-    uint16_t vlan1 = found[FOE_W_L2C] & 0xffffU;
+-    uint16_t vlan2 = found[FOE_W_VLAN2_DMAC_LO] & 0xffffU;
+-    uint16_t ppp_sid = found[FOE_W_PPP_SMAC_LO] & 0xffffU;
+-    uint16_t gem = (found[FOE_W_L2C] >> 16) & 0xffffU;
+-    uint32_t fport = (found[FOE_W_IB2] >> 5) & 0xfU;
++    uint32_t l2c = found[v6 ? FOE6_W_L2C : FOE_W_L2C];
++    uint32_t dmac_hi = found[v6 ? FOE6_W_DMAC_HI : FOE_W_DMAC_HI];
++    uint32_t vlan2_dmac = found[v6 ? FOE6_W_VLAN2_DMAC_LO : FOE_W_VLAN2_DMAC_LO];
++    uint32_t ppp_smac = found[v6 ? FOE6_W_SMAC_ID : FOE_W_PPP_SMAC_LO];
++    uint16_t vlan1 = l2c & 0xffffU;
++    uint16_t vlan2 = vlan2_dmac & 0xffffU;
++    uint16_t ppp_sid = ppp_smac & 0xffffU;
++    uint16_t gem = (l2c >> 16) & 0xffffU;
++    uint32_t fport = (found[v6 ? FOE6_W_IB2 : FOE_W_IB2] >> 5) & 0xfU;
+     uint32_t vlan_layers = (vlan1 ? 1U : 0U) + (vlan2 ? 1U : 0U);
+-    size_t ip_payload_len = size - l3;
++    size_t ip_payload_len = ip_len;
++    uint8_t smac[6];
++    if (v6) {
++        memcpy(smac, s->ppe_smac[(ppp_smac >> 16) & 0xfU], 6);
++    } else {
++        stl_be_p(smac, found[FOE_W_SMAC_HI]);
++        stw_be_p(smac + 4, ppp_smac >> 16);
++    }
+     size_t hdr_len = 14 + (vlan1 ? 4 : 0) + (vlan2 ? 4 : 0) + (ppp_sid ? 8 : 0);
+     size_t out_len = hdr_len + ip_payload_len;
+-    if (out_len > 2048 || ip[8] <= 1) {
++    if (out_len > 2048 || ip[v6 ? 7 : 8] <= 1) {
+         return false; /* TTL <= 1 or oversized -> CPU fallback */
+     }
+ 
+@@ -631,19 +723,10 @@
+     uint8_t out[2048];
+     size_t p = 0;
+     /* DMAC */
+-    out[p++] = (found[FOE_W_DMAC_HI] >> 24) & 0xffU;
+-    out[p++] = (found[FOE_W_DMAC_HI] >> 16) & 0xffU;
+-    out[p++] = (found[FOE_W_DMAC_HI] >> 8) & 0xffU;
+-    out[p++] = found[FOE_W_DMAC_HI] & 0xffU;
+-    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 24) & 0xffU;
+-    out[p++] = (found[FOE_W_VLAN2_DMAC_LO] >> 16) & 0xffU;
+-    /* SMAC */
+-    out[p++] = (found[FOE_W_SMAC_HI] >> 24) & 0xffU;
+-    out[p++] = (found[FOE_W_SMAC_HI] >> 16) & 0xffU;
+-    out[p++] = (found[FOE_W_SMAC_HI] >> 8) & 0xffU;
+-    out[p++] = found[FOE_W_SMAC_HI] & 0xffU;
+-    out[p++] = (found[FOE_W_PPP_SMAC_LO] >> 24) & 0xffU;
+-    out[p++] = (found[FOE_W_PPP_SMAC_LO] >> 16) & 0xffU;
++    stl_be_p(out, dmac_hi);
++    stw_be_p(out + 4, vlan2_dmac >> 16);
++    memcpy(out + 6, smac, 6);
++    p = 12;
+     if (vlan1) {
+         out[p++] = 0x81; out[p++] = 0x00;
+         out[p++] = (vlan1 >> 8) & 0xffU; out[p++] = vlan1 & 0xffU;
+@@ -658,12 +741,16 @@
+         out[p++] = (ppp_sid >> 8) & 0xffU; out[p++] = ppp_sid & 0xffU;
+         uint16_t pplen = (uint16_t)(ip_payload_len + 2);
+         out[p++] = (pplen >> 8) & 0xffU; out[p++] = pplen & 0xffU;
+-        out[p++] = 0x00; out[p++] = 0x21;
++        out[p++] = 0x00; out[p++] = v6 ? 0x57 : 0x21;
+     } else {
+-        out[p++] = 0x08; out[p++] = 0x00;
++        out[p++] = v6 ? 0x86 : 0x08; out[p++] = v6 ? 0xdd : 0x00;
+     }
+     memcpy(out + p, ip, ip_payload_len);
+     uint8_t *oip = out + p;
++    if (v6) {
++        oip[7] = ip[7] - 1;
++        goto rewritten;         /* routed, no NAT */
++    }
+     oip[8] = ip[8] - 1; /* decrement TTL */
+     uint32_t esip = found[FOE_W_EG_SIP] ? found[FOE_W_EG_SIP] : sip;
+     uint32_t edip = found[FOE_W_EG_DIP] ? found[FOE_W_EG_DIP] : dip;
+@@ -676,14 +763,38 @@
+     ol4[0] = (eports >> 24) & 0xffU; ol4[1] = (eports >> 16) & 0xffU;
+     ol4[2] = (eports >> 8) & 0xffU;  ol4[3] = eports & 0xffU;
+ 
++rewritten:
+     en7523_tx_complete_checksum(out, out_len);
+     s->ppe_pkt_hits++;
+     s->ppe_pkt_bytes += out_len;
++    s->ppe_hits_wan += wan;
++    if (out_len < 60) {
++        memset(out + out_len, 0, 60 - out_len);
++        out_len = 60;
++    }
++    if (fport == 0) {
++        s->ppe_hits_cpu++;
++        en7523_ppe_to_cpu(s, in_sram ? slot : 16384 + slot, out, out_len);
++        if (s->ppe_trace) {
++            fprintf(stderr, "PPE_TRACE cpu-hit out_len=%zu slot=%u\n", out_len, slot);
++        }
++        return true;
++    }
++    if (wan && fport != 2 && s->nic) {
++        /* the switch port of the entry, bit 15 of its tag means untagged */
++        s->qdma[0].tx_pkts++;
++        s->qdma[0].tx_bytes += out_len;
++        qemu_send_packet(qemu_get_queue(s->nic), out, out_len);
++        if (s->ppe_trace) {
++            fprintf(stderr, "PPE_TRACE lan-hit out_len=%zu tag=%04x\n", out_len, gem);
++        }
++        return true;
++    }
+     s->qdma[1].tx_pkts++;
+     s->qdma[1].tx_bytes += out_len;
+ 
+     if (s->wan_fd >= 0) {
+-        en7523_wan_send_frame(s, ((uint32_t)gem << 16), found[FOE_W_DATA], out, out_len);
++        en7523_wan_send_frame(s, ((uint32_t)gem << 16), found[v6 ? FOE6_W_DATA : FOE_W_DATA], out, out_len);
+     } else if (s->nic) {
+         qemu_send_packet(qemu_get_queue(s->nic), out, out_len);
+     }
+@@ -1030,7 +1141,7 @@
+     }
+ 
+     /* Packet-level PPE fast-path when EN=1 and GDM1 class steering -> PPE1 (4) */
+-    if (en7523_ppe_try_forward(s, buf, size)) {
++    if (en7523_ppe_try_forward(s, buf, size, false)) {
+         return size;
+     }
+ 
+@@ -1387,6 +1498,13 @@
+         s->fe_regs[(base + PPE_OFF_RAM_CTRL) >> 2] =
+             (v & ~PPE_SRAM_CTRL_REQ) | PPE_SRAM_CTRL_ACK | PPE_SRAM_CTRL_DUAL_OK;
+     } else if (rel == PPE_OFF_UPDMEM_CTRL && (v & BIT(0))) {
++        uint8_t *mac = s->ppe_smac[(v >> 8) & 0xfU];
++        uint32_t data = s->fe_regs[(base + PPE_OFF_UPDMEM_DATA) >> 2];
++        if ((v & BIT(1)) && ((v >> 4) & 0xfU) == 0) {
++            stl_be_p(mac + 2, data);
++        } else if ((v & BIT(1)) && ((v >> 4) & 0xfU) == 1) {
++            stw_be_p(mac, data);
++        }
+         s->fe_regs[(base + PPE_OFF_UPDMEM_CTRL) >> 2] =
+             (v & ~BIT(0)) | PPE_UPDMEM_ACK;
+     }
+@@ -1643,6 +1761,7 @@
+     DEFINE_PROP_BOOL("ppe-datapath", EN7523EthState, ppe_datapath, true),
+     DEFINE_PROP_BOOL("ppe-trace", EN7523EthState, ppe_trace, false),
+     DEFINE_PROP_BOOL("ppe-learn", EN7523EthState, ppe_learn, false),
++    DEFINE_PROP_BOOL("ppe-cpu-split", EN7523EthState, ppe_cpu_split, false),
+     DEFINE_PROP_UINT32("ppe-wb-real-ms", EN7523EthState, ppe_wb_real_ms, 0),
+     DEFINE_PROP_INT32("ppe-wb-delay-ms", EN7523EthState, ppe_wb_delay_ms, -1),
+     DEFINE_PROP_UINT32("ppe-wb-word0", EN7523EthState, ppe_wb_word0, 0x20000000U),
+--- a/include/hw/misc/en7523_eth.h
++++ b/include/hw/misc/en7523_eth.h
+@@ -69,6 +69,10 @@
+     bool ppe_aging_wb;      /* exp7: TB_CFG[11:6] aging WB without packet */
+     bool ppe_learn;         /* offer slots to the driver (UNBIND + FOE index) */
+     uint32_t ppe_rx_msg1;
++    bool ppe_cpu_split;     /* frames for CDM1 in buffers of 512 bytes */
++    uint8_t ppe_smac[16][6];    /* UPD memory */
++    uint64_t ppe_hits_wan;      /* flows that came in on GDM2 */
++    uint64_t ppe_hits_cpu;      /* flows that go to CDM1 */
+     uint32_t ppe_wb_real_ms;    /* land a real bound write-back this late */
+     QEMUTimer *ppe_real_wb_timer;
+     hwaddr ppe_real_wb_dst;

@@ -66,7 +66,7 @@ reset_dev() {
 	#!/bin/sh
 	[ "\$1" = -q ] && shift
 	case "\$1" in
-		get) case "\$2" in *flow_offloading_hw) cat "$D/fw_staged" 2>/dev/null || cat "$D/fw_hw";; *) echo 1;; esac ;;
+		get) case "\$2" in *flow_offloading_hw) cat "$D/fw_staged" 2>/dev/null || cat "$D/fw_hw";; *ipv6_*) echo 0;; *) echo 1;; esac ;;
 		set) case "\$2" in *flow_offloading_hw=*) echo "\${2#*=}" > "$D/fw_staged";; esac ;;
 		commit) [ ! -e "$D/fw_staged" ] || mv "$D/fw_staged" "$D/fw_hw" ;;
 	esac
@@ -336,6 +336,61 @@ rm "$D/rmmod_fail"; set +e; run disable >/dev/null; rc=$?; set -e
 is "  and tried again, although en7523_wed reads 0 by now" "$rc $([ -e "$D/wed_attached" ] || echo out)" "0 out"
 reset_dev; echo on > "$D/lro_eth1"; touch "$D/lro_stuck"; set +e; run disable >/dev/null; rc=$?; set -e
 is "  LRO that stays on is a failure" "$rc" 1
+
+echo "== set: every block has a switch of its own, and all go off together =="
+KN="en7523_wifi_cpu en7523_tx_fc en7523_lan_pace napi_defer_hard_irqs napi_gro_flush_timeout"
+# a watcher of the case before would answer for the new one
+knobs_dev() { rm -f "$D/run/watch"; [ ! -e "$D/watcher" ] || kill "$(cat "$D/watcher")" 2>/dev/null || true; sleep 0.2; reset_dev; engine_on; for k in $KN; do echo 0 > "$D/params/$k"; done; }
+knobs() { for k in en7523_gpon_dir $KN; do cat "$D/params/$k"; done | tr '\n' ' '; }
+knobs_dev; for k in downstream wifi txfc pace coalesce lro; do run set $k on >/dev/null; done
+is "  downstream and wifi wait for enable, the others are on" "$(knobs)$(cat "$D/lro_eth0")" "1 0 1 1 2 50000 on"
+is "  the first one started the time limit" "$([ -e "$D/run/watch" ] && [ -s "$D/run/deadline" ] && echo yes)" yes
+echeck "with both directions" 0 "both directions"
+is "  and Wi-Fi" "$(knobs)" "3 1 1 1 2 50000 "
+is "  status names them" "$(run status | grep -c '^switches on *: downstream wifi txfc pace coalesce lro$')" 1
+run set wifi off >/dev/null; run set downstream off >/dev/null; is "  two off again while HW NAT runs" "$(knobs)" "1 0 1 1 2 50000 "
+run set ipv6 on >/dev/null; is "  IPv6 on while it runs" "$(cat "$D/params/en7523_offload")" 15
+run set ipv6 off >/dev/null; is "  and off" "$(cat "$D/params/en7523_offload")" 3
+run set downstream on >/dev/null; is "  and one on" "$(knobs)" "3 0 1 1 2 50000 "
+echo 1 > "$D/run/deadline"; gone; is "  time over: all at their defaults" "$(knobs)$(cat "$D/lro_eth0") $(ls "$D/run")" "1 0 0 0 0 0 off alive"; off_now
+knobs_dev; run enable 60 >/dev/null; is "  enable alone is upstream only" "$(knobs)" "1 0 0 0 0 0 "
+run disable >/dev/null || true
+knobs_dev; rm "$D/params/en7523_tx_fc"; set +e; out=$(run set txfc on); rc=$?; set -e
+is "  a kernel without it: refused, all off" "$rc $(ls "$D/run" 2>/dev/null | grep -v alive)" "1 "
+knobs_dev; rm "$D/params/en7523_lan_pace"; mkdir "$D/params/en7523_lan_pace"; mkdir -p "$D/run"; set +e; out=$(run disable); rc=$?; set -e
+is "  one that cannot be read back is not reported as off" "$rc $(echo "$out" | grep -c 'FAIL-CLOSED.*en7523_lan_pace')" "1 1"
+knobs_dev; for x in "bogus on" "wifi" "wifi maybe"; do set +e; run set $x >/dev/null; rc=$?; set -e; is "  'set $x' is refused" "$rc $(ls "$D/run" 2>/dev/null)" "1 "; done
+knobs_dev; touch "$D/no_procd"; set +e; run set pace on >/dev/null; rc=$?; set -e; is "  no watcher: refused, nothing written" "$rc $(knobs)" "1 1 0 0 0 0 0 "
+export GW040NS_ACCEL_NPUFW=$T/fw GW040NS_ACCEL_NPUDBG=$T/npu; mkdir -p "$T/fw"
+knobs_dev; set +e; out=$(run set npu on); rc=$?; set -e; is "  npu without its firmware: the Wi-Fi is not touched" "$rc $(cat "$D/calls")" "1 "
+echo x > "$T/fw/en7523_npu_rv32.bin"; echo x > "$T/fw/en7523_npu_data.bin"; printf 'running 1\ndead 0\n' > "$T/npu"
+wifi_on 0 0; run set npu on >/dev/null; is "  npu on" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" Y
+run set wed on >/dev/null; is "  wed with it" "$(tail -1 "$D/calls")" "modprobe mt7915e npu_enable=1 wed_enable=1"
+out=$(run disable) || echo "  disable: $out"; is "  both off, the driver loaded without them" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed") $(ls "$D/run")" "modprobe mt7915e npu_enable=0 0 alive"
+knobs_dev; wifi_on 0 0; printf 'running 1\ndead 1\n' > "$T/npu"; set +e; run set npu on >/dev/null; rc=$?; set -e
+is "  an NPU that dies: back to software at once" "$rc $(cat "$D/sysmod/mt7915e/parameters/npu_enable")" "1 N"
+
+echo "== gw040ns-wifi-check =="
+WC=overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-wifi-check
+air() { mkdir -p "$D/air/ap0/statistics" "$D/air/lan1/statistics"; : > "$D/air/ap0/phy80211"; echo 0 > "$D/air/ap0/statistics/tx_dropped"; echo 'cpu 0 0 0 0 0 0 0 0' > "$D/stat"; echo 0 > "$D/air/ap0/statistics/tx_packets"; echo 0 > "$D/air/ap0/statistics/tx_bytes"
+	printf '#!/bin/sh\necho "$*" >> %s/acalls\ncase "$1" in enable) [ ! -e %s/refuse ] ;; esac\n' "$D" "$D" > "$D/bin/accel"
+	# every "5 s": 100 MB and 1000 packets, and as many of them through the PPE as asked for
+	cat > "$D/bin/sleep" <<-EOF
+	#!/bin/sh
+	S="$D/air/ap0/statistics"; [ "\$1" = 5 ] || exit 0
+	echo \$((\$(cat \$S/tx_bytes) + $1)) > \$S/tx_bytes; echo \$((\$(cat \$S/tx_packets) + 1000)) > \$S/tx_packets
+	x=\$(awk '\$1 == "wifi_cpu_xmit" {print \$2}' "$D/dbg"); sed -i "/^wifi_cpu_xmit/d" "$D/dbg"; echo "wifi_cpu_xmit \$((\${x:-0} + $2))" >> "$D/dbg"
+	EOF
+	chmod +x "$D/bin/"*; }
+wc_run() { set +e; out=$(env PATH="$D/bin:$PATH" GW040NS_WIFICHECK_OUT="$D/out.txt" GW040NS_WIFICHECK_ACCEL="$D/bin/accel" GW040NS_WIFICHECK_NET="$D/air" GW040NS_WIFICHECK_STAT="$D/stat" GW040NS_ACCEL_DBG="$D/dbg" ${WSH:-sh} $WC 10 2>&1); rc=$?; set -e; }
+last() { echo "$rc $(echo "$out" | grep -o 'RESULT: [A-Z ]*[A-Z]' | tail -1) $(tail -1 "$D/acalls")"; }
+knobs_dev; air 100000000 1000; wc_run; is "  all through the PPE" "$(last)" "0 RESULT: PASS disable"
+is "  order" "$(tr '\n' ',' < "$D/acalls")" "set downstream on,set wifi on,enable 100,disable,"
+is "  100 MB in 5 s" "$(echo "$out" | grep -c '^software: mean 15[0-9] Mbit/s')" 1
+knobs_dev; air 100000000 100; wc_run; is "  a tenth of the packets" "$(last)" "1 RESULT: NOT PROVEN disable"
+knobs_dev; air 1000 0; wc_run; is "  nobody downloads" "$(last)" "1 RESULT: NOTHING PROVEN disable"
+knobs_dev; air 100000000 1000; touch "$D/refuse"; wc_run; is "  HW NAT refused" "$(last)" "1 RESULT: HW NAT disable"
+knobs_dev; air 100000000 1000; sed -i 's/^fault 0/fault 1/' "$D/dbg"; wc_run; is "  PPE fault" "$(last)" "1 RESULT: FAIL disable"
 
 # a kernel that rejects the write (fault latched, -EIO) must not look like success
 reset_dev; echo 1 > "$D/fw_hw"; mkdir "$D/params/ro"; rm "$D/params/en7523_hw_offload"

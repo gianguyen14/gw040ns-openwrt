@@ -1,0 +1,369 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: ppe: EN7523: offload GPON to LAN as well
+
+Bit 1 of en7523_gpon_dir, off by default. So far a flow that comes in on the GPON
+port was refused, because it would go around the VLAN isolation per GEM port of
+the CPU path. There is no such thing on the receive side: 950-30 chooses the
+GEM port for what is sent, and what is received is given to an interface by
+its VLAN tag alone. Nothing is lost by the offload.
+
+What the engine does not look at is where a packet comes from: it compares the
+5-tuple only. So the driver binds a flow only for a packet that came in on the port
+of that flow, for GPON also with its VLAN, and with the service still provisioned
+by the OLT and the link in O5. That goes for the LAN to GPON flows too, which could
+be bound by a packet of the other side before.
+
+A flow that comes from the GPON port and leaves there again is refused, and so
+are two VLAN tags. Taking a direction away stops the engine and wipes the table.
+
+Tested on the QEMU twin only.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4254,12 +4254,18 @@ int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
+ 					     false, 0, info);
+ }
+ 
++/* a port of this driver: netdev_priv() is a struct airoha_gdm_dev */
++bool airoha_eth_is_gdm_netdev(const struct net_device *netdev)
++{
++	return netdev && netdev->netdev_ops == &airoha_netdev_ops;
++}
++
+ bool airoha_eth_netdev_is_lan_gdm(struct airoha_eth *eth,
+ 				  struct net_device *netdev)
+ {
+ 	struct airoha_gdm_dev *dev;
+ 
+-	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
++	if (!airoha_eth_is_gdm_netdev(netdev))
+ 		return false;
+ 
+ 	dev = netdev_priv(netdev);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -533,6 +533,11 @@ enum airoha_flow_entry_type {
+ 	FLOW_TYPE_L2_SUBFLOW,
+ };
+ 
++enum airoha_flow_ingress {
++	AIROHA_FLOW_FROM_LAN,
++	AIROHA_FLOW_FROM_GPON,
++};
++
+ struct airoha_flow_table_entry {
+ 	union {
+ 		struct hlist_node list; /* PPE L3 flow entry */
+@@ -552,6 +557,10 @@ struct airoha_flow_table_entry {
+ 	struct hlist_node all;		/* airoha_ppe.flows */
+ 	unsigned long cookie;
+ 
++	/* EN7523: where its packets come in; the VLAN there or -1 */
++	enum airoha_flow_ingress ingress;
++	int in_vlan;
++
+ 	/* Must be last --ends in a flexible-array member. */
+ 	struct airoha_foe_entry data;
+ };
+@@ -687,6 +696,7 @@ struct airoha_gdm_dev;
+ 
+ int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
+ 				 u16 vlan_id, struct airoha_xpon_tx_info *info);
++bool airoha_eth_is_gdm_netdev(const struct net_device *netdev);
+ bool airoha_eth_netdev_is_lan_gdm(struct airoha_eth *eth,
+ 				  struct net_device *netdev);
+ 
+@@ -896,6 +906,8 @@ struct airoha_ppe {
+ 		atomic64_t gpon_pcp_reject;
+ 		atomic64_t gpon_dir_reject;
+ 		atomic64_t ingress_reject;
++		atomic64_t ingress_mismatch;
++		atomic64_t gpon_down_prepared;
+ 		atomic64_t gpon_revalidate_update;
+ 		atomic64_t gpon_revalidate_drop;
+ 		atomic64_t flush_runs;
+@@ -1151,6 +1163,7 @@ bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe);
+ const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why);
+ u32 airoha_ppe_en7523_retired_dirty(struct airoha_ppe *ppe);
+ void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid);
++void airoha_ppe_en7523_count_bound(struct airoha_ppe *ppe, u32 *by_ingress);
+ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up,
+ 			    u32 *unread);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -144,28 +144,31 @@ module_param_cb(en7523_hw_offload, &en7523_hw_offload_ops,
+ MODULE_PARM_DESC(en7523_hw_offload,
+ 		 "EN7523 host-programmed PPE flow offload master switch (default 0 = v1.2.0 software datapath)");
+ 
+-/* Only LAN->GPON (upstream) can be offloaded. A bound GPON->LAN entry would
+- * be forwarded by the PPE without passing the CPU RX path, i.e. without the
+- * per-GEM VLAN isolation of 950-30, so downstream is refused at the source
+- * (ingress allow-list in airoha_ppe_flow_offload_replace()) and cannot be
+- * enabled. Upstream entries carry the exact GEM/T-CONT of the OMCI service
+- * and are revalidated on every bind.
++/* Bit 0: LAN to GPON. Bit 1: GPON to LAN, off by default.
++ * Upstream entries carry the exact GEM/T-CONT of the OMCI service and are
++ * revalidated on every bind.
++ * Downstream there is no GEM to choose. 950-30 decides which GEM a VLAN is
++ * sent on; what arrives is not filtered by GEM on the CPU path either, the VLAN
++ * tag alone selects the interface. The engine compares the 5-tuple only, so
++ * a downstream flow is bound only by a packet that came in on the GPON port with
++ * the VLAN of the flow, and only for a VLAN the OLT has provisioned.
+  */
+ static unsigned int en7523_gpon_dir = 1;
+ 
+ static int en7523_gpon_dir_set(const char *val, const struct kernel_param *kp)
+ {
+-	unsigned int v;
++	unsigned int v, old = READ_ONCE(en7523_gpon_dir);
+ 	int err;
+ 
+ 	err = kstrtouint(val, 0, &v);
+ 	if (err)
+ 		return err;
+-	if (v & ~1U)
+-		return -EINVAL;	/* bit 1 (downstream) is not supported */
++	if (v & ~3U)
++		return -EINVAL;
+ 
+ 	WRITE_ONCE(en7523_gpon_dir, v);
+-	if (!v)
++	/* a direction was taken away: none of its flows may stay bound */
++	if (!v || (old & ~v))
+ 		return airoha_ppe_en7523_sync_flush();
+ 
+ 	return 0;
+@@ -177,7 +180,7 @@ static const struct kernel_param_ops en7523_gpon_dir_ops = {
+ };
+ module_param_cb(en7523_gpon_dir, &en7523_gpon_dir_ops, &en7523_gpon_dir, 0644);
+ MODULE_PARM_DESC(en7523_gpon_dir,
+-		 "EN7523 GPON PPE offload when enabled: 1 LAN->GPON upstream (default), 0 none. Downstream is not supported");
++		 "EN7523 GPON offload directions: 1 = LAN to GPON (default), 2 = GPON to LAN, 3 = both");
+ 
+ static struct airoha_ppe *en7523_ppe;
+ 
+@@ -2027,6 +2030,38 @@ airoha_ppe_foe_entry_match_skb_tuple(struct airoha_flow_table_entry *e,
+ 	}
+ }
+ 
++/* Is this a packet of the interface the flow comes in on? The slot belongs to
++ * a 5-tuple, whoever sent it: without this a packet from the other side, or one
++ * of another VLAN of the OLT, could bind the flow.
++ */
++static bool airoha_ppe_en7523_ingress_match(struct airoha_flow_table_entry *e,
++					    struct sk_buff *skb)
++{
++	struct airoha_gdm_dev *dev;
++	bool gpon;
++
++	if (!skb->dev || !airoha_eth_is_gdm_netdev(skb->dev))
++		return e->ingress == AIROHA_FLOW_FROM_LAN;
++
++	dev = netdev_priv(skb->dev);
++	gpon = dev->flags & AIROHA_PRIV_F_XPON_MANAGED;
++	if (gpon != (e->ingress == AIROHA_FLOW_FROM_GPON))
++		return false;
++	if (!gpon)
++		return true;
++
++	if (skb_vlan_tag_present(skb))
++		return e->in_vlan == skb_vlan_tag_get_id(skb);
++	if (skb->protocol == htons(ETH_P_8021Q)) {
++		__be16 _tci, *tci;
++
++		tci = skb_header_pointer(skb, 0, sizeof(_tci), &_tci);
++		return tci && e->in_vlan == (be16_to_cpu(*tci) & VLAN_VID_MASK);
++	}
++
++	return e->in_vlan < 0;
++}
++
+ static struct airoha_flow_table_entry *
+ airoha_ppe_find_pending_flow_by_skb(struct airoha_ppe *ppe, struct sk_buff *skb)
+ {
+@@ -2041,8 +2076,11 @@ airoha_ppe_find_pending_flow_by_skb(struct airoha_ppe *ppe, struct sk_buff *skb)
+ 		if (e->type != FLOW_TYPE_L4 || e->hash != 0xffff)
+ 			continue;
+ 
+-		if (airoha_ppe_foe_entry_match_skb_tuple(e, &tuple))
++		if (!airoha_ppe_foe_entry_match_skb_tuple(e, &tuple))
++			continue;
++		if (airoha_ppe_en7523_ingress_match(e, skb))
+ 			return e;
++		atomic64_inc(&ppe->en7523_stats.ingress_mismatch);
+ 	}
+ 
+ 	return NULL;
+@@ -2144,6 +2182,9 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 
+ 		if (!airoha_ppe_foe_compare_entry(e, hwe))
+ 			continue;
++		if (airoha_is(ppe->eth, en7523) &&
++		    !airoha_ppe_en7523_ingress_match(e, skb))
++			continue;
+ 
+ 		airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx, rx_wlan);
+ 		commit_done = true;
+@@ -2311,6 +2352,32 @@ static int airoha_ppe_entry_idle_time(struct airoha_ppe *ppe,
+ 	return airoha_ppe_get_entry_idle_time(ppe, e->data.ib1);
+ }
+ 
++/* May this downstream flow be offloaded? Only routed IP on a VLAN (or
++ * untagged) that the OLT has provisioned a service for, with O5. Returns true to
++ * refuse.
++ */
++static bool airoha_ppe_en7523_from_gpon(struct flow_rule *rule,
++					struct airoha_gdm_dev *dev, int *vlan)
++{
++	struct airoha_xpon_tx_info xi = {};
++
++	if (!(dev->flags & AIROHA_PRIV_F_XPON_MANAGED))
++		return true;
++	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN))
++		return true;	/* two tags */
++	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)) {
++		struct flow_match_vlan match;
++
++		flow_rule_match_vlan(rule, &match);
++		if (match.key->vlan_tpid != htons(ETH_P_8021Q))
++			return true;
++		*vlan = match.key->vlan_id;
++	}
++
++	return airoha_eth_xpon_flow_tx_info(dev, *vlan >= 0,
++					    max(*vlan, 0), &xi) != 0;
++}
++
+ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 					   struct flow_cls_offload *f)
+ {
+@@ -2321,7 +2388,8 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	struct flow_action_entry *act;
+ 	struct airoha_foe_entry hwe;
+ 	u8 dsfield = 0, l4proto = 0;
+-	int err, i, offload_type;
++	enum airoha_flow_ingress ingress = AIROHA_FLOW_FROM_LAN;
++	int err, i, offload_type, in_vlan = -1;
+ 	u16 addr_type = 0;
+ 
+ 	if (rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+@@ -2337,9 +2405,9 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 		bool refuse = false;
+ 
+ 		/* Ingress allow-list: only flows entering from an airoha LAN
+-		 * GDM port (directly or through a DSA user port) are offloaded.
+-		 * GPON->LAN, PPPoE/VLAN-over-WAN, Wi-Fi and unknown ingress stay
+-		 * on the CPU path (per-GEM VLAN isolation, firewall, OMCI).
++		 * GDM port (directly or through a DSA user port) are offloaded,
++		 * and those from the GPON port when bit 1 of en7523_gpon_dir is
++		 * set. Wi-Fi and unknown ingress stay on the CPU path.
+ 		 */
+ 		flow_rule_match_meta(rule, &meta);
+ 		rcu_read_lock();
+@@ -2352,6 +2420,13 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 
+ 			airoha_get_dsa_port(&ndev);
+ 			refuse = !airoha_eth_netdev_is_lan_gdm(eth, ndev);
++			if (refuse && (READ_ONCE(en7523_gpon_dir) & BIT(1)) &&
++			    airoha_eth_is_gdm_netdev(ndev))
++				refuse = airoha_ppe_en7523_from_gpon(rule,
++								     netdev_priv(ndev),
++								     &in_vlan);
++			if (!refuse && !airoha_eth_netdev_is_lan_gdm(eth, ndev))
++				ingress = AIROHA_FLOW_FROM_GPON;
+ 		}
+ 		rcu_read_unlock();
+ 		if (refuse) {
+@@ -2468,6 +2543,14 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 		return -EINVAL;
+ 	}
+ 
++	/* back to the OLT: nothing we do, and never a tuple of ours */
++	if (ingress == AIROHA_FLOW_FROM_GPON && odev &&
++	    airoha_eth_is_gdm_netdev(odev) &&
++	    !airoha_eth_netdev_is_lan_gdm(eth, odev)) {
++		atomic64_inc(&eth->ppe->en7523_stats.ingress_reject);
++		return -EOPNOTSUPP;
++	}
++
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+ 					   &data, l4proto, dsfield);
+ 	if (err) {
+@@ -2551,7 +2634,11 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	}
+ 
+ 	e->cookie = f->cookie;
++	e->ingress = ingress;
++	e->in_vlan = in_vlan;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
++	if (ingress == AIROHA_FLOW_FROM_GPON)
++		atomic64_inc(&eth->ppe->en7523_stats.gpon_down_prepared);
+ 
+ 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
+ 	if (err) {
+@@ -4091,6 +4178,34 @@ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up,
+ 	spin_unlock_bh(&ppe_lock);
+ }
+ 
++/* Entries that are bound for a flow of ours, by the side the flow comes from */
++void airoha_ppe_en7523_count_bound(struct airoha_ppe *ppe, u32 *by_ingress)
++{
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe);
++	struct airoha_flow_table_entry *e;
++
++	spin_lock_bh(&ppe_lock);
++	for (i = 0; i < n; i++) {
++		if (i && !(i % 1024)) {
++			spin_unlock_bh(&ppe_lock);
++			cond_resched();
++			spin_lock_bh(&ppe_lock);
++		}
++		hlist_for_each_entry(e, &ppe->foe_flow[i], list) {
++			struct airoha_foe_entry *hwe;
++
++			if (e->type != FLOW_TYPE_L4 || e->hash != i)
++				continue;
++			hwe = airoha_ppe_foe_get_entry_locked(ppe, i);
++			if (hwe && FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
++					     READ_ONCE(hwe->ib1)) ==
++				   AIROHA_FOE_STATE_BIND)
++				by_ingress[e->ingress]++;
++		}
++	}
++	spin_unlock_bh(&ppe_lock);
++}
++
+ /* OMCI service table rebuilt, GEM/T-CONT changed, or GPON left O5:
+  * stop the engine now (atomic context), wipe and verify in a work item.
+  */
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -347,7 +347,7 @@ static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
+ {
+ 	struct airoha_ppe *ppe = m->private;
+ 	u32 n = airoha_ppe_get_total_num_entries(ppe);
+-	u32 bound = 0, bound_gpon_up = 0, unread = 0;
++	u32 bound = 0, bound_gpon_up = 0, unread = 0, by_in[2] = {};
+ 	bool ready;
+ 
+ 	if (!airoha_is(ppe->eth, en7523))
+@@ -394,6 +394,8 @@ static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
+ 	seq_printf(m, "table_entries %u\n", n);
+ 	seq_printf(m, "bound %u\n", bound);
+ 	seq_printf(m, "bound_gpon_upstream %u\n", bound_gpon_up);
++	airoha_ppe_en7523_count_bound(ppe, by_in);
++	seq_printf(m, "bound_gpon_downstream %u\n", by_in[AIROHA_FLOW_FROM_GPON]);
+ 	/* normal unless sram_on: the engine does not look there */
+ 	seq_printf(m, "sram_not_readable_now %u\n", unread);
+ #define P(x) seq_printf(m, #x " %lld\n", (long long)atomic64_read(&ppe->en7523_stats.x))
+@@ -406,6 +408,8 @@ static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
+ 	P(gpon_pcp_reject);
+ 	P(gpon_dir_reject);
+ 	P(ingress_reject);
++	P(ingress_mismatch);
++	P(gpon_down_prepared);
+ 	P(gpon_revalidate_update);
+ 	P(gpon_revalidate_drop);
+ 	P(quiesce_events);

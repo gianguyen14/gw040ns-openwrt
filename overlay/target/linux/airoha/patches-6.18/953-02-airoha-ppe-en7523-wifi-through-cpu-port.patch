@@ -1,0 +1,445 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: ppe: EN7523: NAT for downloads of Wi-Fi clients
+
+en7523_wifi_cpu, off by default. Without WED a flow to a Wi-Fi client could not be
+offloaded at all. Let the engine do its part: NAT, VLAN tag, PPPoE header and the new
+Ethernet header, and send the result to the CPU port. It arrives with reason 0x16
+and is given to the bridge of the access point as it is, without GRO, routing and
+netfilter. The bridge looks up the station for every packet, so a client that
+changes from one band to the other keeps its connections.
+
+The idea and the proof that the hardware does this are from the port to the Zyxel
+EX3501-T0 by Mehmet Salih, and finding the interface by the source address from the
+port to the TP-Link EX530v by laserbirdx. The code is new: it goes through the
+bridge, takes frames in several buffers and is off by default.
+
+Tested on the QEMU twin only.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1860,6 +1860,66 @@ static bool airoha_qdma_should_check_ppe_skb(struct airoha_eth *eth,
+ 	       reason == AIROHA_PPE_CPU_REASON_FOE_UNHIT;
+ }
+ 
++/* A packet of a flow to a Wi-Fi station (en7523_wifi_cpu) that the PPE has already
++ * rewritten. It has no source port. Returns the interface it is for, NULL when
++ * nobody wants it any more.
++ */
++static struct net_device *airoha_qdma_en7523_wifi_dev(struct airoha_queue *q,
++						      struct airoha_queue_entry *e,
++						      u32 len)
++{
++	struct ethhdr *eh = e->buf;
++
++	if (len < ETH_HLEN || !q->qdma->eth->ppe)
++		return NULL;
++
++	return airoha_ppe_en7523_wifi_dev(q->qdma->eth->ppe, eh->h_source);
++}
++
++/* First buffer. The interface is looked up again when the packet is complete: that
++ * can be in a later poll.
++ */
++static bool airoha_qdma_en7523_wifi_first(struct airoha_queue *q,
++					  struct airoha_qdma_desc *desc,
++					  struct airoha_queue_entry *e, u32 len)
++{
++	struct net_device *netdev;
++
++	rcu_read_lock();
++	netdev = airoha_qdma_en7523_wifi_dev(q, e, len);
++	if (netdev)
++		q->skb = airoha_qdma_build_rx_skb(q, desc, e, netdev, false);
++	if (q->skb) {
++		q->wifi_ifindex = netdev->ifindex;
++		q->skb->dev = NULL;
++	}
++	rcu_read_unlock();
++
++	return q->skb;
++}
++
++static void airoha_qdma_en7523_wifi_xmit(struct airoha_queue *q)
++{
++	struct airoha_ppe *ppe = q->qdma->eth->ppe;
++	struct sk_buff *skb = q->skb;
++
++	q->skb = NULL;
++	rcu_read_lock();
++	skb->dev = dev_get_by_index_rcu(&init_net, q->wifi_ifindex);
++	if (skb->dev) {
++		/* eth_type_trans() has taken the header off */
++		skb_reset_network_header(skb);
++		__skb_push(skb, ETH_HLEN);
++		skb->pkt_type = PACKET_HOST;
++		atomic64_inc(&ppe->en7523_stats.wifi_cpu_xmit);
++		dev_queue_xmit(skb);
++	} else {
++		atomic64_inc(&ppe->en7523_stats.wifi_cpu_drop);
++		dev_kfree_skb(skb);
++	}
++	rcu_read_unlock();
++}
++
+ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ {
+ 	enum dma_data_direction dir = page_pool_get_dma_dir(q->page_pool);
+@@ -1872,7 +1932,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 		u32 hash, reason, msg0, msg1, desc_ctrl;
+ 		struct airoha_gdm_dev *dev;
+ 		struct net_device *netdev;
+-		bool xpon_oam;
++		bool xpon_oam, to_wifi;
+ 		int data_len, len;
+ 		struct page *page;
+ 
+@@ -1915,6 +1975,23 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 		xpon_oam = airoha_is(eth, en7523) &&
+ 			   (msg0 & EN7523_QDMA_ETH_RXMSG_OAM_MASK);
+ 
++		to_wifi = false;
++		if (airoha_is(eth, en7523) && !xpon_oam) {
++			msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
++			to_wifi = q->skb ? !!q->wifi_ifindex :
++				  FIELD_GET(EN7523_QDMA_ETH_RXMSG_CRSN_MASK,
++					    msg1) == CRSN_22;
++		}
++		if (to_wifi) {
++			if (q->skb)
++				goto add_frag;
++			if (!airoha_qdma_en7523_wifi_first(q, desc, e, len)) {
++				atomic64_inc(&eth->ppe->en7523_stats.wifi_cpu_drop);
++				goto free_frag;
++			}
++			goto last_frag;
++		}
++
+ 		/* GPON OAM descriptors are not required to carry an Ethernet
+ 		 * source port. Resolve them through the registered xPON GDM2
+ 		 * provider before applying the normal source-port decoder.
+@@ -1935,9 +2012,14 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 			q->skb = airoha_qdma_build_rx_skb(q, desc, e, netdev, xpon_oam);
+ 			if (!q->skb)
+ 				goto free_frag;
++			q->wifi_ifindex = 0;
+ 		} else { /* scattered frame */
+-			struct skb_shared_info *shinfo = skb_shinfo(q->skb);
+-			int nr_frags = shinfo->nr_frags;
++			struct skb_shared_info *shinfo;
++			int nr_frags;
++
++add_frag:
++			shinfo = skb_shinfo(q->skb);
++			nr_frags = shinfo->nr_frags;
+ 
+ 			if (nr_frags >= ARRAY_SIZE(shinfo->frags))
+ 				goto free_frag;
+@@ -1947,9 +2029,16 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ 					q->buf_size);
+ 		}
+ 
++last_frag:
+ 		if (FIELD_GET(QDMA_DESC_MORE_MASK, desc_ctrl))
+ 			continue;
+ 
++		if (to_wifi) {
++			airoha_qdma_en7523_wifi_xmit(q);
++			done++;
++			continue;
++		}
++
+ 		if (airoha_is(eth, en7523)) {
+ 			struct airoha_xpon_oam_handler *handler;
+ 
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -253,6 +253,7 @@ struct airoha_queue {
+ 	struct napi_struct napi;
+ 	struct page_pool *page_pool;
+ 	struct sk_buff *skb;
++	int wifi_ifindex;		/* skb was rewritten by the PPE */
+ 
+ 	struct list_head tx_list;
+ 
+@@ -827,7 +828,18 @@ enum en7523_ppe_fault {
+ 
+ #define EN7523_PPE_NUM_REGS	13
+ 
++#define AIROHA_EN7523_WIFI_DST		16
++
++/* who gets the packets the PPE has rewritten for Wi-Fi, by source address */
++struct airoha_en7523_wifi_dst {
++	struct rcu_head rcu;
++	int ifindex;
++	u8 addr[ETH_ALEN];
++};
++
+ struct airoha_ppe {
++	struct airoha_en7523_wifi_dst __rcu *en7523_wifi[AIROHA_EN7523_WIFI_DST];
++
+ 	struct airoha_ppe_dev dev;
+ 	struct airoha_eth *eth;
+ 
+@@ -907,6 +919,10 @@ struct airoha_ppe {
+ 		atomic64_t gpon_dir_reject;
+ 		atomic64_t ingress_reject;
+ 		atomic64_t ingress_mismatch;
++		atomic64_t wifi_cpu_prepared;
++		atomic64_t wifi_cpu_reject;
++		atomic64_t wifi_cpu_xmit;
++		atomic64_t wifi_cpu_drop;
+ 		atomic64_t gpon_down_prepared;
+ 		atomic64_t gpon_revalidate_update;
+ 		atomic64_t gpon_revalidate_drop;
+@@ -1163,6 +1179,8 @@ bool airoha_ppe_en7523_sw_path(struct airoha_ppe *ppe);
+ const char *airoha_ppe_en7523_fault_name(enum en7523_ppe_fault why);
+ u32 airoha_ppe_en7523_retired_dirty(struct airoha_ppe *ppe);
+ void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid);
++struct net_device *airoha_ppe_en7523_wifi_dev(struct airoha_ppe *ppe,
++					      const u8 *addr);
+ void airoha_ppe_en7523_count_bound(struct airoha_ppe *ppe, u32 *by_ingress);
+ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up,
+ 			    u32 *unread);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -798,6 +798,144 @@ static int airoha_ppe_en7523_set_wdma(struct airoha_eth *eth,
+ 	return (info->wcid << 6) | info->bss;
+ }
+ 
++/* Wi-Fi without WED or NPU, off by default. The engine does the NAT, takes the
++ * VLAN tag and the PPPoE header off and writes the Ethernet header of the flow,
++ * then gives the packet to the CPU (CDM1, reason 0x16: hit bind, to the CPU). There
++ * airoha_eth sends it out of the bridge the access point is in, without GRO,
++ * routing and netfilter. The bridge looks the station up for every packet, so
++ * a station that moves to the other band takes its connections along.
++ */
++static unsigned int en7523_wifi_cpu;
++
++static int en7523_wifi_cpu_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int v;
++	int err;
++
++	err = kstrtouint(val, 0, &v);
++	if (err)
++		return err;
++	if (v > 1)
++		return -EINVAL;
++
++	WRITE_ONCE(en7523_wifi_cpu, v);
++
++	return v ? 0 : airoha_ppe_en7523_sync_flush();
++}
++
++static const struct kernel_param_ops en7523_wifi_cpu_ops = {
++	.set = en7523_wifi_cpu_set,
++	.get = param_get_uint,
++};
++module_param_cb(en7523_wifi_cpu, &en7523_wifi_cpu_ops, &en7523_wifi_cpu, 0644);
++MODULE_PARM_DESC(en7523_wifi_cpu,
++		 "EN7523: 1 = NAT of flows to Wi-Fi stations in the PPE, sent by the CPU (default 0)");
++
++static int airoha_ppe_en7523_lower_is_wifi(struct net_device *dev,
++					   struct netdev_nested_priv *priv)
++{
++	return !!dev->ieee80211_ptr;
++}
++
++/* The interface itself, or a bridge with an access point in it: without WED the
++ * forward path of a station ends at the bridge.
++ */
++static bool airoha_ppe_en7523_is_wifi(struct net_device *dev)
++{
++	struct netdev_nested_priv priv = {};
++	bool ret;
++
++	if (dev->ieee80211_ptr)
++		return true;
++	if (!netif_is_bridge_master(dev))
++		return false;
++
++	rcu_read_lock();
++	ret = netdev_walk_all_lower_dev_rcu(dev, airoha_ppe_en7523_lower_is_wifi,
++					    &priv);
++	rcu_read_unlock();
++
++	return ret;
++}
++
++/* The CPU finds the interface by the source address the engine has written: it is
++ * the interface's own. A slot is taken over only by the same interface or the same
++ * address; when all are used further interfaces stay on the usual path.
++ */
++static int airoha_ppe_en7523_wifi_add(struct airoha_ppe *ppe,
++				      struct net_device *dev, const u8 *addr)
++{
++	struct airoha_en7523_wifi_dst *d, *old, *free = NULL;
++	int i, ifindex, slot = -1;
++	struct net_device *br;
++	bool ok;
++
++	lockdep_assert_held(&flow_offload_mutex);
++
++	/* A flowtable that has the access point in it names the access point, but the
++	 * packets leave with the address of its bridge. Give them to the bridge: it
++	 * knows where the station is, also after it has moved to another one.
++	 */
++	rcu_read_lock();
++	br = netif_is_bridge_port(dev) ? netdev_master_upper_dev_get_rcu(dev) : NULL;
++	if (br && ether_addr_equal(br->dev_addr, addr))
++		dev = br;
++	ifindex = dev->ifindex;
++	ok = dev_net(dev) == &init_net && ether_addr_equal(dev->dev_addr, addr);
++	rcu_read_unlock();
++	if (!ok)
++		return -EOPNOTSUPP;
++
++	for (i = 0; i < ARRAY_SIZE(ppe->en7523_wifi); i++) {
++		old = rcu_dereference_protected(ppe->en7523_wifi[i],
++						lockdep_is_held(&flow_offload_mutex));
++		if (old && old->ifindex == ifindex &&
++		    ether_addr_equal(old->addr, addr))
++			return 0;
++		if (slot < 0 &&
++		    (!old || old->ifindex == ifindex ||
++		     ether_addr_equal(old->addr, addr))) {
++			slot = i;
++			free = old;
++		}
++	}
++	if (slot < 0)
++		return -ENOSPC;
++
++	d = kzalloc(sizeof(*d), GFP_KERNEL);
++	if (!d)
++		return -ENOMEM;
++	d->ifindex = ifindex;
++	ether_addr_copy(d->addr, addr);
++	rcu_assign_pointer(ppe->en7523_wifi[slot], d);
++	if (free)
++		kfree_rcu(free, rcu);
++
++	return 0;
++}
++
++/* RX path, rcu_read_lock held: who gets a packet the engine has rewritten? */
++struct net_device *airoha_ppe_en7523_wifi_dev(struct airoha_ppe *ppe,
++					      const u8 *addr)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ppe->en7523_wifi); i++) {
++		struct airoha_en7523_wifi_dst *d;
++		struct net_device *dev;
++
++		d = rcu_dereference(ppe->en7523_wifi[i]);
++		if (!d || !ether_addr_equal(d->addr, addr))
++			continue;
++		dev = dev_get_by_index_rcu(&init_net, d->ifindex);
++		if (dev && netif_running(dev) &&
++		    ether_addr_equal(dev->dev_addr, addr))
++			return dev;
++	}
++
++	return NULL;
++}
++
+ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
+ 					struct airoha_foe_entry *hwe,
+ 					struct net_device *netdev, int type,
+@@ -856,6 +994,24 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
+ 			struct airoha_gdm_port *port;
+ 			u8 pse_port, channel, priority;
+ 
++			if (airoha_is(eth, en7523) && READ_ONCE(en7523_wifi_cpu) &&
++			    dsa_port < 0 && airoha_ppe_en7523_is_wifi(netdev)) {
++				/* routed, untagged IPv4 only: an IPv6 entry
++				 * has no source address, only an index
++				 */
++				if (type != PPE_PKT_TYPE_IPV4_HNAPT ||
++				    data->vlan.num || data->pppoe.num ||
++				    airoha_ppe_en7523_wifi_add(eth->ppe, netdev,
++							       data->eth.h_source)) {
++					atomic64_inc(&eth->ppe->en7523_stats.wifi_cpu_reject);
++					return -EOPNOTSUPP;
++				}
++				val |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT,
++						  FE_PSE_PORT_CDM1);
++				atomic64_inc(&eth->ppe->en7523_stats.wifi_cpu_prepared);
++				goto gdm_done;
++			}
++
+ 			if (!airoha_is_valid_gdm_dev(eth, dev)) {
+ 				/* e.g. Wi-Fi without WED: the CPU path */
+ 				if (airoha_is(eth, en7523))
+@@ -1454,6 +1610,10 @@ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
+ 		return -EPERM;
+ 	}
+ 
++	airoha_ppe_en7523_entry_fields(e, &ib2, &data, &l2);
++	if (FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, *ib2) == FE_PSE_PORT_CDM1)
++		return READ_ONCE(en7523_wifi_cpu) ? 0 : -EPERM;
++
+ 	if (!airoha_ppe_en7523_is_gpon_egress(e))
+ 		return 0;
+ 
+@@ -1462,7 +1622,6 @@ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
+ 		return -EPERM;
+ 	}
+ 
+-	airoha_ppe_en7523_entry_fields(e, &ib2, &data, &l2);
+ 	xdev = airoha_ppe_en7523_xpon_dev(ppe->eth);
+ 	vlan_valid = FIELD_GET(AIROHA_FOE_IB1_BIND_VLAN_LAYER, e->ib1) > 0;
+ 	err = xdev ? airoha_eth_xpon_flow_tx_info(xdev, vlan_valid,
+@@ -2037,6 +2196,7 @@ airoha_ppe_foe_entry_match_skb_tuple(struct airoha_flow_table_entry *e,
+ static bool airoha_ppe_en7523_ingress_match(struct airoha_flow_table_entry *e,
+ 					    struct sk_buff *skb)
+ {
++	struct airoha_xpon_tx_info xi = {};
+ 	struct airoha_gdm_dev *dev;
+ 	bool gpon;
+ 
+@@ -2050,6 +2210,12 @@ static bool airoha_ppe_en7523_ingress_match(struct airoha_flow_table_entry *e,
+ 	if (!gpon)
+ 		return true;
+ 
++	/* both may have changed since the flow was set up */
++	if (!(READ_ONCE(en7523_gpon_dir) & BIT(1)) ||
++	    airoha_eth_xpon_flow_tx_info(dev, e->in_vlan >= 0,
++					 max(e->in_vlan, 0), &xi))
++		return false;
++
+ 	if (skb_vlan_tag_present(skb))
+ 		return e->in_vlan == skb_vlan_tag_get_id(skb);
+ 	if (skb->protocol == htons(ETH_P_8021Q)) {
+@@ -5229,6 +5395,7 @@ error_flow_table_destroy:
+ void airoha_ppe_deinit(struct airoha_eth *eth)
+ {
+ 	struct airoha_npu *npu;
++	int i;
+ 
+ 	mutex_lock(&flow_offload_mutex);
+ 
+@@ -5286,4 +5453,8 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 	rhashtable_destroy(&eth->ppe->l2_flows);
+ 	rhashtable_destroy(&eth->flow_table);
+ 	debugfs_remove(eth->ppe->debugfs_dir);
++
++	/* no NAPI any more */
++	for (i = 0; i < ARRAY_SIZE(eth->ppe->en7523_wifi); i++)
++		kfree(rcu_replace_pointer(eth->ppe->en7523_wifi[i], NULL, true));
+ }
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -409,6 +409,10 @@ static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
+ 	P(gpon_dir_reject);
+ 	P(ingress_reject);
+ 	P(ingress_mismatch);
++	P(wifi_cpu_prepared);
++	P(wifi_cpu_reject);
++	P(wifi_cpu_xmit);
++	P(wifi_cpu_drop);
+ 	P(gpon_down_prepared);
+ 	P(gpon_revalidate_update);
+ 	P(gpon_revalidate_drop);

@@ -4,8 +4,8 @@
 # after boot (also after power loss or a crash) and is only switched on at
 # runtime with: gw040ns-accel enable
 #
-# Only LAN->GPON (upstream) flows are offloaded. GPON->LAN (downstream) is
-# not supported because it would bypass the per-GEM VLAN isolation.
+# "enable" alone offloads LAN->GPON (upstream) only. GPON->LAN and Wi-Fi are
+# switches of their own, also for one boot only: gw040ns-accel set downstream on
 config accel 'main'
 	# Flow kinds offered to the PPE (maps to airoha_eth.en7523_offload)
 	option ipv4_tcp '1'

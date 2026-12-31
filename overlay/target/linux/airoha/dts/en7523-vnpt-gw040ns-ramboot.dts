@@ -32,6 +32,10 @@
 	status = "disabled";
 };
 
+&npu {
+	status = "disabled";
+};
+
 &wed0 {
 	status = "disabled";
 };

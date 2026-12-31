@@ -16,7 +16,7 @@ airoha_ppe_hw_init airoha_ppe_en7523_setup airoha_ppe_en7523_scan airoha_ppe_en7
 airoha_ppe_en7523_sw_path airoha_ppe_en7523_set_ingress airoha_ppe_en7523_ingress_hold
 airoha_ppe_en7523_ingress_release airoha_ppe_en7523_diag_path""".split()
 # parts of the driver that are not under test, provided by shim.h
-STUBS = """airoha_ppe_find_pending_flow_by_skb airoha_ppe_foe_flow_stats_update
+STUBS = """airoha_ppe_en7523_ingress_match airoha_ppe_find_pending_flow_by_skb airoha_ppe_foe_flow_stats_update
 airoha_ppe_foe_get_entry_hash airoha_ppe_get_timestamp airoha_ppe_foe_set_bridge_addrs
 airoha_ppe_foe_commit_subflow_entry airoha_ppe_foe_remove_l2_flow airoha_ppe_set_cpu_port
 airoha_ppe_set_mtu airoha_ppe_get_num_stats_entries""".split()
@@ -65,6 +65,7 @@ types = "\n".join([enum_with("FE_PSE_PORT_GDM1"), enum_with("AIROHA_FOE_STATE_BI
                       "airoha_foe_mac_info_common", "airoha_foe_mac_info", "airoha_foe_bridge",
                       "airoha_foe_ipv4_tuple", "airoha_foe_ipv4", "airoha_foe_ipv4_dslite",
                       "airoha_foe_ipv6", "airoha_foe_entry", "airoha_foe_stats64")] +
+                  [m[0] for m in re.finditer(r"^enum airoha_flow_ingress \{\n.*?^\};\n", hdr, re.M | re.S)] +
                   [enum_with("FLOW_TYPE_L4"), block(hdr, r"^struct airoha_flow_table_entry \{"),
                    block(hdr, r"^struct airoha_ppe \{")])
 if regs_used:

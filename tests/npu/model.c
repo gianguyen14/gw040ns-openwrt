@@ -9,6 +9,9 @@ int verbose, live_dma, live_pages, live_skbs, fail_pages = -1, dbg_mode;
 u64 now_us;
 struct regmap scu; struct platform_device the_pdev;
 void *mmio_base;
+int irqs_on, irq_flags;
+static int claim_err, claims;
+int airoha_eth_en7523_npu_claim(void) { if (!claim_err) claims++; return claim_err; }
 static struct device wifi;
 
 /* ---- the NPU ---- */
@@ -260,6 +263,24 @@ static void t_rx_fuzz(void)
 	en7523_npu_stop(npu);
 	CHECK(live_pages == pages && !live_skbs);
 }
+/* The node is enabled on every board: without the firmware the block is not touched */
+static void t_untouched(void)
+{
+	u32 *before = malloc(N_REG);
+
+	irqs_on = irq_flags = claims = 0;
+	fresh();
+	CHECK(irq_flags == IRQF_NO_AUTOEN && !irqs_on && !claims);
+	/* fresh() cleared the registers before the probe */
+	memset(before, 0, N_REG); CHECK(!memcmp(before, mmio_base, N_REG)); free(before);
+	/* TX ring 6 is not free: refused before the boot, a later attempt may work */
+	claim_err = -EBUSY;
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
+	CHECK(PTR_ERR(npu) == -EBUSY && !fw.cmds && !*R(REG_BOOT_CONFIG) && !*R(REG_BOOT_TRIGGER) && !live_pages);
+	claim_err = 0;
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
+	CHECK(!IS_ERR(npu) && claims == 1 && irqs_on == 2);
+}
 static void t_no_firmware(void)
 {
 	fresh(); have_fw = 0;
@@ -396,6 +417,7 @@ int main(int argc, char **argv)
 	static const struct { const char *n; void (*f)(void); } t[] = {
 		{ "start: commands and arguments as decoded", t_start }, { "receive: one buffer, several, ring wrap", t_rx },
 		{ "receive: bad lengths, missing parts, no memory", t_rx_bad }, { "receive: 200000 random descriptors", t_rx_fuzz },
+		{ "not touched before it is used, TX ring 6 checked", t_untouched },
 		{ "no firmware installed", t_no_firmware }, { "firmware does not come up", t_boot_timeout },
 		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop },
 		{ "counters and debugfs status", t_counters } };

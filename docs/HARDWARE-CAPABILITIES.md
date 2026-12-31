@@ -47,7 +47,7 @@ Consequences of the hardware, not of the driver:
 | TX interrupt moderation | `0x54`/`0x4c` 27:16 completions per interrupt, `0x60` 15:0 delay | threshold 1, delay not set | from the vendor module, unit of the delay unknown |
 | RX interrupt moderation | `0x210+q*0x20` 15:8 packets, 7:0 delay | off | from the vendor module, unit unknown |
 | RX ring empty | interrupt status `0x24` 31:16 | handled now | SOURCE-VERIFIED, MODEL-TESTED |
-| PPE | 512 flows in SRAM, 16K in DRAM | off by default, see PPE-TEST4.md | runs on the modem without bound flows |
+| PPE | 512 flows in SRAM, 16K in DRAM | off by default, see DP4-ACCELERATION.md | runs on the modem without bound flows |
 | WED, NPU | Wi-Fi offload | off by default | not run on the chip |
 | GPON | GEM, T-CONT, 8 queues per T-CONT, trTCM | used | O5 on the modem |
 

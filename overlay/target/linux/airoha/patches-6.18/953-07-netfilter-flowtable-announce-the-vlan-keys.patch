@@ -1,0 +1,38 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] netfilter: flowtable: announce the VLAN keys of a hardware flow
+
+nf_flow_rule_match() fills in the VLAN a flow comes in with, but does not set the bit
+of that key in used_keys. flow_rule_match_key() then says that there is none, and a
+driver that asks takes the flow for untagged. The EN7523 driver asks since 953-01
+and refused every flow from GPON for that reason, as the untagged service does not exist.
+
+Tested on the QEMU twin only.
+
+---
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -125,6 +125,7 @@
+ 		nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
+ 					tuple->encap[0].id,
+ 					tuple->encap[0].proto);
++		match->dissector.used_keys |= BIT_ULL(FLOW_DISSECTOR_KEY_VLAN);
+ 		vlan_encap = true;
+ 	}
+ 
+@@ -136,12 +137,16 @@
+ 			nf_flow_rule_vlan_match(&key->cvlan, &mask->cvlan,
+ 						tuple->encap[1].id,
+ 						tuple->encap[1].proto);
++			match->dissector.used_keys |=
++				BIT_ULL(FLOW_DISSECTOR_KEY_CVLAN);
+ 		} else {
+ 			NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_VLAN,
+ 					  vlan);
+ 			nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
+ 						tuple->encap[1].id,
+ 						tuple->encap[1].proto);
++			match->dissector.used_keys |=
++				BIT_ULL(FLOW_DISSECTOR_KEY_VLAN);
+ 		}
+ 	}
+ 

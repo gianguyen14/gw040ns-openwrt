@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp3, 950-40)
+# gw040ns-accel: manage the hardware acceleration of the EN7523
 #
 #   gw040ns-accel status [--json]   show switches, PPE state and counters
 #   gw040ns-accel enable [SECONDS]  runtime-only enable (after safety pre-checks). It
@@ -10,6 +10,19 @@
 #   gw040ns-accel arm [SECONDS]     only set the time limit, before something else is
 #                                   switched on by hand (WED, NPU, LRO): everything
 #                                   goes back to software when it is over
+#   gw040ns-accel set NAME on|off   one switch, for this boot only. "on" starts a time
+#                                   limit of 180 s if none runs. NAME is
+#                                     downstream  HW NAT also from GPON to the LAN
+#                                     wifi        HW NAT for downloads of Wi-Fi clients
+#                                     txfc        PSE holds the QDMA back, no drops
+#                                     pace        at most 1 Gbit/s to the switch
+#                                     coalesce    fewer interrupts under load
+#                                     lro         hardware receive merging, LAN port only
+#                                     wed         Wi-Fi transmit through the WED
+#                                     npu         Wi-Fi receive through the NPU, needs
+#                                                 its firmware
+#                                   downstream and wifi take effect with "enable" or at
+#                                   once when HW NAT runs; wed and npu restart the Wi-Fi
 #   gw040ns-accel keep              the trial is good: stay on until reboot
 #   gw040ns-accel disable           immediate, kernel-verified disable -> software path
 #   gw040ns-accel preflight         run the fail-closed enable checks only
@@ -28,7 +41,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp3	# test build, not a release
+BUILD=v1.3.0-exp-dp4	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -106,10 +119,99 @@ wifi_accel_off() {
 	[ "$wed" != 0 ] || [ "$npu" = Y ] || [ -e "$RUN/wifi" ] || return 0
 	mkdir -p "$RUN"; : > "$RUN/wifi"	# not done yet, also when somebody else wrote the 0
 	limit 30 rmmod mt7915e || { WHY="the Wi-Fi driver with WED/NPU cannot be unloaded"; return 1; }
+	rm -f "$RUN/set.wed" "$RUN/set.npu"
 	limit 60 modprobe mt7915e npu_enable=0 || { WHY="the Wi-Fi driver does not load again"; return 1; }
 	rm -f "$RUN/wifi"
 	limit 60 wifi up
 	log "Wi-Fi driver loaded again without WED and NPU"
+}
+
+# The switches of "set". Each has a file set.NAME while it is on.
+is_set() { [ -e "$RUN/set.$1" ]; }
+
+# zero PARAMETER [VALUE]: back to the default, checked. A kernel without it is fine.
+zero() {
+	[ -e "$PARAMS/$1" ] || return 0
+	case "$(rparam "$1")" in "${2:-0}"|N) return 0 ;; esac
+	echo "${2:-0}" 2>/dev/null > "$PARAMS/$1"
+	case "$(rparam "$1")" in "${2:-0}"|N) ;; *) WHY="$1 does not read back as ${2:-0}"; return 1 ;; esac
+}
+
+# After kernel_off: the engine is stopped and the table is empty
+knobs_off() {
+	krc=0
+	for k in en7523_wifi_cpu en7523_tx_fc en7523_lan_pace napi_defer_hard_irqs napi_gro_flush_timeout; do
+		zero "$k" || krc=1
+	done
+	zero en7523_gpon_dir 1 || krc=1
+	for k in downstream wifi ipv6 txfc pace coalesce lro; do rm -f "$RUN/set.$k"; done
+	return "$krc"
+}
+
+NPUFW=${GW040NS_ACCEL_NPUFW:-/lib/firmware/airoha}
+
+# The Wi-Fi driver takes WED and NPU only when it loads. The clients are gone for some
+# seconds, maybe also the one that asked for it: do not die with its connection.
+wifi_accel_load() {
+	trap '' HUP PIPE
+	w=0 n=0
+	is_set wed && w=1
+	is_set npu && n=1
+	wparam en7523_wed "$w" || { WHY="no WED in this kernel"; return 1; }
+	: > "$RUN/wifi"
+	limit 30 rmmod mt7915e || { WHY="the Wi-Fi driver cannot be unloaded"; return 1; }
+	limit 60 modprobe mt7915e npu_enable="$n" wed_enable="$w" || { WHY="the Wi-Fi driver does not load"; return 1; }
+	limit 60 wifi up
+	[ "$n" = 0 ] || npu_running || { WHY="the NPU did not start, see dmesg"; return 1; }
+}
+
+npu_running() {
+	ensure_debugfs
+	awk '$1 == "running" {r = $2} $1 == "dead" {d = $2} END {exit !(r == 1 && d == 0)}' \
+		"${GW040NS_ACCEL_NPUDBG:-/sys/kernel/debug/airoha_npu/status}" 2>/dev/null
+}
+
+do_set() {
+	name=$1
+	case "$2" in on) v=1 ;; off) v=0 ;; *) echo "usage: gw040ns-accel set NAME on|off" >&2; return 1 ;; esac
+	case "$name" in downstream|wifi|ipv6|txfc|pace|coalesce|lro|wed|npu) ;; *) echo "unknown switch '$name'" >&2; return 1 ;; esac
+	if [ "$name" = npu ] && [ "$v" = 1 ]; then
+		[ -s "$NPUFW/en7523_npu_rv32.bin" ] && [ -s "$NPUFW/en7523_npu_data.bin" ] ||
+			{ echo "no NPU firmware in $NPUFW" >&2; return 1; }
+	fi
+	mkdir -p "$RUN" || return 1
+	# first the way back
+	if [ "$v" = 1 ] && [ ! -e "$RUN/watch" ]; then
+		start_watch 180 || { log "set refused: the watcher does not run"; return 1; }
+	fi
+	if [ "$v" = 1 ]; then : > "$RUN/set.$name"; else rm -f "$RUN/set.$name"; fi
+	WHY='' src=0
+	case "$name" in
+	downstream) [ ! -e "$RUN/ppe" ] || wparam en7523_gpon_dir $((1 + v * 2)) || src=1 ;;
+	wifi) [ ! -e "$RUN/ppe" ] || wparam en7523_wifi_cpu "$v" || src=1 ;;
+	ipv6) [ ! -e "$RUN/ppe" ] || wparam en7523_offload "$(compute_mask)" || src=1 ;;
+	txfc) wparam en7523_tx_fc "$v" || src=1 ;;
+	pace) wparam en7523_lan_pace "$v" || src=1 ;;
+	coalesce) wparam napi_gro_flush_timeout $((v * 50000)) && wparam napi_defer_hard_irqs $((v * 2)) || src=1 ;;
+	lro)
+		if [ "$v" = 0 ]; then lro_off || src=1
+		else
+			# not eth1: its QDMA is also the one of OMCI, the driver refuses
+			"$ETHTOOL" -K eth0 rx-gro-hw on 2>/dev/null
+			"$ETHTOOL" -k eth0 2>/dev/null | grep -q '^rx-gro-hw: on' || { WHY="eth0 did not take it"; src=1; }
+		fi ;;
+	wed|npu) wifi_accel_load || src=1 ;;
+	esac
+	if [ "$src" != 0 ]; then
+		rollback "set $name $2 failed${WHY:+: $WHY}"
+		return 1
+	fi
+	# a flow is set up once: the ones that are there would stay as they are
+	case "$name" in downstream|wifi|ipv6|wed) [ ! -e "$RUN/ppe" ] || "$FWINIT" reload >/dev/null 2>&1 ;; esac
+	t=$(trial_left)
+	left="until reboot"
+	[ -z "$t" ] || left="$t s left, then software again"
+	log "$name $2, $left"
 }
 
 fw_hw() { uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0; }
@@ -134,6 +236,7 @@ compute_mask() {
 	[ "$(uget ipv4_udp)" = 1 ] && m=$((m | 2))
 	[ "$(uget ipv6_tcp)" = 1 ] && m=$((m | 4))
 	[ "$(uget ipv6_udp)" = 1 ] && m=$((m | 8))
+	is_set ipv6 && m=$((m | 12))
 	echo "$m"
 }
 
@@ -344,6 +447,7 @@ do_off() {
 		[ "$rc" = 0 ] && rc=1
 	fi
 	lro_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
+	knobs_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
 	wifi_accel_off || { log "FAIL-CLOSED: $WHY; reboot"; rc=2; }
 	# last: a watcher that is killed half way starts over
 	stop_watch
@@ -435,6 +539,9 @@ do_enable() {
 	# first the way back, then the switch
 	start_watch "$trial" || { log "enable refused: the watcher does not run"; return 1; }
 	wparam en7523_offload "$(compute_mask)" && wparam en7523_gpon_dir 1 || { stop_watch; return 1; }
+	dir=1
+	if is_set downstream; then dir=3; wparam en7523_gpon_dir "$dir" || { do_disable; return 1; }; fi
+	if is_set wifi; then wparam en7523_wifi_cpu 1 || { do_disable; return 1; }; fi
 	if ! wparam en7523_hw_offload 1; then
 		dbg_read fault_reason last_stale last_unreadable
 		log "kernel could not start the PPE (fault: ${DBG_fault_reason:-unknown} stale=${DBG_last_stale:-?} unreadable=${DBG_last_unreadable:-?})"
@@ -461,7 +568,7 @@ do_enable() {
 	: > "$RUN/ppe"
 	# the time counts from here, not from the checks before it
 	echo "$(($(awk '{print int($1)}' /proc/uptime) + trial))" > "$RUN/deadline"
-	log "EN7523 HW offload running (mask=$(rparam en7523_offload), upstream only), trial for $trial s"
+	log "EN7523 HW offload running (mask=$(rparam en7523_offload), $([ "$dir" = 3 ] && echo "both directions" || echo "upstream only")), trial for $trial s"
 	echo "Check the Internet and run 'gw040ns-accel validate' while traffic flows, then 'gw040ns-accel keep'."
 	echo "Without 'keep' it goes back to software after $trial s. It is always off after a reboot."
 }
@@ -508,12 +615,15 @@ do_status() {
 	echo "en7523_hw_offload: $(rparam en7523_hw_offload)"
 	echo "en7523_offload   : $(rparam en7523_offload)"
 	echo "en7523_gpon_dir  : $(rparam en7523_gpon_dir)"
+	on=
+	for k in downstream wifi ipv6 txfc pace coalesce lro wed npu; do is_set "$k" && on="$on $k"; done
+	echo "switches on      :${on:- none}"
 	echo "firewall offload : sw=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0) hw=$(fw_hw)"
 	t=$(trial_left)
 	[ -z "$t" ] || echo "trial            : $t s left, then software again ('gw040ns-accel keep' ends the trial)"
-	dbg_read bound bound_gpon_upstream running
+	dbg_read bound bound_gpon_upstream bound_gpon_downstream running
 	if [ "$DBG_running" != 1 ]; then echo "hardware NAT     : off, everything goes through the CPU"
-	elif [ "${DBG_bound_gpon_upstream:-0}" -gt 0 ] 2>/dev/null; then echo "hardware NAT     : $DBG_bound_gpon_upstream upstream flows bound"
+	elif [ "${DBG_bound_gpon_upstream:-0}" -gt 0 ] 2>/dev/null; then echo "hardware NAT     : $DBG_bound_gpon_upstream upstream flows bound, ${DBG_bound_gpon_downstream:-0} downstream"
 	else echo "hardware NAT     : on, but NO flow bound: nothing is forwarded in hardware, not proven to work"; fi
 	if [ -r "$DBG" ]; then
 		echo "--- $DBG"
@@ -561,7 +671,7 @@ do_validate() {
 		if ppe_running_soon; then run=1; ok "PPE engine running (engine=1 quiesced=0 fault=0)"; else run=0; bad "HW offload is on but $WHY"; fi
 		# One reading. Entries only count as flows of ours when the engine that
 		# would forward them runs and the last wipe left nothing behind.
-		dbg_read bound bound_gpon_upstream last_stale last_unreadable
+		dbg_read bound bound_gpon_upstream bound_gpon_downstream last_stale last_unreadable
 		b=$DBG_bound bu=$DBG_bound_gpon_upstream
 		case "$b" in ''|*[!0-9]*) bad "PPE 'bound' counter missing or not numeric ('$b')"; b= ;; esac
 		case "$bu" in ''|*[!0-9]*) bad "PPE 'bound_gpon_upstream' counter missing or not numeric ('$bu')"; bu= ;; esac
@@ -570,6 +680,8 @@ do_validate() {
 				bad "$b bound entries are not valid HW flows (running=$run last_stale=${DBG_last_stale:-missing} last_unreadable=${DBG_last_unreadable:-missing})"
 			elif [ "$b" = 0 ]; then
 				note "No bound HW flows: hardware NAT is NOT proven to work (needs routed traffic of a LAN client, not of the router itself; then re-run)"
+			elif [ "$(rparam en7523_gpon_dir)" = 3 ] && [ "${DBG_bound_gpon_downstream:-0}" -gt 0 ] 2>/dev/null; then
+				ok "Bound HW flows: $b (GPON upstream: $bu, downstream: $DBG_bound_gpon_downstream)"
 			elif [ "$bu" = 0 ]; then
 				bad "$b entries bound but none towards GPON: only LAN to GPON flows are offloaded, so these are not ours"
 			else
@@ -581,7 +693,10 @@ do_validate() {
 		''|*[!0-9]*) bad "gpon_revalidate_drop counter missing ('$rd')" ;;
 		*) note "GPON revalidate drops: $rd (service changed or not resolvable)" ;; esac
 		pr=$(dbg_get gpon_pcp_reject); lm=$(dbg_get gpon_lookup_miss)
-		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
+		if is_set wifi && [ "$run" = 1 ]; then
+			echo "  Wi-Fi through the PPE: prepared=$(dbg_get wifi_cpu_prepared) sent=$(dbg_get wifi_cpu_xmit) dropped=$(dbg_get wifi_cpu_drop) refused=$(dbg_get wifi_cpu_reject)"
+		fi
+		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) ingress_mismatch=$(dbg_get ingress_mismatch) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
 	fi
 
 	[ "$(dbg_get fault)" = 1 ] && bad "PPE fault latched: $(dbg_get fault_reason) (engine held off; reboot)"
@@ -628,6 +743,7 @@ case "$1" in
 	status) do_status "$2" ;;
 	enable) do_enable "$2" ;;
 	keep) do_keep ;;
+	set) do_set "$2" "$3" ;;
 	arm) do_arm "$2" ;;
 	watch) do_watch ;;
 	disable) do_disable ;;

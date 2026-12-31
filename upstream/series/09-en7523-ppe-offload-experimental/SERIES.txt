@@ -15,3 +15,8 @@
 950-53-airoha-ppe-en7523-wed-8-bit-station-number.patch
 950-90-airoha-ppe-en7523-sram-port-software-path.patch
 952-05-net-airoha-ppe-early-write-back.patch
+953-01-airoha-ppe-en7523-gpon-downstream.patch
+953-02-airoha-ppe-en7523-wifi-through-cpu-port.patch
+953-03-airoha-en7523-npu-hands-off-until-used.patch
+953-06-airoha-ppe-en7523-ipv6-source-address.patch
+953-07-netfilter-flowtable-announce-the-vlan-keys.patch

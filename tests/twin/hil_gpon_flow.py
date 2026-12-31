@@ -28,6 +28,7 @@ class Wan(threading.Thread):
         super().__init__(daemon=True)
         self.srv = socket.socket(socket.AF_UNIX); self.srv.bind(path); self.srv.listen(1)
         self.olt, self.seen, self.reply = olt, [], True
+        self.other = None                       # a test that wants to look first
         self.twin, self.omci = None, []         # to send as the OLT; what the ONU sent on the OMCC
 
     def run(self):
@@ -53,7 +54,9 @@ class Wan(threading.Thread):
                         break
                     f, whole, buf = buf[12:12 + n], buf[:12 + n], buf[12 + n:]
                     # VLAN, PPPoE session, IPv4, UDP
-                    if f[12:14] == b"\x81\0" and f[16:18] == b"\x88\x64" and f[24:26] == b"\0\x21" and f[35] == 17:
+                    if self.other and self.other(m0, m1, f):
+                        pass
+                    elif f[12:14] == b"\x81\0" and f[16:18] == b"\x88\x64" and f[24:26] == b"\0\x21" and f[35] == 17:
                         self.seen.append((m0, m1, f))
                         if self.reply:
                             ip = f[26:26 + struct.unpack("!H", f[28:30])[0]]
@@ -162,6 +165,26 @@ def bring_up(a, accel=True):
     return g, wan, olt, p, o5
 
 
+def session(g, ok, dial=True, devs="lan1, eth1"):
+    """PPPoE on VLAN 226, NAT and a flowtable with the offload flag, one client on lan1"""
+    ppp = ("ip link add link eth1 name eth1.226 type vlan id 226 2>/dev/null; ip link set eth1.226 up; "
+           "(pppd plugin pppoe.so eth1.226 user twin password twin noauth nodetach nodefaultroute noipdefault "
+           "lcp-echo-interval 0 >/tmp/ppp.log 2>&1 &); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "
+           "ip -4 addr show 2>/dev/null | grep -q 100.64.226.2 && break; sleep 1; done; echo UP=$(ip -4 addr show | grep -c 100.64.226.2)")
+    ok(not dial or "UP=1" in g.sh(ppp, 40), "no PPPoE session: " + g.buf[-300:])
+    rules = ("nft flush ruleset; printf 'table inet t {\n flowtable f { hook ingress priority 0; devices = { " + devs + " }; "
+             "flags offload; }\n chain c_forward { type filter hook forward priority 0; meta l4proto udp flow add @f; }\n "
+             "chain c_nat { type nat hook postrouting priority 100; ip saddr 192.168.50.0/24 masquerade; }\n }' | nft -f -; echo NFT=$?")
+    ok("NFT=0" in g.sh(rules), "nft: " + g.buf[-300:])
+    for _ in range(10):
+        g.put((b"\xff" * 6 + hf.CMAC + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 1) + hf.CMAC +
+               socket.inet_aton(hf.CIP) + b"\0" * 6 + socket.inet_aton("192.168.50.1")).ljust(60, b"\0"))
+        if g.pump(1, lambda: hf.CMAC in g.gw):
+            break
+    else:
+        raise SystemExit("FAIL: no ARP reply\n" + g.sh("ip addr; ip neigh; logread | tail -20"))
+
+
 def main():
     ap = argparse.ArgumentParser()
     for o in ("qemu", "olt", "kernel", "dtb", "nand"):
@@ -172,22 +195,7 @@ def main():
     ok = lambda c, w: hf.expect(errs, c, w)
     g, wan, olt, p, o5 = bring_up(a)
     try:
-        ppp = ("ip link add link eth1 name eth1.226 type vlan id 226 2>/dev/null; ip link set eth1.226 up; "
-               "(pppd plugin pppoe.so eth1.226 user twin password twin noauth nodetach nodefaultroute noipdefault "
-               "lcp-echo-interval 0 >/tmp/ppp.log 2>&1 &); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "
-               "ip -4 addr show 2>/dev/null | grep -q 100.64.226.2 && break; sleep 1; done; echo UP=$(ip -4 addr show | grep -c 100.64.226.2)")
-        ok("UP=1" in g.sh(ppp, 40), "no PPPoE session: " + g.buf[-300:])
-        rules = ("nft flush ruleset; printf 'table inet t {\n flowtable f { hook ingress priority 0; devices = { lan1, eth1 }; "
-                 "flags offload; }\n chain c_forward { type filter hook forward priority 0; meta l4proto udp flow add @f; }\n "
-                 "chain c_nat { type nat hook postrouting priority 100; ip saddr 192.168.50.0/24 masquerade; }\n }' | nft -f -; echo NFT=$?")
-        ok("NFT=0" in g.sh(rules), "nft: " + g.buf[-300:])
-        for _ in range(10):
-            g.put((b"\xff" * 6 + hf.CMAC + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 1) + hf.CMAC +
-                   socket.inet_aton(hf.CIP) + b"\0" * 6 + socket.inet_aton("192.168.50.1")).ljust(60, b"\0"))
-            if g.pump(1, lambda: hf.CMAC in g.gw):
-                break
-        else:
-            raise SystemExit("FAIL: no ARP reply\n" + g.sh("ip addr; ip neigh; logread | tail -20"))
+        session(g, ok)
 
         def shot(i=0, n=40):
             """one request; (frame on the GPON side or None, reply seen at the client)"""

@@ -1,0 +1,136 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: PSE flow control and pacing to the switch
+
+Two settings found by Benjamin Larsson, who has them on always and measured on a
+Genexis E650 (EN7523) that the drops in the switch are gone. Here they are switches,
+off by default: en7523_tx_fc and en7523_lan_pace. 0 puts the registers back.
+
+Not verified on this board.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2664,6 +2664,88 @@ int airoha_eth_en7523_npu_claim(void)
+ 	return 0;
+ }
+ 
++/* Two settings for EN7523 by Benjamin Larsson, measured on a Genexis E650. There
++ * they are always on; here they are switches, off by default, as nobody has
++ * tried them on this board. Both can be changed at any time, 0 puts back what was
++ * found.
++ *
++ * en7523_tx_fc: a QDMA channel waits while the PSE output queue that its FC mapping
++ * names is full. After reset channel n names queue n, but everything is sent to
++ * queue 0, so nothing ever waits and the PSE drops. Name queue 0 for all, and
++ * do not let the congestion control drop what waits instead.
++ *
++ * en7523_lan_pace: the switch never pauses the frame engine and drops bursts. Limit
++ * the port to the switch to 1 Gbit/s: 2500 bytes in 20 us. The limit is for all
++ * LAN ports together.
++ */
++static DEFINE_MUTEX(en7523_tune_lock);
++static bool en7523_tx_fc, en7523_lan_pace;
++static u32 en7523_fc_saved[2][4], en7523_shpr_saved;
++static bool en7523_tx_fc_on, en7523_lan_pace_on;
++
++static void airoha_en7523_tune(struct airoha_eth *eth)
++{
++	int i, j;
++
++	lockdep_assert_held(&en7523_tune_lock);
++
++	if (en7523_tx_fc != en7523_tx_fc_on) {
++		for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
++			for (j = 0; j < 4; j++) {
++				u32 reg = EN7523_QDMA_FC_MAPPING(i, j);
++
++				if (en7523_tx_fc)
++					en7523_fc_saved[i][j] = airoha_fe_rr(eth, reg);
++				/* output queue 0 of GDM1 or GDM2 */
++				airoha_fe_wr(eth, reg, !en7523_tx_fc ?
++					     en7523_fc_saved[i][j] :
++					     i ? 0x00400040 : 0x00200020);
++			}
++			if (en7523_tx_fc)
++				airoha_qdma_clear(&eth->qdma[i], REG_TXQ_CNGST_CFG,
++						  TXQ_CNGST_DROP_EN |
++						  TXQ_CNGST_DEI_DROP_EN);
++			else
++				airoha_qdma_set(&eth->qdma[i], REG_TXQ_CNGST_CFG,
++						TXQ_CNGST_DROP_EN |
++						TXQ_CNGST_DEI_DROP_EN);
++		}
++		en7523_tx_fc_on = en7523_tx_fc;
++	}
++
++	if (en7523_lan_pace != en7523_lan_pace_on) {
++		if (en7523_lan_pace)
++			en7523_shpr_saved = airoha_fe_rr(eth, REG_FE_CPORT_SHPR_CFG);
++		airoha_fe_wr(eth, REG_FE_CPORT_SHPR_CFG, en7523_lan_pace ?
++			     BIT(31) | (2500 << 8) | (1 << 1) : en7523_shpr_saved);
++		en7523_lan_pace_on = en7523_lan_pace;
++	}
++}
++
++static int airoha_en7523_tune_set(const char *val, const struct kernel_param *kp)
++{
++	struct airoha_eth *eth;
++	int err;
++
++	mutex_lock(&en7523_tune_lock);
++	err = param_set_bool(val, kp);
++	eth = READ_ONCE(airoha_en7523_eth);
++	if (!err && eth)
++		airoha_en7523_tune(eth);
++	mutex_unlock(&en7523_tune_lock);
++
++	return err;
++}
++
++static const struct kernel_param_ops airoha_en7523_tune_ops = {
++	.set = airoha_en7523_tune_set,
++	.get = param_get_bool,
++};
++module_param_cb(en7523_tx_fc, &airoha_en7523_tune_ops, &en7523_tx_fc, 0644);
++MODULE_PARM_DESC(en7523_tx_fc, "EXPERIMENTAL: 1 = the PSE holds the QDMA back instead of dropping (default 0)");
++module_param_cb(en7523_lan_pace, &airoha_en7523_tune_ops, &en7523_lan_pace, 0644);
++MODULE_PARM_DESC(en7523_lan_pace, "EXPERIMENTAL: 1 = at most 1 Gbit/s from the frame engine to the switch (default 0)");
++
+ static int airoha_qdma_init_tx_queue(struct airoha_queue *q,
+ 				     struct airoha_qdma *qdma, int size)
+ {
+@@ -6644,8 +6726,12 @@ static int airoha_register_gdm_devices(struct airoha_eth *eth)
+ 	}
+ 
+ 	set_bit(DEV_STATE_REGISTERED, &eth->state);
+-	if (airoha_is(eth, en7523))
++	if (airoha_is(eth, en7523)) {
++		mutex_lock(&en7523_tune_lock);
+ 		WRITE_ONCE(airoha_en7523_eth, eth);
++		airoha_en7523_tune(eth);
++		mutex_unlock(&en7523_tune_lock);
++	}
+ 
+ 	return 0;
+ }
+@@ -6835,7 +6921,9 @@ static void airoha_remove(struct platform_device *pdev)
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	mutex_lock(&en7523_tune_lock);
+ 	WRITE_ONCE(airoha_en7523_eth, NULL);
++	mutex_unlock(&en7523_tune_lock);
+ 	airoha_wed_exit();
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -230,6 +230,8 @@
+ #define EN7523_CDM2_EPON_HWF_CHN_MASK	GENMASK(7, 0)
+ 
+ #define REG_FE_CPORT_CFG		(GDM1_BASE + 0x40)
++#define REG_FE_CPORT_SHPR_CFG		(GDM1_BASE + 0x48)
++#define EN7523_QDMA_FC_MAPPING(_q, _n)	(0x01b0 + (_q) * 0x2000 + ((_n) << 2))
+ #define FE_CPORT_DIS_FE2GSW_CRC		BIT(31)
+ #define FE_CPORT_DIS_GSW2FE_CRC		BIT(30)
+ #define FE_CPORT_PAD			BIT(26)

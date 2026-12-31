@@ -30,7 +30,7 @@ modem), `DEFERRED`.
 | H-05 | P0 | Global `en7523_ppe` pointed at freed devm memory after a failed probe | VERIFIED-SRC | FIXED (exp4) |
 | H-06 | P0 | BUSY timeout was only counted, the engine restarted anyway | VERIFIED-SRC | FIXED (exp4), MODEL-TESTED |
 | H-07 | P0 | Userspace fail-open: missing debugfs / counters read as 0 or "ok"; `validate` exit code lost in a pipeline | VERIFIED-SRC | FIXED (exp4), tested |
-| H-08 | P1 | Downstream (GPON to LAN) and IPv6 not offloaded | design | DEFERRED |
+| H-08 | P1 | Downstream (GPON to LAN) and IPv6 not offloaded | design | FIXED (953-01, 953-06, 953-07), off by default; `MODEL-TESTED`, OPEN (silicon) |
 | H-09 | P1 | Egress fields vs stock: PCP, SHAPER, PSE_QOS, SP_TAG, TX magic | VERIFIED-STOCK-RE for the layout | OPEN (silicon) |
 | H-10 | P1 | QDMA1 back-pressure (58c59825) | VERIFIED-STOCK-RE (partial) | DEFERRED |
 | H-11 | P1 | IPv4 TCP/UDP checksum and NAT rewrite done by the PPE | INFERRED | BLOCKED |
@@ -247,10 +247,14 @@ netdev were already refused in exp2 and remain covered.
 
 ### H-08 Scope
 
-`en7523_gpon_dir` accepts only 0 and 1, and `replace()` offloads only flows
-that enter from a LAN GDM port. Downstream and IPv6 stay on the CPU path until
-the upstream path is verified on the modem. `b04cf6cb`'s 80-byte IPv6 layout
-does not apply (stock runs 64-byte entries).
+`en7523_gpon_dir` takes 0 to 3 now, bit 1 is GPON to LAN, the default is still 1. It was left
+out for fear of going around a check of the GEM port on receive. There is none: `950-30`
+chooses the GEM port for what is sent, and a received packet goes to an interface by its VLAN
+tag alone. What did matter is that the engine compares addresses and ports only. A flow is
+bound only for a packet of its own port and VLAN (`ingress_mismatch` counts the others).
+
+IPv6 uses the entries of 64 bytes of the stock driver. The 80-byte layout of other
+projects does not apply. The source address is a slot of the UPD memory (`953-06`).
 
 ### H-09 Egress fields against stock
 

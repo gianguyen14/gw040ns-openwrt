@@ -1,0 +1,60 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: software interrupt deferral for the QDMA
+
+napi_defer_hard_irqs and napi_gro_flush_timeout, both 0 by default. The attributes
+of the interfaces do not reach the NAPIs of the QDMA, they belong to a dummy device.
+After an idea of idiazraz for the GN630V. Here the values are limited, so that a
+wrong one cannot stop the polling for long.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -129,6 +129,30 @@ module_param(en7523_gpon_trtcm_kb_bucket, bool, 0600);
+ MODULE_PARM_DESC(en7523_gpon_trtcm_kb_bucket,
+ 		 "use 1024-byte unit shift for EN7523 QDMA egress trTCM bucket size (default 1)");
+ 
++/* Fewer interrupts under load, off by default: the kernel's own deferral
++ * (Documentation/networking/napi.rst) for the NAPIs of the QDMA. The attributes of
++ * an interface do not reach them, they belong to a dummy device. Needs both.
++ */
++static unsigned int napi_defer_hard_irqs;
++module_param(napi_defer_hard_irqs, uint, 0644);
++MODULE_PARM_DESC(napi_defer_hard_irqs,
++		 "empty QDMA polls before the interrupt is enabled again (default 0)");
++static unsigned long napi_gro_flush_timeout;
++module_param(napi_gro_flush_timeout, ulong, 0644);
++MODULE_PARM_DESC(napi_gro_flush_timeout,
++		 "ns between those polls (default 0, at most 1000000)");
++
++static bool airoha_napi_complete(struct napi_struct *napi, int done)
++{
++	unsigned long timeout = min(READ_ONCE(napi_gro_flush_timeout), 1000000UL);
++
++	WRITE_ONCE(napi->defer_hard_irqs, timeout ?
++		   min(READ_ONCE(napi_defer_hard_irqs), 1000U) : 0);
++	WRITE_ONCE(napi->gro_flush_timeout, timeout);
++
++	return napi_complete_done(napi, done);
++}
++
+ u32 airoha_rr(void __iomem *base, u32 offset)
+ {
+ 	return readl(base + offset);
+@@ -2170,7 +2194,7 @@ static int airoha_qdma_rx_napi_poll(struct napi_struct *napi, int budget)
+ 	if (unlikely(q->queued <= 1))
+ 		return budget;
+ 
+-	if (done < budget && napi_complete(napi)) {
++	if (done < budget && airoha_napi_complete(napi, done)) {
+ 		struct airoha_qdma *qdma = q->qdma;
+ 		int i, qid = q - &qdma->q_rx[0];
+ 		int intr_reg = qid < RX_DONE_HIGH_OFFSET ? QDMA_INT_REG_IDX1
+@@ -2612,7 +2636,7 @@ consume:
+ 				    xpon_batch_pkts);
+ 	}
+ 
+-	if (done < budget && napi_complete(napi) &&
++	if (done < budget && airoha_napi_complete(napi, done) &&
+ 	    !(id == AIROHA_EN7523_NPU_TX_IRQ && READ_ONCE(eth->npu_claimed) &&
+ 	      airoha_qdma_npu_txq(qdma)))
+ 		airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX0,

@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# gw040ns-wifi-check [SECONDS]: does the hardware do the NAT for Wi-Fi downloads, and does it
+# help? For boards that can only be reached over Wi-Fi: start it, and let a phone or
+# laptop on the Wi-Fi run a speed test or a big download until it says it is done.
+#
+# It measures SECONDS (45) in software, switches HW NAT on for downloads (GPON to Wi-Fi),
+# measures again and switches everything off. Nothing stays on and nothing is written
+# to flash; when the connection is lost or it is killed, the time limit of
+# gw040ns-accel ends the trial. The result is also in /tmp/wifi-check.txt.
+
+SEC=${1:-45}
+OUT=${GW040NS_WIFICHECK_OUT:-/tmp/wifi-check.txt}
+ACCEL=${GW040NS_WIFICHECK_ACCEL:-gw040ns-accel}
+NET=${GW040NS_WIFICHECK_NET:-/sys/class/net}
+STAT=${GW040NS_WIFICHECK_STAT:-/proc/stat}
+DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
+case "$SEC" in ''|*[!0-9]*) echo "SECONDS must be a number" >&2; exit 2 ;; esac
+[ "$SEC" -ge 5 ] && [ "$SEC" -le 600 ] || { echo "SECONDS must be 5 to 600" >&2; exit 2; }
+
+trap '' HUP PIPE
+trap 'exit 130' INT TERM
+: > "$OUT" || exit 1
+say() { echo "$*"; echo "$*" >> "$OUT"; }
+dbg() { awk -v k="$1" '$1 == k {v = $2} END {print v + 0}' "$DBG" 2>/dev/null || echo 0; }
+
+# what the access points have sent: kB and packets
+air() {
+	for d in "$NET"/*; do
+		[ -e "$d/phy80211" ] || continue
+		echo "$(cat "$d/statistics/tx_bytes") $(cat "$d/statistics/tx_packets") $(cat "$d/statistics/tx_dropped")"
+	done | awk '{b += $1 / 1024; p += $2; d += $3} END {printf "%d %d %d\n", b, p, d}'
+}
+# busy and all ticks of both CPUs
+cpu() { awk '$1 == "cpu" {print $2 + $3 + $4 + $7 + $8, $2 + $3 + $4 + $5 + $6 + $7 + $8; exit}' "$STAT"; }
+
+# measure NAME: sets kb pk dr top busy
+measure() {
+	set -- "$1" $(air) $(cpu)
+	name=$1 b0=$2 p0=$3 d0=$4 c0=$5 t0=$6 last=$2 top=0 n=0
+	while [ "$n" -lt "$SEC" ]; do
+		sleep 5; n=$((n + 5))
+		set -- $(air)
+		r=$((($1 - last) * 8 / 5120)); last=$1
+		[ "$r" -le "$top" ] || top=$r
+	done
+	set -- $(air) $(cpu)
+	kb=$(($1 - b0)) pk=$(($2 - p0)) dr=$(($3 - d0))
+	busy=$((100 * ($4 - c0) / ($5 - t0 + 1)))
+	say "$name: mean $((kb * 8 / 1024 / n)) Mbit/s, best 5 s $top Mbit/s, CPU $busy %, $pk packets sent, $dr dropped"
+}
+
+say "Wi-Fi download check, $(date). Keep a speed test or a download running on a Wi-Fi client."
+measure "software"
+s_kb=$kb s_busy=$busy
+
+if ! { "$ACCEL" set downstream on && "$ACCEL" set wifi on && "$ACCEL" enable $((SEC + 90)); } >> "$OUT" 2>&1; then
+	"$ACCEL" disable >> "$OUT" 2>&1
+	say "RESULT: HW NAT could not be switched on, software again. Why:"
+	tail -4 "$OUT"
+	exit 1
+fi
+trap '"$ACCEL" disable >> "$OUT" 2>&1; exit 130' INT TERM
+sleep 5
+x0=$(dbg wifi_cpu_xmit)
+measure "hardware"
+x=$(($(dbg wifi_cpu_xmit) - x0)) down=$(dbg bound_gpon_downstream) f=$(dbg fault) wd=$(dbg wifi_cpu_drop) mm=$(dbg ingress_mismatch)
+say "hardware: $x of $pk packets had their NAT done by the PPE; now $down downloads bound, $(dbg bound_gpon_upstream) uploads; dropped $wd, refused $(dbg wifi_cpu_reject), other ingress $mm"
+err=$(dmesg | grep -cE 'WARNING:|BUG:|Oops|NETDEV WATCHDOG|wipe not verified')
+if "$ACCEL" disable >> "$OUT" 2>&1; then off=1; say "HW NAT is off again, verified by the kernel"; else off=0; fi
+
+if [ "$off" = 0 ]; then say "RESULT: FAIL, the hardware could not be switched off cleanly: reboot"; exit 1
+elif [ "$f" != 0 ] || [ "$err" != 0 ]; then say "RESULT: FAIL, fault=$f, $err errors in the kernel log"; exit 1
+elif [ "$s_kb" -lt $((SEC * 128)) ] || [ "$kb" -lt 128 ]; then say "RESULT: NOTHING PROVEN, there was hardly any download on the Wi-Fi"; exit 1
+elif [ "$x" -lt $((pk / 2)) ]; then say "RESULT: NOT PROVEN, less than half of the packets went through the PPE"; exit 1
+fi
+say "RESULT: PASS, the PPE does the NAT of Wi-Fi downloads. CPU per 100 Mbit/s: $((s_busy * 100 * SEC * 128 / (s_kb + 1))) % in software, $((busy * 100 * SEC * 128 / (kb + 1))) % in hardware"

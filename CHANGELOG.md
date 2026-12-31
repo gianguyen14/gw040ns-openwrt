@@ -2,6 +2,18 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-dp4] - experimental, not run on hardware
+
+Every engine of the chip that the driver can reach, each with a switch of its own, all off at boot. Table of what is proven and how: [docs/DP4-ACCELERATION.md](docs/DP4-ACCELERATION.md).
+
+- **HW NAT for downloads (`953-01`, `953-07`):** GPON to LAN. The reason for refusing it so far was wrong: nothing about the GEM port is checked on receive in software either. A flow is bound only for packets of its own port and VLAN, which now goes for uploads too. The kernel did not tell the driver the VLAN of a flow; without that no download would have been offloaded.
+- **HW NAT for Wi-Fi downloads without WED (`953-02`):** the PPE rewrites the packet and hands it to the CPU, which only has to put it on the air. After the work of Mehmet Salih and laserbirdx on two other boards.
+- **IPv6 (`953-06`):** flows left with a wrong source MAC address.
+- **NPU (`953-03`):** the block is not touched before it is switched on, so its node is on in the device tree now. It takes over a TX ring only after a check that the ring is unused. The firmware is not included.
+- **QDMA (`953-04`, `953-05`):** flow control from the PSE, pacing to the switch, interrupt deferral.
+- **`gw040ns-accel set NAME on|off`** for each of them, under the same time limit; `disable`, the end of the trial and every boot put all of them back.
+- **`gw040ns-wifi-check`:** compares software and hardware over Wi-Fi alone, for modems without a cable nearby.
+
 ## [v1.3.0-dp3] - experimental, not run on hardware
 
 For testers. Built on rc3 with the PPE and datapath work since then. HW NAT, WED, NPU and LRO stay off; `gw040ns-accel enable` starts a trial that ends by itself.

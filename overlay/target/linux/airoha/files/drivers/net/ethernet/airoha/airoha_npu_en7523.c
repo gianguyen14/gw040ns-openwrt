@@ -183,6 +183,7 @@ struct en7523_npu {
 	struct npu_rx_ring ring[EN7523_NPU_BANDS];
 	bool irq_ok, running, enabled;
 	/* set once, never cleared: see the comment at the top */
+	bool irq_on;		/* the block has been touched */
 	bool used, dead;
 
 	const struct en7523_npu_ops *ops;
@@ -544,6 +545,10 @@ static int npu_boot(struct en7523_npu *npu)
 	if (err)
 		return err;
 
+	err = airoha_eth_en7523_npu_claim();
+	if (err)
+		return err;
+
 	/* From here on the cores may touch memory: no second attempt. */
 	npu->used = true;
 
@@ -634,6 +639,12 @@ struct en7523_npu *en7523_npu_start(struct device *dev,
 
 	npu->ops = ops;
 	npu->priv = priv;
+	/* first access to the block */
+	for (i = 0; !npu->irq_on && i < EN7523_NPU_BANDS; i++) {
+		npu_wr(npu, REG_RX_INT_EN(i), 0);
+		enable_irq(npu->ring[i].irq);
+	}
+	npu->irq_on = true;
 	for (i = 0; i < EN7523_NPU_BANDS; i++) {
 		err = npu_rx_ring_init(npu, i);
 		if (err)
@@ -846,6 +857,10 @@ static int npu_status_show(struct seq_file *m, void *v)
 	struct en7523_npu *npu = m->private;
 	int i;
 
+	if (!READ_ONCE(npu->irq_on)) {
+		seq_puts(m, "used 0\nrunning 0\nenabled 0\ndead 0\n");
+		return 0;
+	}
 	seq_printf(m, "used %d\nrunning %d\nenabled %d\ndead %d\nready_marker 0x%08x\n",
 		   READ_ONCE(npu->used), READ_ONCE(npu->running),
 		   READ_ONCE(npu->enabled), READ_ONCE(npu->dead),
@@ -932,10 +947,10 @@ static int en7523_npu_probe(struct platform_device *pdev)
 		r->npu = npu;
 		u64_stats_init(&r->syncp);
 		netif_napi_add(npu->napi_dev, &r->napi, npu_rx_poll);
-		npu_wr(npu, REG_RX_INT_EN(i), 0);
 		r->irq = platform_get_irq(pdev, i);
+		/* the block is left alone until the Wi-Fi driver asks for it */
 		err = r->irq < 0 ? r->irq :
-		      devm_request_irq(dev, r->irq, npu_rx_irq, 0,
+		      devm_request_irq(dev, r->irq, npu_rx_irq, IRQF_NO_AUTOEN,
 				       dev_name(dev), r);
 		if (err)
 			goto err_napi;
