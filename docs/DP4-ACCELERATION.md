@@ -118,5 +118,5 @@ otherwise: try `set npu on` before `set wed on`.
 | hurryman2212/airoha-npu-fdk | `2d13e291` | none stated | AN7581 | nothing, other chip |
 | hd929/vgp-42x6v1-openwrt-gpon | `034b5e1b` | none stated | vGP-42X6V1 | nothing, read only |
 
-The bill of materials is the package manifest, `sources.sha256` and `BUILDINFO` in the
-release.
+The bill of materials is `gw040ns-v1.3.0-dp4-sbom.spdx.json` in the release (SPDX 2.3, made by
+`scripts/sbom.py`); the hashes of every source archive are in `sources.sha256` of the build evidence.
