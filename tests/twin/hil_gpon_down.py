@@ -108,7 +108,7 @@ def main():
 
         # an egress map: the CPU path sends with PCP 5 and the PPE cannot
         if "olt_mapper" in a.olt:
-            gem = lambda: wan.seen[-1][0] >> 16
+            gem = lambda cpu=False: wan.seen[-1][0] >> (14 if cpu else 16) & 0xffff     # the model puts it elsewhere for the PPE
             shot(1); ok(gem() == 257, "802.1p mapper, priority 0: GEM %d" % gem())
             def emap(prio):
                 g.sh("ip link set eth1.226 type vlan egress-qos-map 0:%d 2>/dev/null || vconfig set_egress_map eth1.226 0 %d" % (prio, prio))
@@ -117,7 +117,7 @@ def main():
             ok(par("en7523_gpon_dir", 1) and par("en7523_gpon_dir", 3), "table emptied")
             gf.session(g, bad, dial=False); x = g.stats(); r = [shot(i) for i in range(12)]; st = g.stats()
             ok(all(r) and not st["bound"], "with the map every answer comes over the CPU path")
-            ok(gem() == 300, "and the CPU path uses the GEM port of priority 5: GEM %d" % gem())
+            ok(gem(True) == 300, "and the CPU path uses the GEM port of priority 5: GEM %d" % gem(True))
             ok(st["gpon_pcp_reject"] > x["gpon_pcp_reject"] and st["gpon_down_reject"] > x["gpon_down_reject"], "both directions refused and counted")
             ok(emap(0), "map removed"); gf.session(g, bad, dial=False)
             ok(bound() and shot(2) and gem() == 257, "bound again, GEM %d" % gem())
