@@ -61,8 +61,12 @@ try:
     g.sh("wifi down; killall hostapd wpad wpa_supplicant; sleep 1; for i in $(iw dev | awk '$1==\"Interface\"{print $2}'); do iw dev $i del; done")
     g.sh("iw phy %s interface add ap0 type __ap; printf 'interface=ap0\\nbridge=br-lan\\nssid=twin0\\nhw_mode=g\\nchannel=1\\n' > /tmp/h0; hostapd -B /tmp/h0" % phys[0])
     g.sh("(/tmp/wsta hold > /tmp/pid &) ; sleep 1; S=$(sed -n 's/PID=//p' /tmp/pid); iw phy %s interface add wsta type managed; iw phy %s set netns $S" % (phys[1], phys[1]))
-    g.sh("N='/tmp/wsta in '$S; $N ip link set lo up; $N ip link set wsta up; $N ip addr add 192.168.50.3/24 dev wsta; $N ip route add default via 192.168.50.1; "
-         "$N iw dev wsta connect -w twin0; sleep 1", 40)
+    g.sh("N='/tmp/wsta in '$S; $N ip link set lo up; $N ip link set wsta up; $N ip addr add 192.168.50.3/24 dev wsta; $N ip route add default via 192.168.50.1")
+    for n in range(1, 6):       # like a real client: scan again when the access point was not heard
+        t = g.sh("$N iw dev wsta disconnect; $N iw dev wsta connect -w twin0; sleep 1", 40)
+        if "twin0" in g.sh("$N iw dev wsta link"):
+            break
+        print("  note: try %d to join: %s" % (n, " ".join(t.split())[-160:]))
     for _ in range(40):
         if "UP=1" in g.sh("echo UP=$(ip -4 addr show pppoe-wan 2>/dev/null | grep -c %s)" % gf.WAN):
             break

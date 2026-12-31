@@ -115,8 +115,13 @@ def echo(n, size=0):
 
 
 def join(ssid):
-    g.sh("/tmp/wsta in $S iw dev wsta disconnect; /tmp/wsta in $S iw dev wsta connect -w %s; sleep 1" % ssid, 40)
-    return ssid in g.sh("/tmp/wsta in $S iw dev wsta link")
+    """like a real client: scan again when the access point was not heard"""
+    for n in range(1, 6):
+        t = g.sh("/tmp/wsta in $S iw dev wsta disconnect; /tmp/wsta in $S iw dev wsta connect -w %s; sleep 1" % ssid, 40)
+        if ssid in g.sh("/tmp/wsta in $S iw dev wsta link"):
+            return True
+        print("  note: try %d to join %s: %s" % (n, ssid, " ".join(t.split())[-160:]))
+    return False
 
 
 try:

@@ -45,7 +45,11 @@ MODEL-TESTED is never a statement about the chip, least of all about speed.
 | `tests/twin/hil_tune.py` | txfc, pace, coalesce, lro: only their own registers, all put back | registers read from outside the guest |
 
 The model of the switch is `tests/twin/qemu-switch.patch`, that of the PPE towards LAN and CPU
-`tests/twin/qemu-ppe-downstream.patch`; their assumptions are listed in them. The radios are simulated by
+`tests/twin/qemu-ppe-downstream.patch`; their assumptions are listed in them.
+Apply `qemu-ppe-learn.patch`, `qemu-switch.patch` and `qemu-ppe-downstream.patch` in this order.
+`hil_ppe_reboot.py --boot-en` needs the twin without any of the three: with them the boot takes
+longer than the time limit of the test, with the image of dp3 as well. The kernel reads the control
+register of the PPE over and over there; why is not known. The radios are simulated by
 `mac80211_hwsim`: nothing here says anything about mt76, the air or speed.
 
 Debug kernel: KASAN, lockdep, DMA-API, list, object and atomic-sleep checks, with the same

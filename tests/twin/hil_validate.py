@@ -32,9 +32,17 @@ try:
             g.sh("printf '%s' >> /tmp/v" % "".join(
                 chr(c) if chr(c).isalnum() and c < 128 or c in b" .:/=-" else "\\%03o" % c for c in raw[i:i + 100]))
         ok("V=%d " % len(raw) in g.sh("echo V=$(wc -c < /tmp/v) ."), "script not copied")
-    off = g.sh("cat %s/en7523_hw_offload %s/en7523_wed; uci get firewall.@defaults[0].flow_offloading_hw; "
-               "cat /proc/device-tree/soc*/npu@1e900000/status /proc/device-tree/npu@1e900000/status 2>/dev/null; echo" % (hf.P, hf.P))
-    ok(re.search(r"^N\s+0\s+0\s+disabled", off, re.M), "something experimental is on: " + off[-300:])
+    off = g.sh("cat %s/en7523_hw_offload %s/en7523_wed; uci get firewall.@defaults[0].flow_offloading_hw; echo" % (hf.P, hf.P))
+    ok(re.search(r"^N\s+0\s+0\s*$", off, re.M), "something experimental is on: " + off[-300:])
+    # The node of the NPU is on in the device tree since dp4. The driver says "used 0" and no more until its
+    # first access to the block; then there is a line ready_marker.
+    npu = g.sh("mount -t debugfs none /sys/kernel/debug 2>/dev/null; cat /sys/kernel/debug/airoha_npu/status")
+    ok(re.search(r"^used 0\s+running 0\s+enabled 0\s+dead 0\s", npu, re.M) and "ready_marker" not in npu, "the NPU was touched: " + npu[-300:])
+    irq = [l for l in g.sh("grep npu /proc/interrupts; echo").splitlines() if re.match(r"\s*\d+:", l)]
+    ok(irq and all(re.match(r"\s*\d+:(\s+0)+\s", l) for l in irq), "interrupts of the NPU: %s" % irq)
+    fw = g.sh("F=$( (ls /lib/firmware/airoha 2>/dev/null | grep -i npu; grep -rsE 'npu_enable=[1yY]' /etc/modules.d /etc/modprobe.d /etc/modules.conf; "
+              "grep -s Y /sys/module/mt7915e/parameters/npu_enable) | tee /tmp/npu | wc -l); echo F=$F; cat /tmp/npu")
+    ok(re.search(r"^F=0\s*$", fw, re.M), "NPU firmware or a setting that starts it is in the image: " + fw[-300:])
     t = g.sh(v, 60)
     print(t)
     # the optics of the twin have no temperature or power, nothing else may be reported
