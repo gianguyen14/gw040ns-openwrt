@@ -388,6 +388,7 @@ knobs_dev; air 100000000 1000; wc_run; is "  all through the PPE" "$(last)" "0 R
 is "  order" "$(tr '\n' ',' < "$D/acalls")" "set downstream on,set wifi on,enable 100,disable,"
 is "  100 MB in 5 s" "$(echo "$out" | grep -c '^software: mean 15[0-9] Mbit/s')" 1
 knobs_dev; air 100000000 100; wc_run; is "  a tenth of the packets" "$(last)" "1 RESULT: NOT PROVEN disable"
+is "  and what the driver counted" "$(echo "$out" | grep -c '^RESULT: NOT PROVEN.*The driver counted: ')" 1
 knobs_dev; air 1000 0; wc_run; is "  nobody downloads" "$(last)" "1 RESULT: NOTHING PROVEN disable"
 knobs_dev; air 100000000 1000; touch "$D/refuse"; wc_run; is "  HW NAT refused" "$(last)" "1 RESULT: HW NAT disable"
 knobs_dev; air 100000000 1000; sed -i 's/^fault 0/fault 1/' "$D/dbg"; wc_run; is "  PPE fault" "$(last)" "1 RESULT: FAIL disable"

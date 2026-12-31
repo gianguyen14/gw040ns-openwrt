@@ -1,0 +1,137 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: ppe: EN7523: offload flows of an 802.1p mapper
+
+Many OLTs put an 802.1p mapper in front of the GEM ports, so that every service
+has a priority. All flows of such a VLAN were refused in both directions, because a
+flowtable entry has no priority: on a GW040-NS at a real provider not one flow
+was offloaded (gpon_pcp_reject 2182, nothing prepared).
+
+The PPE writes PCP 0, and so does the CPU path unless the VLAN device has an egress
+map. Without one take the service of PCP 0, which is what the CPU path finds for the
+same packet; with one refuse the flow as before.
+
+Count what was refused without a trace: gpon_down_reject and proto_reject.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4454,16 +4454,42 @@ found_rcu:
+ 	return fallback ? 0 : -ENOENT;
+ }
+ 
++/* Does the VLAN device send everything with PCP 0, whatever the priority of the
++ * packet? Must be callable in atomic context.
++ */
++static bool airoha_eth_xpon_vlan_pcp_zero(struct airoha_gdm_dev *dev, u16 vlan_id)
++{
++	struct net_device *vdev;
++	bool zero = false;
++	int prio;
++
++	rcu_read_lock();
++	vdev = __vlan_find_dev_deep_rcu(netdev_from_priv(dev),
++					htons(ETH_P_8021Q), vlan_id);
++	if (vdev && is_vlan_dev(vdev)) {
++		for (prio = 0; prio <= TC_PRIO_MAX; prio++)
++			if (vlan_dev_get_egress_qos_mask(vdev, prio) & VLAN_PRIO_MASK)
++				break;
++		zero = prio > TC_PRIO_MAX;
++	}
++	rcu_read_unlock();
++
++	return zero;
++}
++
+ /*
+  * EN7523 PPE offload (950-40): resolve the GEM/T-CONT/queue for a flow that
+- * egresses the GPON WAN. The CPU path classifies on the 802.1p PCP of every
+- * frame, but a flowtable entry carries no PCP, so any VLAN whose service
+- * selection depends on PCP is refused here and stays on the software path.
++ * egresses the GPON WAN. The PPE writes the VLAN tag with PCP 0. When the OLT
++ * selects the GEM port by PCP (802.1p mapper) the flow gets the service of PCP 0,
++ * the one airoha_eth_xpon_classify() finds for the same packet on the CPU path.
++ * That holds only while the VLAN device has no other priority to give: refuse
++ * the flow otherwise.
+  * Must be callable in atomic context (it is used under ppe_lock).
+  */
+ int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
+ 				 u16 vlan_id, struct airoha_xpon_tx_info *info)
+ {
++	bool by_pcp = false;
+ 	int i;
+ 
+ 	if (!dev || !info)
+@@ -4476,20 +4502,18 @@ int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
+ 		return -ENETDOWN;
+ 
+ 	spin_lock_bh(&dev->xpon_service_lock);
+-	for (i = 0; i < AIROHA_XPON_MAX_SERVICES; i++) {
++	for (i = 0; vlan_valid && !by_pcp && i < AIROHA_XPON_MAX_SERVICES; i++) {
+ 		const struct airoha_xpon_service_cfg *s = &dev->xpon_services[i];
+ 
+-		if (!s->valid || !s->pcp_valid)
+-			continue;
+-		if (!s->vlan_valid || (vlan_valid && s->vlan_id == vlan_id)) {
+-			spin_unlock_bh(&dev->xpon_service_lock);
+-			return -EPROTONOSUPPORT;
+-		}
++		by_pcp = s->valid && s->pcp_valid &&
++			 (!s->vlan_valid || s->vlan_id == vlan_id);
+ 	}
+ 	spin_unlock_bh(&dev->xpon_service_lock);
++	if (by_pcp && !airoha_eth_xpon_vlan_pcp_zero(dev, vlan_id))
++		return -EPROTONOSUPPORT;
+ 
+ 	return airoha_eth_xpon_lookup_service(dev, vlan_valid, vlan_id,
+-					     false, 0, info);
++					      vlan_valid, 0, info);
+ }
+ 
+ /* a port of this driver: netdev_priv() is a struct airoha_gdm_dev */
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -921,6 +921,8 @@ struct airoha_ppe {
+ 		atomic64_t gpon_pcp_reject;
+ 		atomic64_t gpon_dir_reject;
+ 		atomic64_t ingress_reject;
++		atomic64_t gpon_down_reject;	/* no usable service */
++		atomic64_t proto_reject;	/* family or protocol off */
+ 		atomic64_t ingress_mismatch;
+ 		atomic64_t wifi_cpu_prepared;
+ 		atomic64_t wifi_cpu_reject;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2638,10 +2638,13 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 			airoha_get_dsa_port(&ndev);
+ 			refuse = !airoha_eth_netdev_is_lan_gdm(eth, ndev);
+ 			if (refuse && (READ_ONCE(en7523_gpon_dir) & BIT(1)) &&
+-			    airoha_eth_is_gdm_netdev(ndev))
++			    airoha_eth_is_gdm_netdev(ndev)) {
+ 				refuse = airoha_ppe_en7523_from_gpon(rule,
+ 								     netdev_priv(ndev),
+ 								     &in_vlan);
++				if (refuse)
++					atomic64_inc(&eth->ppe->en7523_stats.gpon_down_reject);
++			}
+ 			if (!refuse && !airoha_eth_netdev_is_lan_gdm(eth, ndev))
+ 				ingress = AIROHA_FLOW_FROM_GPON;
+ 		}
+@@ -2683,6 +2686,7 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 			   (l4proto != IPPROTO_TCP && l4proto != IPPROTO_UDP) ||
+ 			   !(READ_ONCE(en7523_offload) &
+ 			     BIT(ipv6 * 2 + (l4proto == IPPROTO_UDP)))) {
++			atomic64_inc(&eth->ppe->en7523_stats.proto_reject);
+ 			return -EOPNOTSUPP;
+ 		}
+ 	}
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -408,6 +408,8 @@ static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
+ 	P(gpon_pcp_reject);
+ 	P(gpon_dir_reject);
+ 	P(ingress_reject);
++	P(gpon_down_reject);
++	P(proto_reject);
+ 	P(ingress_mismatch);
+ 	P(wifi_cpu_prepared);
+ 	P(wifi_cpu_reject);

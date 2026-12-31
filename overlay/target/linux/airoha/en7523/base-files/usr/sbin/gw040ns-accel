@@ -41,7 +41,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4	# test build, not a release
+BUILD=v1.3.0-exp-dp4.1	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -696,7 +696,7 @@ do_validate() {
 		if is_set wifi && [ "$run" = 1 ]; then
 			echo "  Wi-Fi through the PPE: prepared=$(dbg_get wifi_cpu_prepared) sent=$(dbg_get wifi_cpu_xmit) dropped=$(dbg_get wifi_cpu_drop) refused=$(dbg_get wifi_cpu_reject)"
 		fi
-		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) ingress_mismatch=$(dbg_get ingress_mismatch) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
+		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gpon_down_reject=$(dbg_get gpon_down_reject) proto_reject=$(dbg_get proto_reject) ingress_mismatch=$(dbg_get ingress_mismatch) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
 	fi
 
 	[ "$(dbg_get fault)" = 1 ] && bad "PPE fault latched: $(dbg_get fault_reason) (engine held off; reboot)"

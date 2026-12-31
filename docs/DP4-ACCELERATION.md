@@ -4,6 +4,11 @@ DP4 connects every engine of the EN7523 that the driver can reach to a switch of
 own. All of them are **off after every boot**. Nothing in this table has been seen working on a
 GW040-NS yet, except where it says so.
 
+v1.3.0-dp4 on a modem (1 January 2027, Wi-Fi clients, a real provider): HW NAT started, ran under
+traffic and stopped, without a fault or a dropped packet. No flow was offloaded, because the OLT selects the
+GEM port by 802.1p priority and the driver refused that. dp4.1 changes this (`953-08`); it has not
+run on a modem.
+
 - **SOURCE-VERIFIED**: read in the vendor's module or a GPL driver for this chip, built, not run
 - **MODEL-TESTED**: the image of this release did it in the QEMU model
 - **SILICON-VERIFIED**: seen on a GW040-NS

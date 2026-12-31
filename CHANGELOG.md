@@ -2,7 +2,13 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
-## [v1.3.0-dp4] - experimental, not run on hardware
+## [v1.3.0-dp4.1] - experimental
+
+- **No flow was offloaded on a real line (`953-08`):** the OLT of the provider chooses the GEM port by 802.1p priority, and the driver refused every flow of such a VLAN. The PPE sends with priority 0, as the CPU path does, so it now uses the service of priority 0. A VLAN device with an egress map is still refused.
+- **`gw040ns-wifi-check`** says why nothing went through the PPE.
+- **Tests:** `olt_mapper.py`, an OLT with an 802.1p mapper. The simulated OLT had one GEM port for everything, which is why dp4 passed.
+
+## [v1.3.0-dp4] - experimental, on a modem HW NAT started and stopped cleanly but offloaded nothing
 
 Every engine of the chip that the driver can reach, each with a switch of its own, all off at boot. Table of what is proven and how: [docs/DP4-ACCELERATION.md](docs/DP4-ACCELERATION.md).
 

@@ -63,15 +63,19 @@ fi
 trap '"$ACCEL" disable >> "$OUT" 2>&1; exit 130' INT TERM
 sleep 5
 x0=$(dbg wifi_cpu_xmit)
+WHYNOT="gpon_down_prepared gpon_down_reject gpon_pcp_reject gpon_lookup_miss proto_reject ingress_reject wifi_cpu_prepared wifi_cpu_reject ingress_mismatch commit_gated commit_quiesced"
+for k in $WHYNOT; do eval "o_$k=$(dbg "$k")"; done
 measure "hardware"
 x=$(($(dbg wifi_cpu_xmit) - x0)) down=$(dbg bound_gpon_downstream) f=$(dbg fault) wd=$(dbg wifi_cpu_drop) mm=$(dbg ingress_mismatch)
 say "hardware: $x of $pk packets had their NAT done by the PPE; now $down downloads bound, $(dbg bound_gpon_upstream) uploads; dropped $wd, refused $(dbg wifi_cpu_reject), other ingress $mm"
+why=
+for k in $WHYNOT; do eval "v=\$(($(dbg "$k") - o_$k))"; [ "$v" = 0 ] || why="$why $k=$v"; done
 err=$(dmesg | grep -cE 'WARNING:|BUG:|Oops|NETDEV WATCHDOG|wipe not verified')
 if "$ACCEL" disable >> "$OUT" 2>&1; then off=1; say "HW NAT is off again, verified by the kernel"; else off=0; fi
 
 if [ "$off" = 0 ]; then say "RESULT: FAIL, the hardware could not be switched off cleanly: reboot"; exit 1
 elif [ "$f" != 0 ] || [ "$err" != 0 ]; then say "RESULT: FAIL, fault=$f, $err errors in the kernel log"; exit 1
 elif [ "$s_kb" -lt $((SEC * 128)) ] || [ "$kb" -lt 128 ]; then say "RESULT: NOTHING PROVEN, there was hardly any download on the Wi-Fi"; exit 1
-elif [ "$x" -lt $((pk / 2)) ]; then say "RESULT: NOT PROVEN, less than half of the packets went through the PPE"; exit 1
+elif [ "$x" -lt $((pk / 2)) ]; then say "RESULT: NOT PROVEN, less than half of the packets went through the PPE. The driver counted:${why:- nothing, no flow reached it}"; exit 1
 fi
 say "RESULT: PASS, the PPE does the NAT of Wi-Fi downloads. CPU per 100 Mbit/s: $((s_busy * 100 * SEC * 128 / (s_kb + 1))) % in software, $((busy * 100 * SEC * 128 / (kb + 1))) % in hardware"

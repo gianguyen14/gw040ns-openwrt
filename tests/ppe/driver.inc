@@ -427,6 +427,8 @@ struct airoha_ppe {
 		atomic64_t gpon_pcp_reject;
 		atomic64_t gpon_dir_reject;
 		atomic64_t ingress_reject;
+		atomic64_t gpon_down_reject;	/* no usable service */
+		atomic64_t proto_reject;	/* family or protocol off */
 		atomic64_t ingress_mismatch;
 		atomic64_t wifi_cpu_prepared;
 		atomic64_t wifi_cpu_reject;
