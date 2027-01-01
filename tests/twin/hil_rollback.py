@@ -185,9 +185,10 @@ try:
 
     on("1 time"); back("1 time")
 
-    # the trial is started from a session of its own, which then dies like a closed SSH
-    g.sh("printf '#!/bin/sh\\nexport GW040NS_ACCEL_OMCICTL=/tmp/omcictl\\ngw040ns-accel enable 25 >/tmp/t.log 2>&1\\nsleep 1000\\n' > /tmp/t.sh; setsid sh /tmp/t.sh & sleep 1")
-    for _ in range(40):
+    # the trial is started from a session of its own, which then dies like a closed SSH.
+    # Refused for a moment of the simulated optics: again, as enable() does
+    g.sh("printf '#!/bin/sh\\nexport GW040NS_ACCEL_OMCICTL=/tmp/omcictl\\nfor i in 1 2 3 4 5 6 7 8; do gw040ns-accel enable 25 >/tmp/t.log 2>&1; grep -qE \"refused: (optical|EN7571|OMCI|omcictl|GPON)\" /tmp/t.log || break; sleep 3; done\\nsleep 1000\\n' > /tmp/t.sh; setsid sh /tmp/t.sh & sleep 1")
+    for _ in range(80):
         shot(0.5)
         if g.stats()["running"] == 1:
             break
