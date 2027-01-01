@@ -90,4 +90,16 @@ Open:
 Seen on a modem on 2027-01-01. WED and NPU started, the next step waited for a lock that the writer of the
 NPU log kept for almost five minutes, and gave up after four: everything goes back to software, and
 the NPU is used up for that boot. Without the NPU firmware nothing of this happens. Fixed in the branch and in the live patch;
-`tests/test_accel_preflight.sh` fails with the old script. Not confirmed on the modem yet.
+`tests/test_accel_preflight.sh` fails with the old script. Confirmed on the modem: with the patch the tick started all three.
+
+### All three on, same modem, one run
+
+| Best 3 s | Software | HW NAT, WED, NPU |
+|---|---|---|
+| Down | 494 Mbit/s, 80 % CPU | 582 Mbit/s, 71 % CPU |
+| Up | 219 Mbit/s, 63 % CPU | 281 Mbit/s, 85 % CPU |
+| Nothing going on | 8 to 10 % CPU | 24 to 31 % CPU |
+
+9 % of the bytes that came down went through PPPoE in Linux, the rest was forwarded by the PPE. Uploads are not: they
+cost as much CPU for each Mbit/s as before. No drops, no fault. The run began within the five minutes in which the NPU log is
+written every second, so the CPU numbers of the right column are probably too high. To be repeated after that.
