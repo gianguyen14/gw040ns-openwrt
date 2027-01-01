@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# HW NAT, WED and NPU follow "Hardware flow offloading" of the firewall page
+# (firewall.@defaults[0].flow_offloading_hw). Called by /etc/init.d/gw040ns-hwnat.
+#   gw040ns-hwnat ask    what the firewall configuration wants done: start, stop or nothing
+#   gw040ns-hwnat run    start all that this modem can do, and look after it
+#
+# gw040ns-accel writes that option back to 0 at every boot and when it stops, so what the
+# user wants is kept in gw040ns_accel.main.auto. $BOX says that the option shows it now:
+# only then does a 0 mean that the user took it away.
+# Without the NPU firmware, or when the Wi-Fi part fails, only HW NAT is started. A modem
+# that dies while this starts keeps $T: nothing is started until the user asks again.
+R=${ROOT:-} A=${ACCEL:-gw040ns-accel} U=${UNIT:-1}
+T=$R/etc/gw040ns-hwnat.tried BOX=$R/var/run/gw040ns-hwnat.box ON=$R/var/run/gw040ns-accel/ppe
+NPU=$R/sys/kernel/debug/airoha_npu/status F=$R/lib/firmware/airoha/en7523_npu
+export GW040NS_KEEP_AUTO=1	# a "disable" from here is not the user's
+say() { logger -t gw040ns-hwnat "$*"; echo "$*"; }
+val() { awk -v k="$1" '$1 == k {print $2}' "$NPU" 2>/dev/null; }
+rx() { echo $(($(val band0_rx_packets) + $(val band1_rx_packets))); }
+npu_ok() { [ "$(val running)" = 1 ] && [ "$(val dead)" = 0 ]; }
+hw() { [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = 1 ]; }
+auto() { uci -q set gw040ns_accel.main.auto="$1" && uci -q commit gw040ns_accel; }
+off() { rm -f "$BOX"; $A disable; }
+
+ask() {
+	if hw; then
+		# running already, by this or by hand
+		[ ! -e "$BOX" ] && [ ! -e "$ON" ] || return 0
+		auto 1; rm -f "$T"; : > "$BOX"; echo start
+	elif [ -e "$BOX" ]; then
+		auto 0; rm -f "$BOX"; echo stop
+	fi
+}
+
+run() {
+	if [ -e "$T" ]; then
+		say "the last start was cut off: all stays off until it is asked for again"
+		rm -f "$BOX"; return 0
+	fi
+	# asked for just now: LuCI has to confirm first, Wi-Fi goes away for some seconds
+	if [ -e "$BOX" ]; then sleep $((20 * U)); else sleep $((90 * U)); fi
+	n=0
+	until r=$($A preflight 2>&1); do
+		n=$((n + 1))
+		[ "$n" -lt 90 ] || { say "not ready: $r"; ! hw || off; return 0; }
+		sleep $((10 * U))
+	done
+	: > "$T"; sync
+	wed=0
+	if [ -s "${F}_rv32.bin" ] && [ -s "${F}_data.bin" ]; then
+		if [ "$(val used)" = 1 ]; then say "the NPU starts once for each boot: HW NAT only until the next one"
+		else
+			$A arm 900 && $A set wed on && sleep $((20 * U)) && npu_ok && wed=1
+			[ "$wed" = 1 ] || { say "no WED and NPU, HW NAT only"; $A disable || { say "not verified: nothing is started"; rm -f "$BOX"; return 1; }; }
+		fi
+	else say "no NPU firmware: HW NAT only"; fi
+	if [ "$wed" = 1 ]; then set -- wdma; else set -- wifi; fi
+	if ! { $A set downstream on && $A set "$1" on && $A enable 900; }; then
+		say "HW NAT refused: software"; off; rm -f "$T"; sync; return 1
+	fi
+	# it runs: the firewall page may say so. The boot script takes it back before the
+	# firewall starts, so a modem that dies now comes up in software
+	uci -q set firewall.@defaults[0].flow_offloading_hw=1; uci -q commit firewall; : > "$BOX"
+	a=$(rx 2>/dev/null); sleep $((600 * U)); b=$(rx 2>/dev/null)
+	# an access point that hears nobody must not stay
+	if [ "$wed" = 1 ] && { ! npu_ok || [ "$b" -le "$a" ]; }; then
+		say "nothing received through the NPU: back to software"; off; rm -f "$T"; sync; return 1
+	fi
+	if ! $A keep; then say "the trial had ended: software"; rm -f "$BOX" "$T"; sync; return 1; fi
+	say "on: HW NAT$([ "$wed" = 0 ] || echo ", WED, NPU")"
+	rm -f "$T"; sync
+	while :; do
+		[ -e "$ON" ] || { say "HW NAT was stopped: software"; rm -f "$BOX"; return 1; }
+		[ "$wed" = 0 ] || npu_ok || { say "the NPU stopped: back to software"; off; return 1; }
+		[ -z "$ONCE" ] || return 0
+		sleep 5
+	done
+}
+
+case "$1" in
+ask|run) "$1" ;;
+*) sed -n '3,6p' "$0"; exit 1 ;;
+esac

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+""""Hardware flow offloading" of the firewall switches acceleration, in the full image on the
+EN7523 QEMU twin, ONU in O5: the service of the image, procd and its trigger, fw4. The
+configuration is changed the way rpcd does it for LuCI (commit, then the event). The waits are
+cut to 0. No NPU firmware and no MT7916 here, so it is the HW NAT part. MODEL-TESTED only.
+
+usage: hil_hwnat.py --qemu QEMU --olt olt_sim.py --kernel Image --dtb DTB --nand NAND"""
+import argparse, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hil_flow as hf
+from hil_gpon_flow import bring_up
+
+ap = argparse.ArgumentParser()
+for o in ("qemu", "olt", "kernel", "dtb", "nand"):
+    ap.add_argument("--" + o, required=True)
+a = ap.parse_args(); a.one_port = True
+errs = []
+ok = lambda c, w: (print("  %s %s" % ("ok  " if c else "FAIL", w), flush=True), c or errs.append(w))
+g, wan, olt, p, o5 = bring_up(a, accel=False)
+HW = "firewall.@defaults[0].flow_offloading_hw"
+def box(v):
+    g.sh("uci set %s=%d; uci commit firewall; ubus call service event '{\"type\":\"config.change\",\"data\":{\"package\":\"firewall\"}}'" % (HW, v), 60)
+def state():
+    return g.val("echo $(cat %s/en7523_hw_offload) $(uci get %s) $(uci -q get gw040ns_accel.main.auto || echo -) $(nft list flowtables | grep -c 'flags offload')" % (hf.P, HW))
+def until(want, t=40):
+    for _ in range(t):
+        s = state()
+        if s == want: break
+        g.pump(2)
+    return s
+try:
+    # the twin has no optical alarms to read, and waits are for people
+    g.sh("O=$(command -v omcictl); cp $O /tmp/omci.real; printf '#!/bin/sh\\n/tmp/omci.real \"$@\" | sed \"s/bosa-alarms:.*/bosa-alarms: 0/\"\\n' > /tmp/omcictl; chmod +x /tmp/omcictl; mount --bind /tmp/omcictl $O")
+    ok("L=1" in g.sh("echo L=$(ls /etc/rc.d | grep -c S99gw040ns-hwnat)"), "the service is enabled in the image")
+    s = state(); ok(s == "N 0 - 0", "a new firmware is off: " + s)
+    ok(o5(), "O5")
+    # with the long waits: what the firewall does while the kernel still says no
+    box(1); s = until("N 1 1 0", 10); ok(s == "N 1 1 0", "asked for, not on yet: " + s)
+    ok("F=1 S=1" in g.sh("echo F=$(nft list table inet fw4 | grep -c 'chain forward {') S=$(nft list flowtables | grep -c 'flowtable ft')"), "the firewall stands meanwhile, with software offload")
+    box(0); s = until("N 0 0 0", 20); ok(s == "N 0 0 0", "taken back before it began: " + s)
+    g.sh("sed -i 's/UNIT:-1/UNIT:-0/' /usr/sbin/gw040ns-hwnat")
+    box(1); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "switched on in the firewall, HW NAT runs: " + s)
+    for _ in range(20):
+        t = g.sh("logread | grep gw040ns-hwnat | tail -5")
+        if "on: HW NAT" in t: break
+        g.pump(2)
+    ok("on: HW NAT" in t, "and is kept")
+    g.sh("uci set firewall.t=rule; uci set firewall.t.name=t; uci set firewall.t.src=lan; uci set firewall.t.proto=tcp; uci set firewall.t.dest_port=9; uci set firewall.t.target=DROP")
+    box(1); g.pump(8); s = state(); ok(s == "Y 1 1 1", "another change of the firewall leaves it on: " + s)
+    box(0); s = until("N 0 0 0"); ok(s == "N 0 0 0", "switched off in the firewall: " + s)
+    ok("V=1" in g.sh("echo V=$(logread | grep -c 'disabled and verified' | sed 's/^[1-9].*/1/')"), "the kernel verified it")
+    box(1); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "on again: the trigger survived: " + s)
+    # a boot: the option is taken back first, then the service starts by itself
+    g.sh("/etc/init.d/gw040ns-hwnat stop", 90); s = until("N 0 1 0"); ok(s == "N 0 1 0", "stopped as for a boot, the wish stays: " + s)
+    g.sh("/etc/init.d/gw040ns-accel start; /etc/init.d/gw040ns-hwnat start", 60); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "starts by itself and shows in the firewall: " + s)
+    g.sh("gw040ns-accel disable", 90); s = until("N 0 0 0"); ok(s == "N 0 0 0", "'disable' by hand also ends the wish: " + s)
+finally:
+    g.close(); olt.kill(); errs += hf.KLOG
+print("RESULT %s (MODEL-TESTED)" % ("FAIL" if errs else "PASS")); [print("  - " + e) for e in errs]
+sys.exit(1 if errs else 0)

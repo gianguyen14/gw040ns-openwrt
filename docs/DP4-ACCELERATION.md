@@ -39,6 +39,9 @@ without it, and how many of these packets the PPE handled was not recorded. Leav
 
 ## Capabilities
 
+Since v1.3.0 "Hardware flow offloading" on the firewall page starts HW NAT, and WED and NPU when
+their firmware is there (`gw040ns-hwnat`). The switches below are for trials by hand.
+
 | Function | Switch (`gw040ns-accel ...`) | State | Evidence, limits |
 |---|---|---|---|
 | PPE: start, stop, wipe, roll back | `enable`, `disable` | **SILICON-VERIFIED** | with up to 18 downloads bound at the end of a run of 45 s |

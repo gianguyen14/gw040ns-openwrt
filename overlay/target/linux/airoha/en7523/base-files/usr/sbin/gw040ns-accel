@@ -34,8 +34,9 @@
 #   gw040ns-accel validate          one-shot hardware validation (PASS/WARN/FAIL)
 #   gw040ns-accel apply boot        force everything off (init script, every boot)
 #
-# HW NAT is never persistent: every boot (power loss, crash, reboot) starts
-# with it off. The firewall flag for it is only staged in /tmp and never written
+# "Hardware flow offloading" on the firewall page starts all of it by itself and again
+# after a boot, see gw040ns-hwnat. Without that HW NAT is never persistent: every boot
+# (power loss, crash, reboot) starts with it off. The firewall flag for it is only staged in /tmp and never written
 # to flash. Disabling stops the PPE engine, wipes every hardware flow and puts the
 # PPE registers back before it returns (verified by the kernel). While HW NAT is on
 # a watcher checks the PPE and goes back to software when the kernel stopped it.
@@ -46,7 +47,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4.5.1	# test build, not a release
+BUILD=v1.3.0
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -680,9 +681,9 @@ do_status() {
 		return 0
 	fi
 
-	echo "build            : $BUILD (experimental PPE test build, not a release)"
+	echo "build            : $BUILD (hardware acceleration is experimental)"
 	echo "available        : $([ -e "$PARAMS/en7523_hw_offload" ] && echo yes || echo no)"
-	echo "persistent       : no (always off after boot)"
+	echo "persistent       : $([ "$(uget auto)" = 1 ] && echo "yes (firewall page)" || echo "no (always off after boot)")"
 	echo "en7523_hw_offload: $(rparam en7523_hw_offload)"
 	echo "en7523_offload   : $(rparam en7523_offload)"
 	echo "en7523_gpon_dir  : $(rparam en7523_gpon_dir)"
@@ -817,7 +818,12 @@ case "$1" in
 	set) do_set "$2" "$3" ;;
 	arm) do_arm "$2" ;;
 	watch) do_watch ;;
-	disable) do_disable ;;
+	disable)
+		# by hand: also not again at the next boot
+		if [ -z "$GW040NS_KEEP_AUTO" ] && [ "$(uget auto)" = 1 ]; then
+			uci -q set gw040ns_accel.main.auto=0; uci -q commit gw040ns_accel
+		fi
+		do_disable ;;
 	validate) do_validate ;;
 	apply) do_apply "$2" ;;
 	preflight) r=$(preflight) && echo "preflight OK" || { echo "preflight FAILED: $r"; exit 1; } ;;

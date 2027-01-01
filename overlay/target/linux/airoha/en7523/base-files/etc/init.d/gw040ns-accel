@@ -2,7 +2,7 @@
 # Runs before the firewall (START=19) on every boot and forces EN7523 HW NAT
 # off: the kernel switch defaults to 0 and firewall flow_offloading_hw is
 # reset to 0, so HW NAT never comes back by itself after a reboot, a power
-# loss or a crash. Enable again at runtime with: gw040ns-accel enable
+# loss or a crash. gw040ns-hwnat starts it again later if the user asked for it
 
 START=18
 

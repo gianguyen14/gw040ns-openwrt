@@ -1,0 +1,8 @@
+#!/bin/sh
+# First boot of a firmware: hardware offload has to be asked for again. The service of the
+# dp4 test builds (scripts/accel-auto.sh) did the same and would start a second one.
+uci -q delete gw040ns_accel.main.auto && uci -q commit gw040ns_accel
+rm -f /etc/gw040ns-hwnat.tried /etc/rc.d/S99accel-auto /etc/init.d/accel-auto /etc/accel-auto.sh /etc/accel-auto.tried
+[ ! -e /etc/sysupgrade.conf ] || sed -i '/accel-auto/d' /etc/sysupgrade.conf
+/etc/init.d/gw040ns-hwnat enable 2>/dev/null
+exit 0

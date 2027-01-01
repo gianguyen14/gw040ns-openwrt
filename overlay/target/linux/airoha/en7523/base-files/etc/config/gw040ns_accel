@@ -1,8 +1,8 @@
 # EN7523 hardware acceleration (v1.3.0-exp1, patch 950-40). EXPERIMENTAL.
 #
-# There is deliberately NO persistent "enabled" option: HW NAT is always off
-# after boot (also after power loss or a crash) and is only switched on at
-# runtime with: gw040ns-accel enable
+# HW NAT, WED and NPU are off. "Hardware flow offloading" of the firewall page
+# switches them on, and again after every boot (option auto, written by gw040ns-hwnat).
+# By hand, for one boot only: gw040ns-accel enable
 #
 # "enable" alone offloads LAN->GPON (upstream) only. GPON->LAN and Wi-Fi are
 # switches of their own, also for one boot only: gw040ns-accel set downstream on
