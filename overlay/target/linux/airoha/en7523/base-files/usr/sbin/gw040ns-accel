@@ -623,7 +623,7 @@ do_status() {
 	[ -z "$t" ] || echo "trial            : $t s left, then software again ('gw040ns-accel keep' ends the trial)"
 	dbg_read bound bound_gpon_upstream bound_gpon_downstream running
 	if [ "$DBG_running" != 1 ]; then echo "hardware NAT     : off, everything goes through the CPU"
-	elif [ "${DBG_bound_gpon_upstream:-0}" -gt 0 ] 2>/dev/null; then echo "hardware NAT     : $DBG_bound_gpon_upstream upstream flows bound, ${DBG_bound_gpon_downstream:-0} downstream"
+	elif [ "$((${DBG_bound_gpon_upstream:-0} + ${DBG_bound_gpon_downstream:-0}))" -gt 0 ] 2>/dev/null; then echo "hardware NAT     : ${DBG_bound_gpon_upstream:-0} upstream flows bound, ${DBG_bound_gpon_downstream:-0} downstream"
 	else echo "hardware NAT     : on, but NO flow bound: nothing is forwarded in hardware, not proven to work"; fi
 	if [ -r "$DBG" ]; then
 		echo "--- $DBG"

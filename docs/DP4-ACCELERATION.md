@@ -20,7 +20,17 @@ v1.3.0-dp4.1 on the same modem and line, one run of `gw040ns-wifi-check`, 45 s e
 
 18 downloads were bound at the end and HW NAT went off cleanly. So the PPE does the NAT of Wi-Fi downloads on the
 chip. It does not show a gain: the load was not the same in both halves, and the CPU still hands every
-packet to the radio. Long runs, wired clients and top speed have not been tested.
+packet to the radio. Long runs and wired clients have not been tested.
+
+Then speed tests on a phone on the modem's own 5 GHz, samples of 5 s, those above 400 Mbit/s:
+
+| | Mbit/s to the phone | CPU busy | CPU per 100 Mbit/s |
+|---|---|---|---|
+| HW NAT on | 441, 466, 482 | 79, 83, 88 % | about 18 % |
+| HW NAT off | 478 | 79 % | 17 % |
+
+**For Wi-Fi clients HW NAT brings nothing so far**: same speed, no less CPU. There is only one fast sample
+without it, and how many of these packets the PPE handled was not recorded. Leave it off.
 
 - **SOURCE-VERIFIED**: read in the vendor's module or a GPL driver for this chip, built, not run
 - **MODEL-TESTED**: the image of this release did it in the QEMU model

@@ -348,6 +348,9 @@ is "  the first one started the time limit" "$([ -e "$D/run/watch" ] && [ -s "$D
 echeck "with both directions" 0 "both directions"
 is "  and Wi-Fi" "$(knobs)" "3 1 1 1 2 50000 "
 is "  status names them" "$(run status | grep -c '^switches on *: downstream wifi txfc pace coalesce lro$')" 1
+cp "$D/dbg" "$D/dbg.keep"; sed -i '/^running\|^bound/d' "$D/dbg"; printf 'running 1\nbound 12\nbound_gpon_upstream 0\nbound_gpon_downstream 12\n' >> "$D/dbg"
+is "  only downloads bound: status counts them" "$(run status | grep '^hardware NAT')" "hardware NAT     : 0 upstream flows bound, 12 downstream"
+sed -i 's/^bound_gpon_downstream 12/bound_gpon_downstream 0/' "$D/dbg"; is "  and none is none" "$(run status | grep -c 'NO flow bound')" 1; cp "$D/dbg.keep" "$D/dbg"
 run set wifi off >/dev/null; run set downstream off >/dev/null; is "  two off again while HW NAT runs" "$(knobs)" "1 0 1 1 2 50000 "
 run set ipv6 on >/dev/null; is "  IPv6 on while it runs" "$(cat "$D/params/en7523_offload")" 15
 run set ipv6 off >/dev/null; is "  and off" "$(cat "$D/params/en7523_offload")" 3
