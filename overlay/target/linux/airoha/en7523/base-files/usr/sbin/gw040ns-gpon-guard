@@ -63,16 +63,18 @@ activate_gpon_safely() {
 	fi
 
 	# Wait up to 20s for EN7571 calibration & OMCI daemon to settle
-	local tries=0
+	# The file reads as empty while the sensors are being read. The good answer that ends
+	# this loop counts; asked a second time, a busy moment would leave GPON off until a restart.
+	local tries=0 laser_ok=0
 	while [ "$tries" -lt 10 ]; do
 		if [ -r "$BOB_DIAG" ]; then
-			grep -q 'ready:.*1.*tx_fault=0' "$BOB_DIAG" 2>/dev/null && break
+			grep -q 'ready:.*1.*tx_fault=0' "$BOB_DIAG" 2>/dev/null && { laser_ok=1; break; }
 		fi
 		tries=$((tries + 1))
 		sleep 2
 	done
 
-	if [ -r "$BOB_DIAG" ] && ! grep -q 'ready:.*1.*tx_fault=0' "$BOB_DIAG" 2>/dev/null; then
+	if [ -r "$BOB_DIAG" ] && [ "$laser_ok" = 0 ]; then
 		logger -t gw040ns-gpon "EN7571 not ready or tx_fault=1; keeping 0x0408 disabled"
 		safe_mode=1
 		return 0

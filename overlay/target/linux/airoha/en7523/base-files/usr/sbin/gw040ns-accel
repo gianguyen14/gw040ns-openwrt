@@ -509,8 +509,9 @@ do_off() {
 		log "FAIL-CLOSED: $WHY. The firewall is set to software; reboot to be sure of the datapath."
 		rc=2
 	fi
-	# also when it is only staged: 0 must be what is on flash
-	if [ "$(fw_hw)" != 0 ]; then
+	# also when it is only staged: 0 must be what is on flash. Except when the user has just
+	# written the 0: a 1 is then a newer wish, and the kernel refuses flows until it is met
+	if [ -z "$GW040NS_KEEP_FW" ] && [ "$(fw_hw)" != 0 ]; then
 		set_fw 1 0
 		if [ "$(fw_hw)" != 0 ]; then
 			log "firewall flow_offloading_hw could not be reset"

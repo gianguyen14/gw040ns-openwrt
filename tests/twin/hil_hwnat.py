@@ -14,9 +14,13 @@ from hil_gpon_flow import bring_up
 ap = argparse.ArgumentParser()
 for o in ("qemu", "olt", "kernel", "dtb", "nand"):
     ap.add_argument("--" + o, required=True)
+ap.add_argument("--put", action="append", default=[], help="file of the overlay to replace in the running image first")
 a = ap.parse_args(); a.one_port = True
 errs = []
-ok = lambda c, w: (print("  %s %s" % ("ok  " if c else "FAIL", w), flush=True), c or errs.append(w))
+def ok(c, w):
+    print("  %s %s" % ("ok  " if c else "FAIL", w), flush=True)
+    if not c:
+        errs.append(w); print(g.sh("logread | grep -E 'hwnat|gw040ns-accel|procd' | tail -40"))
 g, wan, olt, p, o5 = bring_up(a, accel=False)
 HW = "firewall.@defaults[0].flow_offloading_hw"
 def box(v):
@@ -30,13 +34,26 @@ def until(want, t=40):
         g.pump(2)
     return s
 try:
+    for f in a.put:
+        raw = open(f, "rb").read(); n = f.split("/base-files")[1]; g.sh("rm -f /tmp/f")
+        for i in range(0, len(raw), 480):
+            g.sh("\n".join("printf '%s' >> /tmp/f" % "".join("\\%03o" % c for c in raw[j:j + 96]) for j in range(i, min(i + 480, len(raw)), 96)))
+        ok("S=%d" % len(raw) in g.sh("cat /tmp/f > %s; echo S=$(wc -c < %s)" % (n, n)), "replaced " + n)
+    if a.put: g.sh("/etc/init.d/gw040ns-hwnat start")
     # the twin has no optical alarms to read, and waits are for people
     g.sh("O=$(command -v omcictl); cp $O /tmp/omci.real; printf '#!/bin/sh\\n/tmp/omci.real \"$@\" | sed \"s/bosa-alarms:.*/bosa-alarms: 0/\"\\n' > /tmp/omcictl; chmod +x /tmp/omcictl; mount --bind /tmp/omcictl $O")
     ok("L=1" in g.sh("echo L=$(ls /etc/rc.d | grep -c S99gw040ns-hwnat)"), "the service is enabled in the image")
     s = state(); ok(s == "N 0 - 0", "a new firmware is off: " + s)
     ok(o5(), "O5")
     # with the long waits: what the firewall does while the kernel still says no
-    box(1); s = until("N 1 1 0", 10); ok(s == "N 1 1 0", "asked for, not on yet: " + s)
+    box(1)
+    for _ in range(10):
+        s = state()
+        if s.startswith("N 1 1"): break
+        g.pump(1)
+    # whether fw4 may set the flag depends on the devices that are up; the driver refuses each flow
+    ok(s.startswith("N 1 1"), "asked for, not on yet: " + s)
+    ok(g.stats()["running"] == 0 and g.stats()["bound"] == 0, "the PPE is off and has no flow")
     ok("F=1 S=1" in g.sh("echo F=$(nft list table inet fw4 | grep -c 'chain forward {') S=$(nft list flowtables | grep -c 'flowtable ft')"), "the firewall stands meanwhile, with software offload")
     box(0); s = until("N 0 0 0", 20); ok(s == "N 0 0 0", "taken back before it began: " + s)
     g.sh("sed -i 's/UNIT:-1/UNIT:-0/' /usr/sbin/gw040ns-hwnat")
@@ -59,6 +76,8 @@ try:
     box(1); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "and on once more: " + s)
     g.sh("touch /etc/gw040ns-hwnat.tried; ls /etc/rc.d/K01gw040ns-hwnat && /etc/init.d/gw040ns-hwnat shutdown", 60)
     ok("T=0" in g.sh("echo T=$(ls /etc | grep -c hwnat.tried)"), "a restart during the first minutes does not count as cut off")
+    # taken away and put back while the first is still at work: the last wish counts
+    box(0); g.pump(0.5); box(1); s = until("Y 1 1 1"); g.pump(15); s = state(); ok(s == "Y 1 1 1", "off and on again at once ends on: " + s)
     # a boot: the option is taken back first, then the service starts by itself
     g.sh("/etc/init.d/gw040ns-hwnat stop", 90); s = until("N 0 1 0"); ok(s == "N 0 1 0", "stopped as for a boot, the wish stays: " + s)
     g.sh("/etc/init.d/gw040ns-accel start; /etc/init.d/gw040ns-hwnat start", 60); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "starts by itself and shows in the firewall: " + s)
