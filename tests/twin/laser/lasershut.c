@@ -23,6 +23,10 @@
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 
+static bool fault;
+module_param(fault, bool, 0);
+MODULE_PARM_DESC(fault, "control: release the pin once after .shutdown, past the driver");
+
 static struct phy *phy;
 static struct gpio_chip *gc;
 static unsigned int pin, act_low;
@@ -65,8 +69,13 @@ static int spy_set(struct gpio_chip *c, unsigned int off, int val)
 
 static void ask(int who)
 {
+	/* looked at first: one that was granted just before .shutdown is right. If such a
+	 * one still reached the pin afterwards, "after" has it.
+	 */
+	bool gone = READ_ONCE(off_seen);
+
 	atomic_inc(&asked[who]);
-	if (!airoha_xpon_phy_set_tx_enable(phy, true) && READ_ONCE(off_seen))
+	if (!airoha_xpon_phy_set_tx_enable(phy, true) && gone)
 		atomic_inc(&granted[who]);
 }
 
@@ -101,6 +110,10 @@ static struct hrtimer hrt;
 static enum hrtimer_restart hrt_fn(struct hrtimer *t)
 {
 	ask(3);
+	if (fault && READ_ONCE(off_seen)) {
+		fault = false;
+		spy_set(gc, pin, act_low);	/* the level that on means */
+	}
 	hrtimer_forward_now(t, us_to_ktime(500));
 	return HRTIMER_RESTART;
 }

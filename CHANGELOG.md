@@ -7,6 +7,8 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 Not a stable release until C1 to C7 of docs/V1.3.0-CHECKLIST.md have passed on a modem.
 
 - **"Hardware flow offloading" on the firewall page switches HW NAT, WED and NPU on and off**, and they start again after every boot while it is ticked. Off in a new firmware, and off again after an upgrade. WED and NPU need the two firmware files of the vendor, which are not included; without them it is HW NAT only. The NPU starts once for each boot, so off and on again gives HW NAT only until the next one. Replaces `scripts/accel-auto.sh`, which an upgrade removes.
+- **GPON could stay off after a boot:** the guard read the laser state a second time after the good answer, and the file is empty while the sensors are being read. Since v1.2.0.
+- `gw040ns-accel` makes one change at a time: an "enable" that had begun can no longer undo a "disable".
 - After a tick it takes a few seconds to minutes, and Wi-Fi goes away for a moment. If the start fails the option goes back to off.
 
 - **On a modem: neither the storm meter nor STP stops a cable loop between two LAN ports.** The switch takes the limit of `gw040ns-storm` and the storm goes on; BPDUs do not get to the LAN ports. Details in docs/HARDWARE-CAPABILITIES.md. Both still to be fixed in the driver.

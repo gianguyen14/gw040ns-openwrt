@@ -16,6 +16,7 @@ ap = argparse.ArgumentParser()
 for o in ("qemu", "kernel", "dtb", "ko"): ap.add_argument("--" + o, required=True)
 ap.add_argument("--nand"); ap.add_argument("--machine", default="en7523-gw040ns,pdidr=2"); ap.add_argument("--rounds", type=int, default=2)
 ap.add_argument("--expect", choices=("off", "on"), default="off")
+ap.add_argument("--fault", action="store_true", help="with --expect on: the module releases the pin itself, so the test must see it")
 a = ap.parse_args(); a.one_port = True; bad = 0
 if a.nand: a.machine += ",nand-image=" + a.nand
 SPLAT = r"KASAN|BUG:|WARNING:|Oops|INFO: (possible|trying|suspicious|task)|Unable to handle|scheduling while atomic"
@@ -36,7 +37,7 @@ for n in range(a.rounds):
         b = open(a.ko, "rb").read(); g.sh("dmesg -n 1; rm -f /tmp/w.ko")
         for i in range(0, len(b), 48):
             g.sh("printf '%s' >> /tmp/w.ko" % "".join("\\x%02x" % c for c in b[i:i + 48]))
-        t = g.sh("mv /tmp/w.ko /lib/modules/$(uname -r)/lasershut.ko; insmod lasershut; echo RC=$?; dmesg | tail -4; wc -c /lib/modules/*/lasershut.ko")
+        t = g.sh("mv /tmp/w.ko /lib/modules/$(uname -r)/lasershut.ko; insmod lasershut%s; echo RC=$?; dmesg | tail -4; wc -c /lib/modules/*/lasershut.ko" % (" fault=1" if a.fault else ""))
         if "RC=0" not in t: raise SystemExit("FAIL: the module does not load: " + t)
         os.write(g.m, b"reboot\n")
         if not g.pump(90, lambda: "lasershut: DONE" in g.buf and "before=" in g.buf.split("DONE")[-1]):
