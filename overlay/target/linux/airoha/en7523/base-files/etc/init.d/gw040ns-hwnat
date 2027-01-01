@@ -4,7 +4,10 @@
 # firewall, and stops them when it is switched off. Off in a new firmware.
 
 START=99
+STOP=01
 USE_PROCD=1
+
+TRIED=/etc/gw040ns-hwnat.tried
 
 service_triggers() {
 	procd_add_reload_trigger firewall
@@ -20,7 +23,7 @@ start_service() {
 reload_service() {
 	case "$(/usr/sbin/gw040ns-hwnat ask)" in
 	start) procd_kill gw040ns-hwnat ;;
-	stop) procd_kill gw040ns-hwnat; GW040NS_KEEP_AUTO=1 gw040ns-accel disable ;;
+	stop) procd_kill gw040ns-hwnat; rm -f "$TRIED"; GW040NS_KEEP_AUTO=1 gw040ns-accel disable ;;
 	*) return 0 ;;
 	esac
 	# also without an instance: the trigger went with the service
@@ -29,6 +32,13 @@ reload_service() {
 
 stop_service() {
 	procd_kill gw040ns-hwnat
-	rm -f /var/run/gw040ns-hwnat.box
+	rm -f /var/run/gw040ns-hwnat.box "$TRIED"
 	GW040NS_KEEP_AUTO=1 gw040ns-accel disable
+}
+
+# An orderly restart during the first minutes is not a start that was cut off. Nothing is
+# switched off here: that loads the Wi-Fi driver again and only delays the restart.
+shutdown() {
+	procd_kill gw040ns-hwnat
+	rm -f "$TRIED"; sync
 }

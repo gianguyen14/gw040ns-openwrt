@@ -107,7 +107,7 @@ lro_off() {
 # kernel cannot be killed, but the rest of the rollback goes on.
 limit() {
 	lim=$1; shift
-	"$@" >/dev/null 2>&1 &
+	"$@" >/dev/null 2>&1 8>&- &
 	pid=$! i=0
 	while kill -0 "$pid" 2>/dev/null; do
 		[ "$i" -lt "$lim" ] || { kill -9 "$pid" 2>/dev/null; return 124; }
@@ -262,7 +262,7 @@ do_set() {
 			"$ETHTOOL" -k eth0 2>/dev/null | grep -q '^rx-gro-hw: on' || { WHY="eth0 did not take it"; src=1; }
 		fi ;;
 	wed|npu)
-		if [ "$v" = 1 ]; then npu_log >/dev/null & fi
+		if [ "$v" = 1 ]; then npu_log >/dev/null 8>&- & fi
 		wifi_accel_load || src=1 ;;
 	wdma) wparam en7523_wed $((1 + v)) || src=1 ;;
 	esac
@@ -487,7 +487,7 @@ start_watch() {
 	echo "$(($(awk '{print int($1)}' /proc/uptime) + $1))" > "$RUN/deadline"
 	: > "$RUN/watch"
 	rm -f "$RUN/alive"
-	"$WATCHINIT" restart >/dev/null 2>&1
+	"$WATCHINIT" restart >/dev/null 2>&1 8>&-
 	n=0
 	while [ ! -e "$RUN/alive" ]; do
 		n=$((n + 1))
@@ -810,6 +810,22 @@ do_validate() {
 	echo "================================================================"
 	[ "$fail" -eq 0 ]
 }
+
+# One change at a time. gw040ns-hwnat can be stopped while its "set" or "enable" still
+# works: a "disable" that overtakes it would be undone by what it had begun.
+one_at_a_time() {
+	exec 8> "$RUN.lock" || return 0
+	n=0
+	until flock -n 8; do
+		n=$((n + 1))
+		if [ "$n" -gt 240 ]; then
+			[ "$1" = disable ] && return 0	# the way back is never refused
+			echo "another gw040ns-accel does not finish" >&2; exit 1
+		fi
+		sleep 1
+	done
+}
+case "$1" in enable|keep|set|arm|disable) one_at_a_time "$1" ;; esac
 
 case "$1" in
 	status) do_status "$2" ;;

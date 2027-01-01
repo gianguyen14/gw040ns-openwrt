@@ -51,6 +51,14 @@ try:
     box(0); s = until("N 0 0 0"); ok(s == "N 0 0 0", "switched off in the firewall: " + s)
     ok("V=1" in g.sh("echo V=$(logread | grep -c 'disabled and verified' | sed 's/^[1-9].*/1/')"), "the kernel verified it")
     box(1); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "on again: the trigger survived: " + s)
+    # quickly on, off, on, off: nothing that had begun may come through afterwards
+    for v in (0, 1, 0, 1, 0):
+        box(v); g.pump(1.5)
+    s = until("N 0 0 0"); g.pump(25); s = state(); ok(s == "N 0 0 0", "five changes in a hurry end off, and stay off: " + s)
+    ok("P=0" in g.sh("echo P=$(ps w | grep -c '[g]w040ns-hwnat run')"), "nothing of it still runs")
+    box(1); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "and on once more: " + s)
+    g.sh("touch /etc/gw040ns-hwnat.tried; ls /etc/rc.d/K01gw040ns-hwnat && /etc/init.d/gw040ns-hwnat shutdown", 60)
+    ok("T=0" in g.sh("echo T=$(ls /etc | grep -c hwnat.tried)"), "a restart during the first minutes does not count as cut off")
     # a boot: the option is taken back first, then the service starts by itself
     g.sh("/etc/init.d/gw040ns-hwnat stop", 90); s = until("N 0 1 0"); ok(s == "N 0 1 0", "stopped as for a boot, the wish stays: " + s)
     g.sh("/etc/init.d/gw040ns-accel start; /etc/init.d/gw040ns-hwnat start", 60); s = until("Y 1 1 1"); ok(s == "Y 1 1 1", "starts by itself and shows in the firewall: " + s)
