@@ -2,8 +2,9 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
-## Unreleased
+## [v1.3.0-dp4.3] - experimental
 
+- **NPU, first real start on a modem:** the four cores were started, the firmware did not answer the first message, the modem went back to software and stayed up. One fault found: two values for the firmware were read from the chip SCU (`0x1fa20000`) and not from the SCU (`0x1fb00000`), so the firmware was told that it runs on an FPGA board, and it takes its delays and timers from that. Fixed; whether this was the reason is not known. The first answer may now take 5 s, and if there is none the log says where each core is.
 - **`gw040ns-accel set npu on` and `set wed on` never reached the Wi-Fi driver.** They passed `npu_enable=1` and `wed_enable=1` to `modprobe`, and the one of OpenWrt ignores options on its command line. Now `insmod` is used, and the option is read back. So the NPU was not started in either trial on a modem, and what dp4.2 says below about the reason of the failure is wrong. The waiting for the marker is a real fault of the driver, but nobody had got that far. The restart in the first trial came while the Wi-Fi driver was loaded again with HW NAT on; its cause is not known.
 
 ## [v1.3.0-dp4.2] - experimental

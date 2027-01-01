@@ -39,7 +39,8 @@ offer a stop command that is answered only when its DMA is idle.
 
 1. The host copies the code to the code region, data to SRAM offset 0.
 2. It writes scratch words: 10 = code region + 2 MiB, 11 = L2 cache setting (SCU `+0x280`),
-   12 = 1 if SCU `+0x9c` bit 0 is clear, 31 = 0.
+   12 = SCU `+0x284` bit 9, set on an FPGA board only, 31 = 0. SCU is the block at `0x1fb00000`.
+   The firmware takes its delays and timers from word 12: a wrong 1 makes it count for 50 MHz.
 3. For each core, 0 first: start address, enable bits, trigger, 100 ms pause.
 4. OpenNPU sets scratch word 31 to `0xcccccccc` when it is ready for messages. The vendor's firmware
    never writes that word, and the vendor's driver waits for nothing but the pauses of step 3. So the

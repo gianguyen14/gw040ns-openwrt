@@ -7,7 +7,7 @@
 #define N_REG 0x313000
 int verbose, live_dma, live_pages, live_skbs, fail_pages = -1, dbg_mode;
 u64 now_us;
-struct regmap scu; struct platform_device the_pdev;
+struct regmap scu; u32 scu_284; struct platform_device the_pdev;
 void *mmio_base;
 int irqs_on, irq_flags;
 static int claim_err, claims;
@@ -327,6 +327,14 @@ static void t_no_marker(void)
 	en7523_npu_stop(npu);
 	CHECK(!*R(REG_BOOT_CONFIG) && *R(REG_BOOT_TRIGGER) == 2);
 }
+/* Scratch 12 tells the firmware whether it runs on a FPGA: SCU 0x284 bit 9 */
+static void t_params(void)
+{
+	scu_284 = ~BIT(9); up();
+	CHECK(!*R(REG_MIB(12)) && *R(REG_MIB(11)) == 0x40000 && *R(REG_MIB(10)) == 0x84200000);
+	scu_284 = BIT(9); up(); CHECK(*R(REG_MIB(12)) == 1);
+	scu_284 = 0;
+}
 /* silence or refusal at every command */
 static void t_mailbox_errors(void)
 {
@@ -441,6 +449,7 @@ int main(int argc, char **argv)
 		{ "receive: bad lengths, missing parts, no memory", t_rx_bad }, { "receive: 200000 random descriptors", t_rx_fuzz },
 		{ "not touched before it is used, TX ring 6 checked", t_untouched },
 		{ "no firmware installed", t_no_firmware }, { "firmware does not come up", t_boot_timeout },
+		{ "values for the firmware", t_params },
 		{ "no ready marker, as with the vendor's firmware", t_no_marker },
 		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop },
 		{ "counters and debugfs status", t_counters } };

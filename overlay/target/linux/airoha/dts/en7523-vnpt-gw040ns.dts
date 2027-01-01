@@ -90,7 +90,8 @@
 
 	/* Network processor, for Wi-Fi receive only. The driver leaves it alone until
 	 * mt7915e is loaded with npu_enable=1 and the owner has installed its
-	 * firmware, which is not part of any image. Never run on this board so far.
+	 * firmware, which is not part of any image. Its cores were
+	 * started on this board, but have not answered yet.
 	 */
 	npu: npu@1e900000 {
 		compatible = "airoha,en7523-npu";
@@ -98,7 +99,7 @@
 		interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>,
 			     <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-names = "wlan0", "wlan1";
-		airoha,scu = <&scu>;
+		airoha,scu = <&scu_reg>;	/* 0x1fb00000, not the chip SCU */
 		memory-region = <&npu_binary>, <&npu_pkt>;
 		memory-region-names = "binary", "pkt";
 	};

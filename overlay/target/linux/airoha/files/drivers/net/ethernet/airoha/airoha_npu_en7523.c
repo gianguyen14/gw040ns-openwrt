@@ -74,11 +74,20 @@
 #define REG_RX_DMA_IDX(_n)	(0x30d188 + ((_n) << 4))
 #define REG_RX_CPU_IDX(_n)	(0x30d18c + ((_n) << 4))
 
+/* state of core n as the vendor's kernel reads it: program counter, stack
+ * pointer, return address
+ */
+#define REG_CORE_PC(_n)		(0x308800 + ((_n) << 8))
+/* variables of the vendor's firmware: start done, taken for a FPGA */
+#define REG_FW_STARTED		0x420
+#define REG_FW_FPGA		0x424
+
 #define NPU_CORES		4
 #define NPU_BOOT_READY		0xcccccccc
 #define NPU_BOOT_MARKER_US	(1 * USEC_PER_SEC)
 #define NPU_MBOX_SIZE		224	/* the vendor always sends this much */
 #define NPU_MBOX_TIMEOUT_US	(50 * USEC_PER_MSEC)
+#define NPU_FIRST_TIMEOUT_US	(5 * USEC_PER_SEC)	/* may still be starting */
 /* what the vendor reserves; the firmware has no way to be told a size */
 #define NPU_PKT_BUF_SIZE	0x1600000
 #define NPU_BA_NODE_SIZE	0x200000
@@ -235,7 +244,8 @@ static int npu_msg(struct en7523_npu *npu, int band, int op, int id, u32 *val)
 	npu_wr(npu, REG_MBOX_SEQ, npu_rr(npu, REG_MBOX_SEQ) + 1);
 
 	err = read_poll_timeout(npu_rr, ctrl, ctrl & MBOX_DONE, 50,
-				NPU_MBOX_TIMEOUT_US, false, npu, REG_MBOX_CTRL);
+				npu->mbox_ok ? NPU_MBOX_TIMEOUT_US :
+				NPU_FIRST_TIMEOUT_US, false, npu, REG_MBOX_CTRL);
 	if (err) {
 		npu->mbox_timeout++;
 		/* it may still answer, into a buffer the next request would use */
@@ -497,6 +507,31 @@ static void npu_rx_ring_setup(struct en7523_npu *npu, int band)
 
 /* ---- boot ---- */
 
+/* Where the firmware got to. Code addresses and states only. */
+static void npu_dump(struct en7523_npu *npu)
+{
+	int i, n;
+
+	for (n = 0; n < 3; n++) {
+		for (i = 0; i < NPU_CORES; i++)
+			dev_info(npu->dev, "core %d pc 0x%08x sp 0x%08x ra 0x%08x\n", i,
+				 npu_rr(npu, REG_CORE_PC(i)),
+				 npu_rr(npu, REG_CORE_PC(i) + 4),
+				 npu_rr(npu, REG_CORE_PC(i) + 8));
+		msleep(20);
+	}
+	dev_info(npu->dev, "config 0x%08x started 0x%08x fpga 0x%08x\n",
+		 npu_rr(npu, REG_BOOT_CONFIG), npu_rr(npu, REG_FW_STARTED),
+		 npu_rr(npu, REG_FW_FPGA));
+	dev_info(npu->dev, "scratch %08x %08x %08x %08x\n",
+		 npu_rr(npu, REG_MIB(0)), npu_rr(npu, REG_MIB(10)),
+		 npu_rr(npu, REG_MIB(11)), npu_rr(npu, REG_MIB(12)));
+	for (i = 0x30c000; i < 0x30c040; i += 16)
+		dev_info(npu->dev, "mailbox +%02x %08x %08x %08x %08x\n", i & 0xff,
+			 npu_rr(npu, i), npu_rr(npu, i + 4),
+			 npu_rr(npu, i + 8), npu_rr(npu, i + 12));
+}
+
 /* There is no known way to ask the firmware to stop. Whether this ends every
  * access to memory is not proven.
  */
@@ -571,12 +606,12 @@ static int npu_boot(struct en7523_npu *npu)
 	npu->used = true;
 
 	regmap_read(npu->scu, 0x280, &l2c);
-	regmap_read(npu->scu, 0x9c, &strap);
-	dev_info(npu->dev, "starting, scu 0x280 0x%08x 0x9c 0x%08x config 0x%08x\n",
+	regmap_read(npu->scu, 0x284, &strap);
+	dev_info(npu->dev, "starting, scu 0x280 0x%08x 0x284 0x%08x config 0x%08x\n",
 		 l2c, strap, npu_rr(npu, REG_BOOT_CONFIG));
 	npu_wr(npu, REG_MIB(10), npu->fw_addr + NPU_FW_RV32_MAX);
 	npu_wr(npu, REG_MIB(11), l2c);
-	npu_wr(npu, REG_MIB(12), !(strap & BIT(0)));
+	npu_wr(npu, REG_MIB(12), FIELD_GET(BIT(9), strap));	/* is a FPGA */
 	npu_wr(npu, REG_MIB(21), 1);		/* no UART output */
 	npu_wr(npu, REG_MIB(31), 0);		/* the ready marker */
 	msleep(100);
@@ -696,8 +731,10 @@ struct en7523_npu *en7523_npu_start(struct device *dev,
 
 err_free:
 	/* started and of no use: do not leave the cores running */
-	if (npu->used)
+	if (npu->used) {
+		npu_dump(npu);
 		npu_cores_off(npu);
+	}
 	/* the NPU has been told about the rings only if it was booted */
 	for (i = 0; !npu->used && i < EN7523_NPU_BANDS; i++)
 		npu_rx_ring_free(npu, i);

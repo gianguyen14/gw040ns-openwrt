@@ -15,3 +15,7 @@ gcc -std=gnu11 -g -O1 -Wall -Wno-unused -fsanitize=address,undefined -fno-saniti
 	-Itests/npu -I"$T/i" -I"$F/drivers/net/ethernet/airoha" tests/npu/model.c -o "$T/npu"
 ASAN_OPTIONS=detect_leaks=0 "$T/npu"
 echo "[PASS] EN7523 NPU host driver"
+# the values for the firmware are in the SCU at 0x1fb00000, not in the chip SCU
+D=overlay/target/linux/airoha/dts/en7523-vnpt-gw040ns.dts
+sed -n '/npu: npu@/,/};/p' "$D" | grep -q 'airoha,scu = <&scu_reg>;' && grep -A3 'scu_reg: ' "$D" | grep -q 'reg = <0x1fb00000 ' ||
+	{ echo "FAIL the NPU node names another SCU"; exit 1; }

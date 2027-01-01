@@ -146,7 +146,8 @@ struct firmware { size_t size; const u8 *data; };
 int firmware_request_nowarn(const struct firmware **fw, const char *name, struct device *d);
 #define release_firmware(f) free((void *)(f))
 struct regmap { int unused; };
-#define regmap_read(m, r, v) ((void)(m), *(v) = (r) == 0x280 ? 0x40000 : 1, 0)
+#define regmap_read(m, r, v) ((void)(m), *(v) = (r) == 0x280 ? 0x40000 : (r) == 0x284 ? scu_284 : ~0u, 0)
+extern u32 scu_284;
 extern struct regmap scu;
 #define syscon_regmap_lookup_by_phandle(n, s) (&scu)
 int of_reserved_mem_region_to_resource_byname(void *n, const char *s, struct resource *r);
