@@ -1,0 +1,288 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: optional Wi-Fi upload offload via NPU and PPE
+
+Add an explicit runtime switch (en7523_wifi_up, default 0 = off) to allow
+routed IPv4/IPv6 Wi-Fi upload flows to bind in the EN7523 PPE when received
+through the NPU (MT7916 RX -> NPU -> QDMA0 TX ring 6 -> PPE1 -> GDM2/GPON).
+
+Safety invariants:
+- Off by default; FORCE_TO_CPU stays 1 unless en7523_wifi_up=1 and PPE is
+  proven running.
+- Before any synchronous PPE stop/wipe/fault/O5-loss flush, NPU FORCE_TO_CPU
+  is restored to 1 and ring 6 is allowed to drain so Wi-Fi frames never enter
+  a stopped PPE1.
+- Keep QDMA0 DMA enabled across eth0 stop while NPU owns TX ring 6.
+- Reuse 950-40 + 953-08 GPON egress preparation and O5/OMCI bind revalidation
+  unchanged (GEM, T-CONT, 802.1p mapper PCP 0, VLAN, PPPoE).
+- Strict ingress matching in airoha_ppe_en7523_ingress_match() isolates LAN,
+  GPON and Wi-Fi pending flows.
+
+Not verified on hardware.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3657,6 +3657,12 @@
+ 	if (--qdma->users)
+ 		return;
+ 
++	/* The NPU uses QDMA0 TX ring 6 and TX IRQ queue 1: leave the engine
++	 * running while it is active.
++	 */
++	if (READ_ONCE(qdma->eth->npu_claimed) && airoha_qdma_npu_txq(qdma))
++		return;
++
+ 	airoha_qdma_clear(qdma, REG_QDMA_GLOBAL_CFG,
+ 			  GLOBAL_CFG_TX_DMA_EN_MASK |
+ 			  GLOBAL_CFG_RX_DMA_EN_MASK);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -537,6 +537,8 @@
+ enum airoha_flow_ingress {
+ 	AIROHA_FLOW_FROM_LAN,
+ 	AIROHA_FLOW_FROM_GPON,
++	AIROHA_FLOW_FROM_WIFI,
++	AIROHA_FLOW_FROM_MAX,
+ };
+ 
+ struct airoha_flow_table_entry {
+@@ -928,6 +930,9 @@
+ 		atomic64_t wifi_cpu_reject;
+ 		atomic64_t wifi_cpu_xmit;
+ 		atomic64_t wifi_cpu_drop;
++		/* Wi-Fi upload via NPU -> QDMA0 TX ring 6 -> PPE -> GPON */
++		atomic64_t wifi_up_prepared;
++		atomic64_t wifi_up_reject;
+ 		atomic64_t gpon_down_prepared;
+ 		atomic64_t gpon_revalidate_update;
+ 		atomic64_t gpon_revalidate_drop;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -17,6 +17,8 @@
+ #include <net/pkt_cls.h>
+ #include <net/route.h>
+ 
++#include <linux/soc/airoha/en7523_npu.h>
++
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
+ #include "airoha_wed.h"
+@@ -831,6 +833,53 @@
+ MODULE_PARM_DESC(en7523_wifi_cpu,
+ 		 "EN7523: 1 = NAT of flows to Wi-Fi stations in the PPE, sent by the CPU (default 0)");
+ 
++/* Wi-Fi upload through the NPU -> QDMA0 TX ring 6 -> PPE -> GPON, off by
++ * default. NPU firmware V1 sends ring-6 frames with FPORT=PPE1, so FORCE_TO_CPU
++ * may only be cleared while the PPE engine is running, and must be restored to
++ * 1 before stopping or quiescing the engine.
++ */
++static unsigned int en7523_wifi_up;
++
++static int en7523_wifi_up_set(const char *val, const struct kernel_param *kp)
++{
++	struct airoha_ppe *ppe;
++	unsigned int v;
++	int err;
++
++	err = kstrtouint(val, 0, &v);
++	if (err)
++		return err;
++	if (v > 1)
++		return -EINVAL;
++
++	if (!v) {
++		WRITE_ONCE(en7523_wifi_up, 0);
++		if (!en7523_npu_force_to_cpu()) {
++			en7523_npu_set_force_to_cpu(true);
++			usleep_range(1000, 2000);
++		}
++		return airoha_ppe_en7523_sync_flush();
++	}
++
++	ppe = READ_ONCE(en7523_ppe);
++	if (ppe && airoha_ppe_en7523_running(ppe)) {
++		err = en7523_npu_set_force_to_cpu(false);
++		if (err)
++			return err;
++	}
++	WRITE_ONCE(en7523_wifi_up, 1);
++
++	return 0;
++}
++
++static const struct kernel_param_ops en7523_wifi_up_ops = {
++	.set = en7523_wifi_up_set,
++	.get = param_get_uint,
++};
++module_param_cb(en7523_wifi_up, &en7523_wifi_up_ops, &en7523_wifi_up, 0644);
++MODULE_PARM_DESC(en7523_wifi_up,
++		 "EN7523: 1 = offload Wi-Fi upload via NPU -> QDMA0 TX ring 6 -> PPE (default 0)");
++
+ static int airoha_ppe_en7523_lower_is_wifi(struct net_device *dev,
+ 					   struct netdev_nested_priv *priv)
+ {
+@@ -2251,15 +2300,19 @@
+ 	struct airoha_gdm_dev *dev;
+ 	bool gpon;
+ 
++	if (skb->dev && skb->dev->ieee80211_ptr)
++		return READ_ONCE(en7523_wifi_up) &&
++		       e->ingress == AIROHA_FLOW_FROM_WIFI;
++
+ 	if (!skb->dev || !airoha_eth_is_gdm_netdev(skb->dev))
+ 		return e->ingress == AIROHA_FLOW_FROM_LAN;
+ 
+ 	dev = netdev_priv(skb->dev);
+ 	gpon = dev->flags & AIROHA_PRIV_F_XPON_MANAGED;
+-	if (gpon != (e->ingress == AIROHA_FLOW_FROM_GPON))
+-		return false;
+ 	if (!gpon)
+-		return true;
++		return e->ingress == AIROHA_FLOW_FROM_LAN;
++	if (e->ingress != AIROHA_FLOW_FROM_GPON)
++		return false;
+ 
+ 	/* both may have changed since the flow was set up */
+ 	if (!(READ_ONCE(en7523_gpon_dir) & BIT(1)) ||
+@@ -2621,10 +2674,9 @@
+ 		struct net_device *idev;
+ 		bool refuse = false;
+ 
+-		/* Ingress allow-list: only flows entering from an airoha LAN
+-		 * GDM port (directly or through a DSA user port) are offloaded,
+-		 * and those from the GPON port when bit 1 of en7523_gpon_dir is
+-		 * set. Wi-Fi and unknown ingress stay on the CPU path.
++		/* Ingress allow-list: flows entering from an airoha LAN GDM
++		 * port, from the GPON port when bit 1 of en7523_gpon_dir is
++		 * set, or untagged from a Wi-Fi AP when en7523_wifi_up is set.
+ 		 */
+ 		flow_rule_match_meta(rule, &meta);
+ 		rcu_read_lock();
+@@ -2644,9 +2696,18 @@
+ 								     &in_vlan);
+ 				if (refuse)
+ 					atomic64_inc(&eth->ppe->en7523_stats.gpon_down_reject);
++				else
++					ingress = AIROHA_FLOW_FROM_GPON;
++			} else if (refuse && READ_ONCE(en7523_wifi_up) &&
++				   idev->ieee80211_ptr) {
++				if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN) &&
++				    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN)) {
++					refuse = false;
++					ingress = AIROHA_FLOW_FROM_WIFI;
++				} else {
++					atomic64_inc(&eth->ppe->en7523_stats.wifi_up_reject);
++				}
+ 			}
+-			if (!refuse && !airoha_eth_netdev_is_lan_gdm(eth, ndev))
+-				ingress = AIROHA_FLOW_FROM_GPON;
+ 		}
+ 		rcu_read_unlock();
+ 		if (refuse) {
+@@ -2772,6 +2833,14 @@
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++	/* Wi-Fi upload: routed IP flows only, never Wi-Fi to Wi-Fi */
++	if (ingress == AIROHA_FLOW_FROM_WIFI &&
++	    (offload_type == PPE_PKT_TYPE_BRIDGE ||
++	     (odev && airoha_ppe_en7523_is_wifi(odev)))) {
++		atomic64_inc(&eth->ppe->en7523_stats.wifi_up_reject);
++		return -EOPNOTSUPP;
++	}
++
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+ 					   &data, l4proto, dsfield);
+ 	if (err) {
+@@ -2860,6 +2929,8 @@
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+ 	if (ingress == AIROHA_FLOW_FROM_GPON)
+ 		atomic64_inc(&eth->ppe->en7523_stats.gpon_down_prepared);
++	else if (ingress == AIROHA_FLOW_FROM_WIFI)
++		atomic64_inc(&eth->ppe->en7523_stats.wifi_up_prepared);
+ 
+ 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
+ 	if (err) {
+@@ -3959,6 +4030,14 @@
+ 
+ 	lockdep_assert_held(&ppe->en7523_flush_mutex);
+ 
++	/* Return NPU Wi-Fi RX to the CPU before stopping PPE1 so ring-6 frames
++	 * never enter a stopped engine.
++	 */
++	if (!en7523_npu_force_to_cpu()) {
++		en7523_npu_set_force_to_cpu(true);
++		usleep_range(1000, 2000);
++	}
++
+ 	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
+ 	gen = ++ppe->en7523_quiesce_gen;
+ 	ppe->en7523_at_rest = false;
+@@ -4106,6 +4185,16 @@
+ 		  (stopped || !(live || unread));
+ 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+ 
++	/* Re-arm NPU -> PPE1 only after the engine is proven running again. */
++	if (resumed && READ_ONCE(en7523_wifi_up) &&
++	    airoha_ppe_en7523_running(ppe)) {
++		if (en7523_npu_set_force_to_cpu(false)) {
++			WRITE_ONCE(en7523_wifi_up, 0);
++			dev_warn(ppe->eth->dev,
++				 "EN7523 PPE: NPU refused FORCE_TO_CPU=0; Wi-Fi upload offload off\n");
++		}
++	}
++
+ 	atomic64_inc(&ppe->en7523_stats.flush_runs);
+ 	atomic64_add(flushed, &ppe->en7523_stats.flushed_entries);
+ 	if (err) {
+@@ -4270,6 +4359,12 @@
+ 	if (!READ_ONCE(en7523_ppe))
+ 		return 0;
+ 
++	/* Process context: move NPU Wi-Fi RX off ring 6 before stopping PPE1. */
++	if (!en7523_npu_force_to_cpu()) {
++		en7523_npu_set_force_to_cpu(true);
++		usleep_range(1000, 2000);
++	}
++
+ 	/* stop first, then wait, then wipe */
+ 	mutex_lock(&flow_offload_mutex);
+ 	ppe = READ_ONCE(en7523_ppe);
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -4,6 +4,8 @@
+  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
+  */
+ 
++#include <linux/soc/airoha/en7523_npu.h>
++
+ #include "airoha_eth.h"
+ #include "airoha_regs.h"
+ 
+@@ -347,7 +349,7 @@
+ {
+ 	struct airoha_ppe *ppe = m->private;
+ 	u32 n = airoha_ppe_get_total_num_entries(ppe);
+-	u32 bound = 0, bound_gpon_up = 0, unread = 0, by_in[2] = {};
++	u32 bound = 0, bound_gpon_up = 0, unread = 0, by_in[AIROHA_FLOW_FROM_MAX] = {};
+ 	bool ready;
+ 
+ 	if (!airoha_is(ppe->eth, en7523))
+@@ -396,6 +398,8 @@
+ 	seq_printf(m, "bound_gpon_upstream %u\n", bound_gpon_up);
+ 	airoha_ppe_en7523_count_bound(ppe, by_in);
+ 	seq_printf(m, "bound_gpon_downstream %u\n", by_in[AIROHA_FLOW_FROM_GPON]);
++	seq_printf(m, "bound_wifi_upstream %u\n", by_in[AIROHA_FLOW_FROM_WIFI]);
++	seq_printf(m, "wifi_up_force_cpu %d\n", en7523_npu_force_to_cpu());
+ 	/* normal unless sram_on: the engine does not look there */
+ 	seq_printf(m, "sram_not_readable_now %u\n", unread);
+ #define P(x) seq_printf(m, #x " %lld\n", (long long)atomic64_read(&ppe->en7523_stats.x))
+@@ -415,6 +419,8 @@
+ 	P(wifi_cpu_reject);
+ 	P(wifi_cpu_xmit);
+ 	P(wifi_cpu_drop);
++	P(wifi_up_prepared);
++	P(wifi_up_reject);
+ 	P(gpon_down_prepared);
+ 	P(gpon_revalidate_update);
+ 	P(gpon_revalidate_drop);

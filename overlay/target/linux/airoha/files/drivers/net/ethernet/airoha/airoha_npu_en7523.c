@@ -158,6 +158,7 @@ struct npu_rx_ring {
 	int irq;
 	/* packet in several buffers */
 	struct sk_buff *part;
+	u32 part_info;
 	u8 part_no;
 
 	/* written by NAPI only */
@@ -195,6 +196,10 @@ struct en7523_npu {
 	struct npu_rx_ring ring[EN7523_NPU_BANDS];
 	phys_addr_t wifi_ring[EN7523_NPU_BANDS];	/* registers in the chip */
 	bool irq_ok, running, enabled;
+	/* true: all Wi-Fi RX goes straight to the host rings (default).
+	 * false: NPU sends frames to QDMA0 TX ring 6 -> PPE1 (only while PPE runs).
+	 */
+	bool force_to_cpu;
 	/* set once, never cleared: see the comment at the top */
 	bool irq_on;		/* the block has been touched */
 	bool used, dead;
@@ -202,6 +207,8 @@ struct en7523_npu {
 	const struct en7523_npu_ops *ops;
 	void *priv;
 };
+
+static struct en7523_npu *en7523_active_npu;
 
 static u32 npu_rr(struct en7523_npu *npu, u32 reg)
 {
@@ -317,21 +324,26 @@ static void npu_rx_drop_part(struct npu_rx_ring *r)
 		return;
 	dev_kfree_skb_any(r->part);
 	r->part = NULL;
+	r->part_info = 0;
 	npu_rx_count(r, &r->drops);
 }
 
 /* Take the packet, or the part of one, out of descriptor i. Returns a finished
- * packet or NULL. Lengths come from the firmware and are not trusted.
+ * packet or NULL, and writes word 1 (PPE FOE hash / CRSN) to *info_out.
+ * Lengths come from the firmware and are not trusted.
  */
-static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
+static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl,
+				  u32 *info_out)
 {
 	u32 len = FIELD_GET(NPU_RXD_LEN, ctrl);
 	u32 total = FIELD_GET(NPU_RXD_TOTAL, ctrl);
-	u32 no = FIELD_GET(NPU_RXD_FRAG_NO, le32_to_cpu(r->desc[i].info));
+	u32 desc_info = le32_to_cpu(r->desc[i].info);
+	u32 no = FIELD_GET(NPU_RXD_FRAG_NO, desc_info);
 	struct page *page = r->page[i];
 	struct sk_buff *skb;
 	void *data;
 
+	*info_out = 0;
 	if (!len || len > NPU_RX_BUF_LEN || total < len ||
 	    total > NPU_RX_MAX_LEN) {
 		npu_rx_drop_part(r);
@@ -357,6 +369,7 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 		skb_reserve(skb, NPU_RX_HEADROOM);
 		__skb_put(skb, len);
 		skb_mark_for_recycle(skb);
+		*info_out = desc_info;
 		return skb;
 	}
 
@@ -365,6 +378,7 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 	if (no == 1) {
 		npu_rx_drop_part(r);
 		r->part = napi_alloc_skb(&r->napi, total);
+		r->part_info = desc_info;
 		r->part_no = 0;
 		if (!r->part)
 			npu_rx_count(r, &r->drops);
@@ -379,6 +393,8 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl)
 	if (!(ctrl & NPU_RXD_LAST))
 		return NULL;
 	r->part = NULL;
+	*info_out = r->part_info;
+	r->part_info = 0;
 	if (skb->len != total) {
 		dev_kfree_skb_any(skb);
 		npu_rx_count(r, &r->drops);
@@ -398,6 +414,7 @@ static int npu_rx_poll(struct napi_struct *napi, int budget)
 	while (done < budget) {
 		int i = r->idx;
 		u32 ctrl = le32_to_cpu(READ_ONCE(r->desc[i].ctrl));
+		u32 info = 0;
 		struct page *page = r->page[i];
 		struct sk_buff *skb;
 
@@ -405,7 +422,7 @@ static int npu_rx_poll(struct napi_struct *napi, int budget)
 			break;
 		/* the other words after the done bit */
 		dma_rmb();
-		skb = npu_rx_one(r, i, ctrl);
+		skb = npu_rx_one(r, i, ctrl, &info);
 		/* the same buffer goes back: a part, an error or no memory */
 		if (r->page[i] == page)
 			dma_sync_single_range_for_device(npu->dev,
@@ -421,7 +438,7 @@ static int npu_rx_poll(struct napi_struct *napi, int budget)
 			u64_stats_inc(&r->packets);
 			u64_stats_add(&r->bytes, skb->len);
 			u64_stats_update_end(&r->syncp);
-			npu->ops->rx(npu->priv, band, skb);
+			npu->ops->rx(npu->priv, band, skb, info);
 		}
 	}
 	npu->ops->rx_done(npu->priv, band, napi);
@@ -667,9 +684,11 @@ static int npu_setup(struct en7523_npu *npu, enum en7523_npu_port port)
 			      npu->pkt_addr + NPU_PKT_BUF_SIZE);
 	if (!err)
 		err = npu_set(npu, 0, NPU_SET_PCIE_PORT_TYPE, port);
-	/* one flag for each band is what the firmware looks at */
+	/* one flag for each band is what the firmware looks at; start forced to CPU */
 	for (i = 0; !err && i < EN7523_NPU_BANDS; i++)
 		err = npu_set(npu, i << 3, NPU_SET_FORCE_TO_CPU, 1);
+	if (!err)
+		WRITE_ONCE(npu->force_to_cpu, true);
 
 	return err;
 }
@@ -926,6 +945,7 @@ void en7523_npu_stop(struct en7523_npu *npu)
 	}
 	npu->enabled = false;
 	npu->running = false;
+	WRITE_ONCE(npu->force_to_cpu, true);
 	WRITE_ONCE(npu->dead, true);
 	mutex_unlock(&npu->lock);
 	cancel_work_sync(&npu->bar_work);	/* not under the lock it takes */
@@ -935,6 +955,53 @@ void en7523_npu_stop(struct en7523_npu *npu)
 }
 EXPORT_SYMBOL_GPL(en7523_npu_stop);
 
+/* Toggle NPU_SET_FORCE_TO_CPU (command 3) on both bands at runtime.
+ * force=true keeps every Wi-Fi RX frame on the host rings (safe while PPE is
+ * stopped or quiesced); force=false lets the NPU feed QDMA0 TX ring 6 -> PPE1.
+ * Process context.
+ */
+int en7523_npu_set_force_to_cpu(bool force)
+{
+	struct en7523_npu *npu = READ_ONCE(en7523_active_npu);
+	int i, err = 0;
+
+	if (!npu)
+		return force ? 0 : -ENODEV;
+
+	mutex_lock(&npu->lock);
+	if (!npu->running || npu->dead) {
+		err = force ? 0 : -ENODEV;
+		goto out;
+	}
+	if (npu->force_to_cpu == force)
+		goto out;
+
+	for (i = 0; i < EN7523_NPU_BANDS; i++) {
+		err = npu_set(npu, i << 3, NPU_SET_FORCE_TO_CPU, force ? 1 : 0);
+		if (err) {
+			/* never leave one band on PPE and the other on CPU */
+			if (!force && i > 0)
+				npu_set(npu, 0, NPU_SET_FORCE_TO_CPU, 1);
+			goto out;
+		}
+	}
+	WRITE_ONCE(npu->force_to_cpu, force);
+out:
+	mutex_unlock(&npu->lock);
+
+	return err;
+}
+EXPORT_SYMBOL_GPL(en7523_npu_set_force_to_cpu);
+
+bool en7523_npu_force_to_cpu(void)
+{
+	struct en7523_npu *npu = READ_ONCE(en7523_active_npu);
+
+	return !npu || !READ_ONCE(npu->running) || READ_ONCE(npu->dead) ||
+	       READ_ONCE(npu->force_to_cpu);
+}
+EXPORT_SYMBOL_GPL(en7523_npu_force_to_cpu);
+
 /* Read only: counters, flags and registers without side effects. No addresses. */
 static int npu_status_show(struct seq_file *m, void *v)
 {
@@ -942,12 +1009,13 @@ static int npu_status_show(struct seq_file *m, void *v)
 	int i;
 
 	if (!READ_ONCE(npu->irq_on)) {
-		seq_puts(m, "used 0\nrunning 0\nenabled 0\ndead 0\n");
+		seq_puts(m, "used 0\nrunning 0\nenabled 0\ndead 0\nforce_to_cpu 1\n");
 		return 0;
 	}
-	seq_printf(m, "used %d\nrunning %d\nenabled %d\ndead %d\nready_marker 0x%08x\n",
+	seq_printf(m, "used %d\nrunning %d\nenabled %d\ndead %d\nforce_to_cpu %d\nready_marker 0x%08x\n",
 		   READ_ONCE(npu->used), READ_ONCE(npu->running),
 		   READ_ONCE(npu->enabled), READ_ONCE(npu->dead),
+		   READ_ONCE(npu->force_to_cpu),
 		   npu_rr(npu, REG_MIB(31)));
 	seq_printf(m, "mbox_ok %lu\nmbox_refused %lu\nmbox_timeout %lu\n",
 		   READ_ONCE(npu->mbox_ok), READ_ONCE(npu->mbox_refused),
@@ -1009,6 +1077,7 @@ static int en7523_npu_probe(struct platform_device *pdev)
 	if (!npu)
 		return -ENOMEM;
 	npu->dev = dev;
+	npu->force_to_cpu = true;
 	mutex_init(&npu->lock);
 	spin_lock_init(&npu->bar_lock);
 	INIT_WORK(&npu->bar_work, npu_bar_work);
@@ -1060,6 +1129,7 @@ static int en7523_npu_probe(struct platform_device *pdev)
 			goto err_napi;
 	}
 	platform_set_drvdata(pdev, npu);
+	WRITE_ONCE(en7523_active_npu, npu);
 	/* stays: the driver cannot be unbound, see suppress_bind_attrs */
 	debugfs_create_file("status", 0400,
 			    debugfs_create_dir("airoha_npu", NULL),

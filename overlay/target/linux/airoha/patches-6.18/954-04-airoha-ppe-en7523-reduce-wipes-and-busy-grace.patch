@@ -1,0 +1,724 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: reduce full-table wipes and add BUSY grace wait
+
+Address live GW040-NS silicon finding (2027-01-01, 52 min uptime) where
+nf_flowtable GC FLOW_CLS_DESTROY churn (~24 full engine stops/table wipes
+per minute, table_switches=1243, quiesce_events=1544, zero late writebacks)
+eventually wedged PPE_GLO_CFG.BUSY (0x8002070e) during SRAM port close and
+permanently latched EN7523_FAULT_BUSY:
+
+1. Per-cause quiesce counters in /sys/kernel/debug/ppe/en7523_accel
+   (quiesce_destroy, quiesce_block, quiesce_wdma, quiesce_xpon,
+   quiesce_netdev, quiesce_revalidate, quiesce_sram_err, quiesce_orphan)
+   plus verified in-place teardown counters (destroy_inplace_ok,
+   destroy_inplace_bounce, destroy_inplace_overflow) and BUSY grace
+   counters (busy_recovered, busy_wait_max_ms).
+2. Coalesce airoha_ppe_flow_block_released() into a single QUIESCE_BLOCK
+   call instead of one per flow.
+3. For single L4 DRAM FLOW_CLS_DESTROY (en7523_destroy_wipe=0 default),
+   zero the DRAM FOE entry in place (ib1 first with wmb()) and verify
+   after EN7523_PPE_INV_SETTLE_MS (25 ms) via en7523_inv_work while
+   holding the slot out of reuse. If hardware resurrects the slot to
+   BIND (PPE-BIND-01) or >64 destroys burst within the settle window,
+   immediately fall back to a full engine stop and table wipe. Firewall
+   reloads (flow_block_released), WDMA drops, xPON service changes, and
+   PPP/VLAN netdev events continue to quiesce immediately.
+4. In airoha_ppe_en7523_port_close(), wait for BUSY to clear after
+   clearing EN before writing REG_PPE_TB_BASE(0) back to the active
+   table (avoiding mutating TB_BASE while BUSY=1).
+5. In airoha_ppe_en7523_flush(), if PPE_GLO_CFG.BUSY remains set past
+   the initial 20 ms poll, hold the engine stopped on the CPU path and
+   poll every 50 ms for up to 5000 ms (EN7523_PPE_BUSY_GRACE_MS). If
+   BUSY clears, re-settle and re-verify clean before allowing restart;
+   never open the SRAM port or restart the engine while BUSY is set.
+
+Not verified on hardware.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -828,7 +828,22 @@
+ 	EN7523_FAULT_INGRESS,		/* GDM ingress or EN did not take the value */
+ };
+ 
++/* why an EN7523 PPE quiesce/table-wipe was triggered */
++enum en7523_ppe_quiesce_cause {
++	EN7523_Q_OTHER,
++	EN7523_Q_DESTROY,
++	EN7523_Q_BLOCK,
++	EN7523_Q_WDMA,
++	EN7523_Q_XPON,
++	EN7523_Q_NETDEV,
++	EN7523_Q_REVALIDATE,
++	EN7523_Q_SRAM_ERR,
++	EN7523_Q_ORPHAN,
++};
++
+ #define EN7523_PPE_NUM_REGS	13
++#define EN7523_PPE_INV_SLOTS	64
++#define EN7523_PPE_INV_SETTLE_MS	25
+ 
+ #define AIROHA_EN7523_WIFI_DST		16
+ #define EN7523_SMAC_FIRST		8
+@@ -875,6 +890,13 @@
+ 	bool en7523_ready;
+ 	struct work_struct en7523_flush_work;
+ 	struct delayed_work en7523_audit_work;
++	struct delayed_work en7523_inv_work;
++	/* Recently invalidated DRAM slots awaiting settle verification (ppe_lock) */
++	struct {
++		u16 sw_idx;
++		u64 due;
++	} en7523_inv[EN7523_PPE_INV_SLOTS];
++	u8 en7523_inv_n;
+ 	/* Fail-closed engine gate (950-40 exp2). gate_lock is a leaf lock
+ 	 * (irqsave, nothing is taken under it). While quiesced the PPE
+ 	 * engine (PPE_GLO_CFG_EN) is off, i.e. the v1.2.0 hardware state:
+@@ -939,8 +961,21 @@
+ 		atomic64_t flush_runs;
+ 		atomic64_t flushed_entries;
+ 		atomic64_t quiesce_events;
++		atomic64_t quiesce_destroy;
++		atomic64_t quiesce_block;
++		atomic64_t quiesce_wdma;
++		atomic64_t quiesce_xpon;
++		atomic64_t quiesce_netdev;
++		atomic64_t quiesce_revalidate;
++		atomic64_t quiesce_sram_err;
++		atomic64_t quiesce_orphan;
++		atomic64_t destroy_inplace_ok;
++		atomic64_t destroy_inplace_bounce;
++		atomic64_t destroy_inplace_overflow;
+ 		atomic64_t commit_quiesced;
+ 		atomic64_t engine_busy_timeout;
++		atomic64_t busy_recovered;
++		atomic64_t busy_wait_max_ms;
+ 		atomic64_t flush_verify_fail;
+ 		/* exp3 hardware-evidence counters (see docs, section 11) */
+ 		atomic64_t wipe_retry;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -880,6 +880,16 @@
+ MODULE_PARM_DESC(en7523_wifi_up,
+ 		 "EN7523: 1 = offload Wi-Fi upload via NPU -> QDMA0 TX ring 6 -> PPE (default 0)");
+ 
++/* 0 (default): single-flow FLOW_CLS_DESTROY invalidates DRAM slots in place
++ * and verifies after EN7523_PPE_INV_SETTLE_MS, falling back to a full table
++ * wipe if hardware resurrects the slot (PPE-BIND-01) or on burst overflow.
++ * 1: immediate full engine stop and table wipe on every bound FLOW_CLS_DESTROY.
++ */
++static unsigned int en7523_destroy_wipe;
++module_param(en7523_destroy_wipe, uint, 0644);
++MODULE_PARM_DESC(en7523_destroy_wipe,
++		 "EN7523: 1 = full table wipe on every FLOW_CLS_DESTROY (default 0 = verified in-place)");
++
+ static int airoha_ppe_en7523_lower_is_wifi(struct net_device *dev,
+ 					   struct netdev_nested_priv *priv)
+ {
+@@ -1677,7 +1687,9 @@
+  * - re-resolves the GPON service of a GPON-egress entry so an OMCI
+  *   reprovisioning can never leave traffic on a stale GEM/T-CONT.
+  */
+-static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe);
++static void airoha_ppe_en7523_quiesce_for(struct airoha_ppe *ppe,
++					  enum en7523_ppe_quiesce_cause cause);
++static bool airoha_ppe_en7523_inv_pending(struct airoha_ppe *ppe, u32 sw_idx);
+ 
+ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
+ 					   struct airoha_foe_entry *e,
+@@ -1744,7 +1756,7 @@
+ 		 * wipe the table, and let the flow bind again afterwards.
+ 		 */
+ 		if (live_bind) {
+-			airoha_ppe_en7523_quiesce(ppe);
++			airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_REVALIDATE);
+ 			return -EAGAIN;
+ 		}
+ 	}
+@@ -1846,7 +1858,7 @@
+ 	if (err && airoha_is(eth, en7523) &&
+ 	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, e->ib1) ==
+ 	    AIROHA_FOE_STATE_BIND)
+-		airoha_ppe_en7523_quiesce(ppe);
++		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_SRAM_ERR);
+ 
+ 	return err;
+ }
+@@ -1858,10 +1870,23 @@
+ 
+ 	hlist_del_init(&e->list);
+ 	if (e->hash != 0xffff) {
+-		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+-		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
+-					  AIROHA_FOE_STATE_INVALID);
+-		airoha_ppe_foe_commit_entry(ppe, &e->data, e->hash, false);
++		u32 sram = airoha_ppe_get_total_sram_num_entries(ppe);
++
++		if (airoha_is(ppe->eth, en7523) && e->hash >= sram) {
++			struct airoha_foe_entry *hwe =
++				ppe->foe + e->hash * sizeof(*hwe);
++
++			WRITE_ONCE(hwe->ib1, 0);
++			wmb();
++			memset(hwe, 0, sizeof(*hwe));
++			wmb();
++		} else {
++			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
++			e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
++						  AIROHA_FOE_STATE_INVALID);
++			airoha_ppe_foe_commit_entry(ppe, &e->data, e->hash,
++						    false);
++		}
+ 		e->hash = 0xffff;
+ 	}
+ 	if (e->type == FLOW_TYPE_L2_SUBFLOW) {
+@@ -1910,31 +1935,84 @@
+ 	return true;	/* also when the slot cannot be read */
+ }
+ 
+-static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
+-					     struct airoha_flow_table_entry *e)
++static bool airoha_ppe_en7523_inv_pending(struct airoha_ppe *ppe, u32 sw_idx)
+ {
+-	bool wipe = false;
++	u8 i;
++
++	lockdep_assert_held(&ppe_lock);
++	for (i = 0; i < ppe->en7523_inv_n; i++)
++		if (ppe->en7523_inv[i].sw_idx == sw_idx)
++			return true;
++
++	return false;
++}
++
++static bool airoha_ppe_en7523_inv_queue(struct airoha_ppe *ppe, u32 sw_idx)
++{
++	u64 due = get_jiffies_64() + msecs_to_jiffies(EN7523_PPE_INV_SETTLE_MS) + 1;
++	u8 i;
++
++	lockdep_assert_held(&ppe_lock);
++	for (i = 0; i < ppe->en7523_inv_n; i++) {
++		if (ppe->en7523_inv[i].sw_idx == sw_idx) {
++			ppe->en7523_inv[i].due = due;
++			return true;
++		}
++	}
++	if (ppe->en7523_inv_n >= EN7523_PPE_INV_SLOTS) {
++		ppe->en7523_inv_n = 0;
++		atomic64_inc(&ppe->en7523_stats.destroy_inplace_overflow);
++		return false;
++	}
++	ppe->en7523_inv[ppe->en7523_inv_n].sw_idx = sw_idx;
++	ppe->en7523_inv[ppe->en7523_inv_n].due = due;
++	ppe->en7523_inv_n++;
++	if (!READ_ONCE(ppe->en7523_dead))
++		schedule_delayed_work(&ppe->en7523_inv_work,
++				      msecs_to_jiffies(EN7523_PPE_INV_SETTLE_MS) + 1);
++
++	return true;
++}
++
++static bool airoha_ppe_foe_flow_remove_one(struct airoha_ppe *ppe,
++					   struct airoha_flow_table_entry *e,
++					   bool allow_inplace)
++{
++	u32 sram = airoha_ppe_get_total_sram_num_entries(ppe);
++	bool wipe = false, bound = false;
++	u32 sw_idx = e->hash;
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 
+ 	if (airoha_is(ppe->eth, en7523) && READ_ONCE(en7523_hw_offload))
+-		wipe = airoha_ppe_en7523_flow_bound(ppe, e);
++		bound = airoha_ppe_en7523_flow_bound(ppe, e);
+ 
+ 	if (e->type == FLOW_TYPE_L2)
+ 		airoha_ppe_foe_remove_l2_flow(ppe, e);
+ 	else
+ 		airoha_ppe_foe_remove_flow(ppe, e);
+ 
++	if (bound) {
++		if (allow_inplace && !READ_ONCE(en7523_destroy_wipe) &&
++		    e->type == FLOW_TYPE_L4 && sw_idx != 0xffff &&
++		    sw_idx >= sram && !READ_ONCE(ppe->en7523_quiesced)) {
++			if (!airoha_ppe_en7523_inv_queue(ppe, sw_idx))
++				wipe = true;
++		} else {
++			wipe = true;
++		}
++	}
++
+ 	spin_unlock_bh(&ppe_lock);
+ 
+-	/* EN7523: an in-place invalidate can be undone by a late write-back
+-	 * (PPE-BIND-01), and a removed firewall rule must not keep forwarding
+-	 * until the entry ages: stop the engine now; wipe, verify and restart
+-	 * run from the flush work, coalesced. The flow is unlinked first, so
+-	 * no packet can bind it again after the wipe.
+-	 */
+-	if (wipe)
+-		airoha_ppe_en7523_quiesce(ppe);
++	return wipe;
++}
++
++static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
++					     struct airoha_flow_table_entry *e)
++{
++	if (airoha_ppe_foe_flow_remove_one(ppe, e, true))
++		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_DESTROY);
+ }
+ 
+ static int
+@@ -2405,6 +2483,10 @@
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 
++	if (airoha_is(ppe->eth, en7523) &&
++	    airoha_ppe_en7523_inv_pending(ppe, sw_idx))
++		goto unlock;
++
+ 	hwe = airoha_ppe_foe_get_entry_locked(ppe, sw_idx);
+ 	if (!hwe)
+ 		goto unlock;
+@@ -2978,14 +3060,22 @@
+ {
+ 	struct airoha_flow_table_entry *e;
+ 	struct hlist_node *n;
++	bool wipe = false;
+ 	u32 dropped = 0;
+ 
+ 	mutex_lock(&flow_offload_mutex);
+ 	if (eth->ppe && !READ_ONCE(eth->ppe->en7523_dead)) {
+ 		hlist_for_each_entry_safe(e, n, &eth->ppe->flows, all) {
+-			airoha_ppe_flow_free(eth, e);
++			wipe |= airoha_ppe_foe_flow_remove_one(eth->ppe, e,
++							       false);
++			rhashtable_remove_fast(&eth->flow_table, &e->node,
++					       airoha_flow_table_params);
++			hlist_del(&e->all);
++			kfree(e);
+ 			dropped++;
+ 		}
++		if (wipe)
++			airoha_ppe_en7523_quiesce_for(eth->ppe, EN7523_Q_BLOCK);
+ 		atomic64_add(dropped, &eth->ppe->en7523_stats.unbind_dropped);
+ 	}
+ 	mutex_unlock(&flow_offload_mutex);
+@@ -3477,7 +3567,8 @@
+  * CPU ports, and defers the table wipe. With HW NAT off and the hardware back to
+  * what it was there is nothing to stop.
+  */
+-static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
++static void airoha_ppe_en7523_quiesce_for(struct airoha_ppe *ppe,
++					  enum en7523_ppe_quiesce_cause cause)
+ {
+ 	unsigned long flags;
+ 
+@@ -3500,6 +3591,34 @@
+ 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+ 
+ 	atomic64_inc(&ppe->en7523_stats.quiesce_events);
++	switch (cause) {
++	case EN7523_Q_DESTROY:
++		atomic64_inc(&ppe->en7523_stats.quiesce_destroy);
++		break;
++	case EN7523_Q_BLOCK:
++		atomic64_inc(&ppe->en7523_stats.quiesce_block);
++		break;
++	case EN7523_Q_WDMA:
++		atomic64_inc(&ppe->en7523_stats.quiesce_wdma);
++		break;
++	case EN7523_Q_XPON:
++		atomic64_inc(&ppe->en7523_stats.quiesce_xpon);
++		break;
++	case EN7523_Q_NETDEV:
++		atomic64_inc(&ppe->en7523_stats.quiesce_netdev);
++		break;
++	case EN7523_Q_REVALIDATE:
++		atomic64_inc(&ppe->en7523_stats.quiesce_revalidate);
++		break;
++	case EN7523_Q_SRAM_ERR:
++		atomic64_inc(&ppe->en7523_stats.quiesce_sram_err);
++		break;
++	case EN7523_Q_ORPHAN:
++		atomic64_inc(&ppe->en7523_stats.quiesce_orphan);
++		break;
++	default:
++		break;
++	}
+ }
+ 
+ static bool airoha_ppe_en7523_busy(struct airoha_ppe *ppe)
+@@ -3514,6 +3633,9 @@
+ 	return false;
+ }
+ 
++#define EN7523_PPE_BUSY_GRACE_MS	5000
++#define EN7523_PPE_BUSY_POLL_MS		50
++
+ static bool airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
+ {
+ 	struct airoha_eth *eth = ppe->eth;
+@@ -3536,6 +3658,51 @@
+ 	return idle;
+ }
+ 
++/* Hold PPE stopped (traffic on CPU via redirected GDM1/GDM2) and recheck BUSY
++ * for up to EN7523_PPE_BUSY_GRACE_MS before latching EN7523_FAULT_BUSY.
++ * Never returns true while BUSY is still set.
++ */
++static bool airoha_ppe_en7523_wait_busy_grace(struct airoha_ppe *ppe,
++					      unsigned int *waited_ms)
++{
++	unsigned int elapsed = 0;
++	u64 prev_max;
++
++	*waited_ms = 0;
++	if (!airoha_ppe_en7523_busy(ppe))
++		return true;
++
++	dev_warn_ratelimited(ppe->eth->dev,
++			     "EN7523 PPE: BUSY still set after stop (glo_cfg 0x%08x); holding PPE off on CPU path up to %u ms\n",
++			     airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)),
++			     EN7523_PPE_BUSY_GRACE_MS);
++
++	while (elapsed < EN7523_PPE_BUSY_GRACE_MS &&
++	       !READ_ONCE(ppe->en7523_dead)) {
++		msleep(EN7523_PPE_BUSY_POLL_MS);
++		elapsed += EN7523_PPE_BUSY_POLL_MS;
++		if (!airoha_ppe_en7523_busy(ppe)) {
++			*waited_ms = elapsed;
++			prev_max = atomic64_read(&ppe->en7523_stats.busy_wait_max_ms);
++			if (elapsed > prev_max)
++				atomic64_set(&ppe->en7523_stats.busy_wait_max_ms,
++					     elapsed);
++			atomic64_inc(&ppe->en7523_stats.busy_recovered);
++			dev_info(ppe->eth->dev,
++				 "EN7523 PPE: BUSY cleared after %u ms on CPU path\n",
++				 elapsed);
++			return true;
++		}
++	}
++
++	*waited_ms = elapsed;
++	prev_max = atomic64_read(&ppe->en7523_stats.busy_wait_max_ms);
++	if (elapsed > prev_max)
++		atomic64_set(&ppe->en7523_stats.busy_wait_max_ms, elapsed);
++
++	return !airoha_ppe_en7523_busy(ppe);
++}
++
+ /* Zero the DRAM entries. Engine must be off. Returns the number of entries that
+  * were bound, and adds those that the engine had only learned to *learned.
+  */
+@@ -3894,8 +4061,6 @@
+ 		ppe->en7523_port_open = true;
+ 	} else {
+ 		airoha_fe_clear(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
+-		airoha_fe_wr(eth, REG_PPE_TB_BASE(0),
+-			     en7523_foe_buf.dma[en7523_foe_buf.active] + sram);
+ 		ppe->en7523_port_open = false;
+ 	}
+ 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+@@ -3908,10 +4073,22 @@
+ static u32 airoha_ppe_en7523_port_close(struct airoha_ppe *ppe, u32 *learned)
+ {
+ 	struct airoha_foe_entry *hwe = en7523_foe_buf.cpu[EN7523_FOE_PORT_TABLE];
++	u32 sram = airoha_ppe_get_total_sram_num_entries(ppe) *
++		   sizeof(struct airoha_foe_entry);
+ 	u32 i, n = airoha_ppe_get_total_num_entries(ppe), bound = 0;
++	unsigned long flags;
++	unsigned int waited_ms = 0;
+ 
+ 	airoha_ppe_en7523_port(ppe, false);
+ 	airoha_ppe_en7523_wait_idle(ppe);
++	/* Wait for BUSY to clear before mutating TB_BASE back to active table */
++	if (airoha_ppe_en7523_wait_busy_grace(ppe, &waited_ms)) {
++		spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++		if (!ppe->en7523_port_open && !airoha_ppe_en7523_busy(ppe))
++			airoha_fe_wr(ppe->eth, REG_PPE_TB_BASE(0),
++				     en7523_foe_buf.dma[en7523_foe_buf.active] + sram);
++		spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++	}
+ 	for (i = airoha_ppe_get_total_sram_num_entries(ppe); i < n; i++) {
+ 		u32 ib1 = READ_ONCE(hwe[i].ib1);
+ 
+@@ -4024,9 +4201,9 @@
+ 	u32 gen, flushed, dirty, live = 0, learned = 0, sram_live = 0, unread = 0;
+ 	enum en7523_ppe_fault why = EN7523_FAULT_NONE;
+ 	unsigned long flags;
+-	bool resumed = false, selftest = true, sw_path, stopped;
+-	int try, err = 0, switch_err;
+-	unsigned int retired;
++	bool resumed = false, selftest = true, sw_path, stopped, busy_ok;
++	int try, err = 0, switch_err = 0;
++	unsigned int retired, waited_ms = 0;
+ 
+ 	lockdep_assert_held(&ppe->en7523_flush_mutex);
+ 
+@@ -4046,14 +4223,33 @@
+ 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+ 
+ 	airoha_ppe_en7523_wait_idle(ppe);
++	busy_ok = airoha_ppe_en7523_wait_busy_grace(ppe, &waited_ms);
+ 
+ 	/* the count of what was bound; the DRAM table is then replaced as a
+ 	 * whole, and only after that the engine may run for the SRAM port
+ 	 */
+ 	flushed = airoha_ppe_en7523_wipe(ppe, NULL);
++	spin_lock_bh(&ppe_lock);
++	ppe->en7523_inv_n = 0;
++	spin_unlock_bh(&ppe_lock);
+ 	retired = en7523_foe_buf.active;
+-	switch_err = airoha_ppe_en7523_switch_table(ppe);
+-	if (switch_err) {
++	if (!busy_ok) {
++		/* Never open the SRAM port (EN=1) while BUSY is still set. */
++		atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
++		why = EN7523_FAULT_BUSY;
++		dev_crit(ppe->eth->dev,
++			 "EN7523 PPE: BUSY stuck after %u ms (glo_cfg 0x%08x gdm1 0x%08x gdm2 0x%08x tb_base 0x%08x)\n",
++			 waited_ms,
++			 airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)),
++			 airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX)),
++			 airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX)),
++			 airoha_fe_rr(ppe->eth, REG_PPE_TB_BASE(0)));
++	} else {
++		switch_err = airoha_ppe_en7523_switch_table(ppe);
++	}
++	if (why) {
++		;
++	} else if (switch_err) {
+ 		why = EN7523_FAULT_TABLE;
+ 	} else if (stopped || ppe->en7523_sram_on) {
+ 		/* (an engine that could not be stopped would be by this, and
+@@ -4070,7 +4266,7 @@
+ 		atomic64_add(learned, &ppe->en7523_stats.port_learned);
+ 	}
+ 
+-	for (try = 0; try < 3; try++) {
++	for (try = 0; !why && try < 3; try++) {
+ 		/* first pass: wiped just above */
+ 		if (try) {
+ 			atomic64_inc(&ppe->en7523_stats.wipe_retry);
+@@ -4124,12 +4320,48 @@
+ 		atomic64_inc(&ppe->en7523_stats.sram_selftest_fail);
+ 		why = EN7523_FAULT_SRAM_SELFTEST;
+ 	}
+-	/* exp4: BUSY still set after the settle gap means a write-back may be
+-	 * pending. Quiescence cannot be proven, so do not restart the engine.
++	/* exp4 + DP5: if BUSY is still set after port close / settle, keep the
++	 * engine stopped on the CPU path for up to EN7523_PPE_BUSY_GRACE_MS.
++	 * If it clears, re-settle and re-verify clean before allowing restart.
++	 * Never restart the engine while BUSY is set.
+ 	 */
+ 	if (!why && airoha_ppe_en7523_busy(ppe)) {
+-		atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
+-		why = EN7523_FAULT_BUSY;
++		if (airoha_ppe_en7523_wait_busy_grace(ppe, &waited_ms)) {
++			if (airoha_ppe_en7523_count_live(ppe))
++				flushed += airoha_ppe_en7523_wipe(ppe, NULL);
++			msleep(EN7523_PPE_SETTLE_MS);
++			live = airoha_ppe_en7523_count_live(ppe) + sram_live;
++			if (airoha_ppe_en7523_retired_scan(ppe, retired)) {
++				airoha_ppe_en7523_retire(retired);
++				live = max(live, 1U);
++			}
++			if (airoha_ppe_en7523_retired_scan(ppe, EN7523_FOE_PORT_TABLE)) {
++				airoha_ppe_en7523_retire(EN7523_FOE_PORT_TABLE);
++				live = max(live, 1U);
++			}
++			dirty = airoha_ppe_en7523_retired_scan(ppe, -1);
++			if (dirty) {
++				atomic64_add(dirty,
++					     &ppe->en7523_stats.retired_writeback);
++				why = EN7523_FAULT_TABLE;
++			} else if (live) {
++				why = EN7523_FAULT_STALE;
++			} else if (airoha_ppe_en7523_busy(ppe)) {
++				atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
++				why = EN7523_FAULT_BUSY;
++			}
++			WRITE_ONCE(ppe->en7523_last_stale, live);
++		} else {
++			atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
++			why = EN7523_FAULT_BUSY;
++			dev_crit(ppe->eth->dev,
++				 "EN7523 PPE: BUSY stuck after %u ms (glo_cfg 0x%08x gdm1 0x%08x gdm2 0x%08x tb_base 0x%08x)\n",
++				 waited_ms,
++				 airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)),
++				 airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX)),
++				 airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX)),
++				 airoha_fe_rr(ppe->eth, REG_PPE_TB_BASE(0)));
++		}
+ 	}
+ 	if (!stopped)
+ 		why = EN7523_FAULT_INGRESS;
+@@ -4290,6 +4522,8 @@
+ 		}
+ 		if (READ_ONCE(ppe->en7523_quiesced))
+ 			break;	/* a wipe is due, and restarts the audit */
++		if (airoha_ppe_en7523_inv_pending(ppe, i))
++			continue;	/* en7523_inv_work verifies this slot */
+ 		if (airoha_ppe_en7523_slot_orphan(ppe, i))
+ 			suspect = i;
+ 	}
+@@ -4302,12 +4536,13 @@
+ 		msleep(EN7523_PPE_SETTLE_MS);
+ 		spin_lock_bh(&ppe_lock);
+ 		if (!READ_ONCE(ppe->en7523_quiesced) &&
++		    !airoha_ppe_en7523_inv_pending(ppe, suspect) &&
+ 		    airoha_ppe_en7523_slot_orphan(ppe, suspect)) {
+ 			orphan = true;
+ 			spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
+ 			airoha_ppe_en7523_latch_fault(ppe, EN7523_FAULT_ORPHAN);
+ 			spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+-			airoha_ppe_en7523_quiesce(ppe);
++			airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_ORPHAN);
+ 		}
+ 		spin_unlock_bh(&ppe_lock);
+ 	}
+@@ -4328,6 +4563,64 @@
+ 	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
+ }
+ 
++/* Verify DRAM slots invalidated in place by FLOW_CLS_DESTROY after
++ * EN7523_PPE_INV_SETTLE_MS. If hardware resurrected any slot back to BIND
++ * (PPE-BIND-01), immediately fall back to a full engine stop and table wipe.
++ */
++static void airoha_ppe_en7523_inv_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(to_delayed_work(work),
++					      struct airoha_ppe,
++					      en7523_inv_work);
++	u64 now = get_jiffies_64(), next_due = 0;
++	bool bounce = false;
++	u8 i, keep = 0;
++
++	spin_lock_bh(&ppe_lock);
++	if (READ_ONCE(ppe->en7523_quiesced) || READ_ONCE(ppe->en7523_dead)) {
++		ppe->en7523_inv_n = 0;
++		spin_unlock_bh(&ppe_lock);
++		return;
++	}
++	for (i = 0; i < ppe->en7523_inv_n; i++) {
++		u16 sw_idx = ppe->en7523_inv[i].sw_idx;
++		u64 due = ppe->en7523_inv[i].due;
++		struct airoha_foe_entry *hwe;
++
++		if (now < due) {
++			if (!next_due || due < next_due)
++				next_due = due;
++			ppe->en7523_inv[keep++] = ppe->en7523_inv[i];
++			continue;
++		}
++		hwe = ppe->foe + sw_idx * sizeof(*hwe);
++		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) ==
++		    AIROHA_FOE_STATE_BIND) {
++			bounce = true;
++			atomic64_inc(&ppe->en7523_stats.destroy_inplace_bounce);
++		} else {
++			atomic64_inc(&ppe->en7523_stats.destroy_inplace_ok);
++		}
++	}
++	if (bounce) {
++		ppe->en7523_inv_n = 0;
++		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_DESTROY);
++	} else {
++		ppe->en7523_inv_n = keep;
++	}
++	spin_unlock_bh(&ppe_lock);
++
++	if (bounce) {
++		dev_warn_ratelimited(ppe->eth->dev,
++				     "EN7523 PPE: in-place delete bounced back to BIND; triggering full table wipe\n");
++	} else if (next_due && !READ_ONCE(ppe->en7523_dead)) {
++		unsigned long delay = max_t(unsigned long, 1,
++					    (unsigned long)(next_due - now));
++
++		schedule_delayed_work(&ppe->en7523_inv_work, delay);
++	}
++}
++
+ static void airoha_ppe_en7523_flush_work(struct work_struct *work)
+ {
+ 	struct airoha_ppe *ppe = container_of(work, struct airoha_ppe,
+@@ -4530,7 +4823,7 @@
+ 	struct airoha_ppe *ppe = eth ? eth->ppe : NULL;
+ 
+ 	if (ppe && airoha_is(eth, en7523))
+-		airoha_ppe_en7523_quiesce(ppe);
++		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_XPON);
+ }
+ 
+ /* A WED is going away (wcid < 0) or one of its stations is (wcid >= 0): no
+@@ -4571,14 +4864,15 @@
+ 			 * a flow that was bound after an early wipe
+ 			 */
+ 			if (!dropped++)
+-				airoha_ppe_en7523_quiesce(ppe);
++				airoha_ppe_en7523_quiesce_for(ppe,
++							      EN7523_Q_WDMA);
+ 		}
+ 		spin_unlock_bh(&ppe_lock);
+ 	}
+ 	rhashtable_walk_stop(&iter);
+ 	rhashtable_walk_exit(&iter);
+ 	if (dropped)
+-		airoha_ppe_en7523_quiesce(ppe);
++		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_WDMA);
+ 	mutex_unlock(&flow_offload_mutex);
+ 
+ 	atomic64_add(dropped, &ppe->en7523_stats.wdma_dropped);
+@@ -4614,7 +4908,7 @@
+ 		return NOTIFY_DONE;
+ 
+ 	if (dev->type == ARPHRD_PPP || is_vlan_dev(dev))
+-		airoha_ppe_en7523_quiesce(ppe);
++		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_NETDEV);
+ 
+ 	return NOTIFY_DONE;
+ }
+@@ -5413,6 +5707,8 @@
+ 	INIT_WORK(&ppe->en7523_flush_work, airoha_ppe_en7523_flush_work);
+ 	INIT_DELAYED_WORK(&ppe->en7523_audit_work,
+ 			  airoha_ppe_en7523_audit_work);
++	INIT_DELAYED_WORK(&ppe->en7523_inv_work,
++			  airoha_ppe_en7523_inv_work);
+ 	spin_lock_init(&ppe->en7523_gate_lock);
+ 	mutex_init(&ppe->en7523_flush_mutex);
+ 	eth->ppe = ppe;
+@@ -5575,6 +5871,7 @@
+ 	}
+ 	cancel_work_sync(&eth->ppe->en7523_flush_work);
+ 	cancel_delayed_work_sync(&eth->ppe->en7523_audit_work);
++	cancel_delayed_work_sync(&eth->ppe->en7523_inv_work);
+ 	if (airoha_is(eth, en7523) && READ_ONCE(eth->ppe->en7523_ready)) {
+ 		/* the next probe finds what this one found */
+ 		spin_lock_irq(&eth->ppe->en7523_gate_lock);
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -425,10 +425,23 @@
+ 	P(gpon_revalidate_update);
+ 	P(gpon_revalidate_drop);
+ 	P(quiesce_events);
++	P(quiesce_destroy);
++	P(quiesce_block);
++	P(quiesce_wdma);
++	P(quiesce_xpon);
++	P(quiesce_netdev);
++	P(quiesce_revalidate);
++	P(quiesce_sram_err);
++	P(quiesce_orphan);
++	P(destroy_inplace_ok);
++	P(destroy_inplace_bounce);
++	P(destroy_inplace_overflow);
+ 	P(flush_runs);
+ 	P(flushed_entries);
+ 	P(flush_verify_fail);
+ 	P(engine_busy_timeout);
++	P(busy_recovered);
++	P(busy_wait_max_ms);
+ 	P(wipe_retry);
+ 	P(late_writeback);
+ 	P(sram_selftest_fail);

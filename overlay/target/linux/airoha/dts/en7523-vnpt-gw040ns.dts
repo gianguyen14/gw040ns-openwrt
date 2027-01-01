@@ -467,6 +467,7 @@
 			reg = <0x00010000 0 0 0 0>; /* Endpoint 0001:01:00.0 (14c3:7906) */
 			mediatek,mtd-eeprom = <&reservearea 0x4c000>;
 			airoha,npu = <&npu>;	/* mt7915e.npu_enable=1 */
+			airoha,eth = <&eth>;	/* PPE handle for Wi-Fi upload offload */
 
 			led {
 				led-active-low;

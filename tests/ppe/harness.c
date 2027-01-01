@@ -25,6 +25,9 @@ static void *lookup(unsigned long cookie);
 static struct hlist_node *walk_first(void);
 static void *walk_next(struct rhashtable_iter *i);
 #include "driver.inc"
+#ifdef EN7523_PPE_INV_SLOTS
+#define airoha_ppe_en7523_quiesce(p) airoha_ppe_en7523_quiesce_for((p), EN7523_Q_OTHER)
+#endif
 
 #if defined(NO_airoha_ppe_en7523_set_ingress) && !defined(NO_airoha_ppe_en7523_setup)
 /* the driver of v1.3.0-ppe-test2: airoha_eth.c wrote the register itself */
@@ -58,6 +61,9 @@ static void airoha_ppe_en7523_ingress_release(struct airoha_eth *eth, int gdm, u
 /* ---- hardware ---- */
 static u32 reg[0x3000 / 4], sram[N_SRAM][W], port[W];
 static bool sram_timeout, busy_stuck, sram_silent, learn_always;
+static u64 busy_until_us;
+static int en_while_busy, tb_while_busy;
+static bool hw_busy(void) { return busy_stuck || (busy_until_us && now_us < busy_until_us); }
 /* When the SRAM port does not acknowledge. All of them give the state seen on
  * hardware with v1.3.0-rc3; which one is true is not known. */
 enum { PORT_ALWAYS, PORT_NEEDS_EN, PORT_READ_NEEDS_EN, PORT_NEEDS_TABLE, PORT_NEEDS_BOTH, PORT_MODES };
@@ -156,7 +162,7 @@ static u32 airoha_fe_rr(struct airoha_eth *eth, u32 off)
 	u32 v = reg[off / 4];
 
 	if (off == REG_PPE_GLO_CFG(0))
-		v = (v & ~PPE_GLO_CFG_BUSY_MASK) | (busy_stuck ? PPE_GLO_CFG_BUSY_MASK : 0);
+		v = (v & ~PPE_GLO_CFG_BUSY_MASK) | (hw_busy() ? PPE_GLO_CFG_BUSY_MASK : 0);
 	if (off >= REG_PPE_RAM_ENTRY(0, 0) && off < REG_PPE_RAM_ENTRY(0, W))
 		v = port[(off - REG_PPE_RAM_ENTRY(0, 0)) / 4];
 	return v;
@@ -185,8 +191,15 @@ static void airoha_fe_wr(struct airoha_eth *eth, u32 off, u32 v)
 	}
 	if (off == REG_PPE_GLO_CFG(0) && en_stuck)
 		v &= ~PPE_GLO_CFG_EN_MASK;
+	if (off == REG_PPE_GLO_CFG(0) && (v & PPE_GLO_CFG_EN_MASK) && hw_busy())
+		en_while_busy++;
+	if (off == REG_PPE_TB_BASE(0) && hw_busy())
+		tb_while_busy++;
 	if (!stuck_reg || off != stuck_reg)
 		reg[off / 4] = v;
+	if (off == REG_PPE_GLO_CFG(0) && !(v & PPE_GLO_CFG_EN_MASK) &&
+	    !npu_force_cpu && !ppe->en7523_quiesced)
+		black_hole++;
 	if (boot_engine && !(reg[REG_PPE_GLO_CFG(0) / 4] & PPE_GLO_CFG_EN_MASK) &&
 	    (on_ppe(0) || on_ppe(1))) {
 		if (!black_hole++ || !black_hole_since)
@@ -258,6 +271,12 @@ static void works(void)
 		airoha_ppe_en7523_audit_work(&ppe->en7523_audit_work.work);
 	}
 #endif
+#ifdef EN7523_PPE_INV_SLOTS
+	if (ppe->en7523_inv_work.work.pending && ppe->en7523_inv_work.due <= now_us) {
+		ppe->en7523_inv_work.work.pending = false;
+		airoha_ppe_en7523_inv_work(&ppe->en7523_inv_work.work);
+	}
+#endif
 }
 static void pass(u64 ms)	/* time passes and the work queue runs */
 {
@@ -279,6 +298,7 @@ static void setup_raw(void)
 	memset(&en7523_foe_buf, 0, sizeof(en7523_foe_buf));
 	memset(reg, 0, sizeof(reg)); memset(sram, 0, sizeof(sram));
 	sram_timeout = busy_stuck = sram_silent = learn_always = false; port_refused = 0; sleep_hook = NULL; dma_live = 0; max_sleep_ms = 0;
+	busy_until_us = 0; en_while_busy = 0; tb_while_busy = 0;
 	if (ppe) { free(ppe->foe_flow); free(ppe); }
 	ppe = calloc(1, sizeof(*ppe));
 	ppe->eth = &eth; eth.ppe = ppe; en7523_ppe = ppe;
@@ -287,6 +307,9 @@ static void setup_raw(void)
 	en7523_hw_offload = true; en7523_age_off = 0;
 #ifndef OLD_DRIVER
 	en7523_sram = 0;
+#endif
+#ifdef EN7523_PPE_INV_SLOTS
+	en7523_destroy_wipe = 0;
 #endif
 	reg[REG_PPE_TB_CFG(0) / 4] = TB_CFG_RESET;
 	reg[REG_PPE_GLO_CFG(0) / 4] = GLO_RESET;
@@ -319,6 +342,11 @@ static int start(void)
 }
 static void setup(void)
 {
+	npu_force_cpu = true;
+	npu_force_cpu_fail = false;
+#if defined(NEW_DRIVER) && !defined(NO_airoha_ppe_en7523_set_ingress)
+	en7523_wifi_up = 0;
+#endif
 	setup_raw();
 	assert(!start());
 	assert(engine());
@@ -487,6 +515,9 @@ static void t_port_dies(void)
 {
 	struct airoha_flow_table_entry *e = flow();
 
+#ifdef EN7523_PPE_INV_SLOTS
+	en7523_destroy_wipe = 1;
+#endif
 	bind(e, SLOT); sram_timeout = true;
 	destroy(e); CHECK(!engine()); pass(50);
 	CHECK(!engine() && ppe->en7523_fault && !en7523_hw_offload && look().sw);
@@ -929,6 +960,9 @@ static void t_destroy_bound(void)
 {
 	struct airoha_flow_table_entry *e = flow();
 
+#ifdef EN7523_PPE_INV_SLOTS
+	en7523_destroy_wipe = 1;
+#endif
 	bind(e, SLOT);
 	destroy(e);
 	CHECK(!engine());			/* at once, before any wipe */
@@ -944,6 +978,9 @@ static void t_block_released(void)
 #else
 	airoha_ppe_flow_block_released(&eth);
 	CHECK(!engine() && hlist_empty(&ppe->flows) && hlist_empty(&ppe->pending_flows));
+#ifdef EN7523_PPE_INV_SLOTS
+	CHECK(stat(quiesce_block) == 1);
+#endif
 	pass(50);
 	CHECK(engine() && !packet(SLOT, -1) && !packet(SLOT + 1, -1));
 #endif
@@ -1057,6 +1094,9 @@ static long fuzz(unsigned seed, int hold_ms, bool use_sram, int *faults)
 #ifndef OLD_DRIVER
 	en7523_sram = use_sram;
 #endif
+#ifdef EN7523_PPE_INV_SLOTS
+	en7523_destroy_wipe = 1;
+#endif
 	wipe();
 	for (k = 0; k < 120; k++) {
 		i = rand() % n;
@@ -1094,6 +1134,137 @@ static long fuzz(unsigned seed, int hold_ms, bool use_sram, int *faults)
 	return worst;
 }
 
+#if defined(NEW_DRIVER) && !defined(NO_airoha_ppe_en7523_set_ingress)
+/* Wi-Fi upload offload (954-03): FORCE_TO_CPU stays 1 by default, clears only
+ * when en7523_wifi_up=1 and PPE is running, returns to 1 before PPE stops on
+ * sync_flush / fault, and fails closed if NPU refuses.
+ */
+static void t_wifi_up_force_cpu(void)
+{
+	CHECK(en7523_wifi_up == 0);
+	CHECK(npu_force_cpu == true);
+
+	/* enable wifi_up and wipe/restart: NPU goes to PPE only after EN=1 */
+	en7523_wifi_up = 1;
+	CHECK(!airoha_ppe_en7523_sync_flush());
+	CHECK(engine());
+	CHECK(npu_force_cpu == false);
+
+	/* switch HW NAT off: FORCE_TO_CPU must return to 1 BEFORE EN clears */
+	en7523_hw_offload = false;
+	CHECK(!airoha_ppe_en7523_sync_flush());
+	CHECK(npu_force_cpu == true);
+
+	/* negative control: NPU refuses FORCE_TO_CPU=0 -> fails closed */
+	en7523_hw_offload = true;
+	npu_force_cpu_fail = true;
+	CHECK(!airoha_ppe_en7523_engine_resume());
+	CHECK(engine());
+	CHECK(npu_force_cpu == true);
+	CHECK(en7523_wifi_up == 0);
+
+	/* cleanup */
+	npu_force_cpu_fail = false;
+	en7523_hw_offload = false;
+	CHECK(!airoha_ppe_en7523_sync_flush());
+	CHECK(npu_force_cpu == true);
+}
+#endif
+
+#ifdef EN7523_PPE_INV_SLOTS
+/* 954-04: normal bound FLOW_CLS_DESTROY invalidates DRAM slot in place and
+ * verifies after settle with zero table switches, while keeping the slot out
+ * of reuse during the settle window.
+ */
+static void t_destroy_inplace_clean(void)
+{
+	long sw0 = stat(table_switches);
+	struct airoha_flow_table_entry *e;
+
+	for (int i = 0; i < 50; i++) {
+		e = flow();
+		CHECK(bind(e, SLOT + i));
+		destroy(e);
+		CHECK(engine() && hw_state(SLOT + i) == AIROHA_FOE_STATE_INVALID);
+		/* slot held out of reuse until verified */
+		CHECK(!bind(flow(), SLOT + i));
+		pass(EN7523_PPE_INV_SETTLE_MS + 15);
+		CHECK(engine() && !ppe->en7523_fault);
+	}
+	CHECK(stat(table_switches) == sw0);
+	CHECK(stat(quiesce_destroy) == 0);
+	CHECK(stat(destroy_inplace_ok) == 50);
+	/* after settle, slot is reusable again */
+	CHECK(bind(flow(), SLOT));
+	pass(1200);
+	CHECK(!ppe->en7523_fault);
+}
+/* 954-04: if hardware resurrects an in-place deleted slot (PPE-BIND-01),
+ * en7523_inv_work detects the bounce and triggers a full table wipe.
+ */
+static void t_destroy_inplace_bounce(void)
+{
+	long sw0 = stat(table_switches);
+	struct airoha_flow_table_entry *e = flow();
+
+	CHECK(bind(e, SLOT));
+	packet(SLOT, 10);			/* full-entry write-back at +10 ms */
+	destroy(e);
+	CHECK(engine());
+	pass(EN7523_PPE_INV_SETTLE_MS + 80);
+	CHECK(stat(destroy_inplace_bounce) == 1);
+	CHECK(stat(quiesce_destroy) == 1);
+	CHECK(stat(table_switches) == sw0 + 1);
+	CHECK(engine() && !ppe->en7523_fault && packet(SLOT, -1) == 0);
+}
+/* 954-04: >64 bound destroys in one settle window coalesce into 1 wipe. */
+static void t_destroy_inplace_overflow(void)
+{
+	struct airoha_flow_table_entry *es[EN7523_PPE_INV_SLOTS + 1];
+	long sw0 = stat(table_switches);
+
+	for (int i = 0; i <= EN7523_PPE_INV_SLOTS; i++) {
+		es[i] = flow();
+		CHECK(bind(es[i], SLOT + i));
+	}
+	for (int i = 0; i <= EN7523_PPE_INV_SLOTS; i++)
+		destroy(es[i]);
+	CHECK(!engine());
+	CHECK(stat(destroy_inplace_overflow) == 1);
+	CHECK(stat(quiesce_destroy) == 1);
+	pass(80);
+	CHECK(engine() && !ppe->en7523_fault && stat(table_switches) == sw0 + 1);
+}
+/* 954-04: BUSY stays set for 1500 ms (> 20 ms) while PPE stays stopped on CPU
+ * path, then clears -> recovers cleanly without faulting and never sets EN=1
+ * while BUSY=1.
+ */
+static void t_busy_grace_recovers(void)
+{
+	CHECK(bind(flow(), SLOT));
+	busy_until_us = now_us + 1500 * 1000ULL;
+	wipe();
+	CHECK(engine() && !ppe->en7523_fault);
+	CHECK(stat(busy_recovered) >= 1 && stat(busy_wait_max_ms) >= 1450);
+	CHECK(en_while_busy == 0 && !packet(SLOT, -1));
+}
+/* 954-04: BUSY stays set after port_close and a write-back lands right before
+ * BUSY clears -> grace path re-wipes, re-settles and verifies clean.
+ */
+static void t_busy_grace_post_port(void)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	CHECK(bind(e, SLOT));
+	busy_until_us = now_us + 800 * 1000ULL;
+	packet(SLOT, 700);
+	wipe();
+	CHECK(engine() && !ppe->en7523_fault);
+	CHECK(stat(busy_recovered) >= 1 && en_while_busy == 0);
+	CHECK(packet(SLOT, -1) == 0);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*fn)(void); } t[] = {
@@ -1117,6 +1288,16 @@ int main(int argc, char **argv)
 		{ "EN does not come back", t_en_stuck },
 		{ "path: two registers, for 3 s", t_path },
 		{ "enable without a registered device", t_not_registered },
+#if !defined(NO_airoha_ppe_en7523_set_ingress)
+		{ "Wi-Fi upload FORCE_TO_CPU stays synchronized with PPE", t_wifi_up_force_cpu },
+#endif
+#ifdef EN7523_PPE_INV_SLOTS
+		{ "in-place destroy verifies clean without table switches", t_destroy_inplace_clean },
+		{ "in-place destroy bounce triggers full table wipe", t_destroy_inplace_bounce },
+		{ "in-place destroy burst overflow coalesces into one wipe", t_destroy_inplace_overflow },
+		{ "BUSY clearing within 5 s grace recovers on CPU path", t_busy_grace_recovers },
+		{ "BUSY clearing after late write-back re-verifies clean", t_busy_grace_post_port },
+#endif
 #endif
 		{ "bind, wipe, bind again", t_normal },
 		{ "C1 write into a table that is in use again", t_reused_table },
@@ -1157,6 +1338,9 @@ int main(int argc, char **argv)
 		setup(); t[i].fn();
 #ifdef NEW_DRIVER
 		CHECK(!black_hole);
+#endif
+#ifdef EN7523_PPE_INV_SLOTS
+		CHECK(!en_while_busy && !tb_while_busy);
 #endif
 		if (black_hole && !quiet)
 			printf("    ingress on a stopped PPE\n");

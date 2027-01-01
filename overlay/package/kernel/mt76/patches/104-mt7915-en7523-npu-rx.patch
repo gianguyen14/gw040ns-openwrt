@@ -7,6 +7,11 @@ rings of its own; it is told about stations and block ack sessions. The rings
 of this driver stay allocated. Any reset of the DMA stops the NPU and uses them
 again.
 
+When the PPE Wi-Fi upload switch (airoha_eth.en7523_wifi_up) is enabled, the
+NPU returns unbound frames with FOE hash and PPE CPU reason in word 1 of the
+host RX descriptor; mt7915_npu_check_ppe() hands those to airoha_ppe_check_skb()
+so pending flows can bind in hardware.
+
 Not verified on hardware.
 
 --- a/agg-rx.c
@@ -34,6 +39,17 @@ Not verified on hardware.
  	void (*rx_rro_ind_process)(struct mt76_dev *dev, void *data);
  	int (*rx_rro_add_msdu_page)(struct mt76_dev *dev, struct mt76_queue *q,
  				    dma_addr_t p, void *data);
+--- a/mt7915/Makefile
++++ b/mt7915/Makefile
+@@ -4,7 +4,7 @@
+ obj-$(CONFIG_MT7915E) += mt7915e.o
+ 
+ mt7915e-y := pci.o init.o dma.o eeprom.o main.o mcu.o mac.o \
+-	     debugfs.o mmio.o
++	     debugfs.o mmio.o npu.o
+ 
+ mt7915e-$(CONFIG_NL80211_TESTMODE) += testmode.o
+ mt7915e-$(CONFIG_MT798X_WMAC) += soc.o
 --- a/mt7915/dma.c
 +++ b/mt7915/dma.c
 @@ -306,6 +306,10 @@
@@ -73,6 +89,16 @@ Not verified on hardware.
  
  	mt76_dma_cleanup(&dev->mt76);
  }
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -527,6 +527,7 @@
+ 		status->flag |= RX_FLAG_8023;
+ 		mt7915_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
+ 				     *info);
++		mt7915_npu_check_ppe(dev, q, msta, skb, *info);
+ 	}
+ 
+ 	if (rxv && mode >= MT_PHY_TYPE_HE_SU && !(status->flag & RX_FLAG_8023))
 --- a/mt7915/main.c
 +++ b/mt7915/main.c
 @@ -804,7 +804,9 @@
@@ -115,17 +141,6 @@ Not verified on hardware.
  		ret = mt7915_mcu_add_rx_ba(dev, params, false);
  		break;
  	case IEEE80211_AMPDU_TX_OPERATIONAL:
---- a/mt7915/Makefile
-+++ b/mt7915/Makefile
-@@ -4,7 +4,7 @@
- obj-$(CONFIG_MT7915E) += mt7915e.o
- 
- mt7915e-y := pci.o init.o dma.o eeprom.o main.o mcu.o mac.o \
--	     debugfs.o mmio.o
-+	     debugfs.o mmio.o npu.o
- 
- mt7915e-$(CONFIG_NL80211_TESTMODE) += testmode.o
- mt7915e-$(CONFIG_MT798X_WMAC) += soc.o
 --- a/mt7915/mmio.c
 +++ b/mt7915/mmio.c
 @@ -930,6 +930,7 @@
@@ -138,15 +153,16 @@ Not verified on hardware.
  		.sta_add = mt7915_mac_sta_add,
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
-@@ -262,6 +262,7 @@
+@@ -262,6 +262,8 @@
  	};
  
  	struct mt7915_hif *hif2;
 +	struct en7523_npu *npu;	/* owns the RX data rings if set */
++	struct airoha_ppe_dev *npu_ppe;
  	struct mt7915_reg_desc reg;
  	u8 q_id[MT7915_MAX_QUEUE];
  	u32 q_int_mask[MT7915_MAX_QUEUE];
-@@ -478,6 +479,26 @@
+@@ -478,6 +480,33 @@
  void mt7915_dma_prefetch(struct mt7915_dev *dev);
  void mt7915_dma_cleanup(struct mt7915_dev *dev);
  int mt7915_dma_reset(struct mt7915_dev *dev, bool force);
@@ -159,6 +175,9 @@ Not verified on hardware.
 +		      u16 ssn, u16 size);
 +void mt7915_npu_rx_bar(struct mt76_dev *mdev, struct mt76_wcid *wcid, u8 tid,
 +		       u16 ssn);
++void mt7915_npu_check_ppe(struct mt7915_dev *dev, enum mt76_rxq_id q,
++			  struct mt7915_sta *msta, struct sk_buff *skb,
++			  u32 info);
 +#else
 +#define MT7915_NPU_MAX_WCID	MT7915_WTBL_STA
 +#define mt7915_npu_rx_bar	NULL
@@ -169,13 +188,17 @@ Not verified on hardware.
 +static inline void mt7915_npu_rx_ba(struct mt7915_dev *dev,
 +				    struct mt7915_sta *msta, u16 tid,
 +				    u16 ssn, u16 size) { }
++static inline void mt7915_npu_check_ppe(struct mt7915_dev *dev,
++					enum mt76_rxq_id q,
++					struct mt7915_sta *msta,
++					struct sk_buff *skb, u32 info) { }
 +#endif
  int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset);
  int mt7915_txbf_init(struct mt7915_dev *dev);
  void mt7915_init_txpower(struct mt7915_phy *phy);
 --- /dev/null
 +++ b/mt7915/npu.c
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,235 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/* RX data rings through the NPU of the EN7523. Experimental, not verified on
 + * hardware, off unless npu_enable=1. The driver's own rings stay as they are and
@@ -187,7 +210,18 @@ Not verified on hardware.
 +#include "../dma.h"
 +
 +#if IS_ENABLED(CONFIG_NET_AIROHA_EN7523_NPU)
++#include <linux/soc/airoha/airoha_offload.h>
 +#include <linux/soc/airoha/en7523_npu.h>
++
++/* EN7523 NPU V1 host RX descriptor word 1 (hostadpt.ko / npu_rv32.bin):
++ * bits 14:0 = FOE entry hash (0x7fff = invalid), bits 19:15 = PPE CPU reason.
++ */
++#define EN7523_NPU_INFO_FOE		GENMASK(14, 0)
++#define EN7523_NPU_INFO_CRSN		GENMASK(19, 15)
++#define EN7523_NPU_FOE_INVALID		0x7fff
++#define EN7523_PPE_CRSN_FOE_UNHIT	0x0d
++#define EN7523_PPE_CRSN_HIT_UNBIND	0x0e
++#define EN7523_PPE_CRSN_RATE_REACHED	0x0f
 +
 +static bool npu_enable;
 +module_param(npu_enable, bool, 0444);
@@ -197,12 +231,44 @@ Not verified on hardware.
 +	MT_RXQ_MAIN, MT_RXQ_BAND1,
 +};
 +
-+static void mt7915_npu_rx(void *priv, int band, struct sk_buff *skb)
++static void mt7915_npu_rx(void *priv, int band, struct sk_buff *skb, u32 info)
 +{
 +	struct mt76_dev *mdev = priv;
-+	u32 info = 0;
 +
 +	mdev->drv->rx_skb(mdev, npu_rxq[band], skb, &info);
++}
++
++void mt7915_npu_check_ppe(struct mt7915_dev *dev, enum mt76_rxq_id q,
++			  struct mt7915_sta *msta, struct sk_buff *skb,
++			  u32 info)
++{
++	struct airoha_ppe_dev *ppe = READ_ONCE(dev->npu_ppe);
++	struct net_device *orig_dev;
++	struct ieee80211_vif *vif;
++	struct wireless_dev *wdev;
++	u16 hash = FIELD_GET(EN7523_NPU_INFO_FOE, info);
++	u8 crsn = FIELD_GET(EN7523_NPU_INFO_CRSN, info);
++
++	if (!ppe || !msta || !msta->vif ||
++	    (q != MT_RXQ_MAIN && q != MT_RXQ_BAND1) ||
++	    hash == EN7523_NPU_FOE_INVALID)
++		return;
++
++	if (crsn != EN7523_PPE_CRSN_FOE_UNHIT &&
++	    crsn != EN7523_PPE_CRSN_HIT_UNBIND &&
++	    crsn != EN7523_PPE_CRSN_RATE_REACHED)
++		return;
++
++	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
++	wdev = ieee80211_vif_to_wdev(vif);
++	if (!wdev || !wdev->netdev)
++		return;
++
++	orig_dev = skb->dev;
++	skb->dev = wdev->netdev;
++	skb_set_mac_header(skb, 0);
++	airoha_ppe_dev_check_skb(ppe, skb, hash, true);
++	skb->dev = orig_dev;
 +}
 +
 +static void mt7915_npu_rx_done(void *priv, int band, struct napi_struct *napi)
@@ -309,6 +375,15 @@ Not verified on hardware.
 +		writel(base[i], &q->regs->desc_base);
 +		writel(q->ndesc, &q->regs->ring_size);
 +	}
++	{
++		struct airoha_ppe_dev *ppe = airoha_ppe_get_dev(mdev->dev);
++
++		if (IS_ERR_OR_NULL(ppe))
++			dev_dbg(mdev->dev, "NPU PPE handle unavailable (%d)\n",
++				PTR_ERR_OR_ZERO(ppe));
++		else
++			WRITE_ONCE(dev->npu_ppe, ppe);
++	}
 +	WRITE_ONCE(dev->npu, npu);
 +	dev_info(mdev->dev, "receiving through the NPU\n");
 +}
@@ -317,11 +392,15 @@ Not verified on hardware.
 +void mt7915_npu_stop(struct mt7915_dev *dev)
 +{
 +	struct en7523_npu *npu = dev->npu;
++	struct airoha_ppe_dev *ppe = dev->npu_ppe;
 +
 +	if (!npu)
 +		return;
 +	WRITE_ONCE(dev->npu, NULL);
 +	en7523_npu_stop(npu);
++	WRITE_ONCE(dev->npu_ppe, NULL);
++	if (ppe)
++		airoha_ppe_put_dev(ppe);
 +}
 +
 +/* A station number is given out or taken back */

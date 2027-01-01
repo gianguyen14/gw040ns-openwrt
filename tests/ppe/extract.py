@@ -8,6 +8,7 @@ usage: extract.py LINUX_SRC > driver.inc"""
 import re, sys
 
 ROOTS = """airoha_ppe_en7523_flush airoha_ppe_en7523_flush_work airoha_ppe_en7523_audit_work
+airoha_ppe_en7523_inv_work airoha_ppe_en7523_quiesce_for
 airoha_ppe_en7523_quiesce airoha_ppe_foe_insert_entry airoha_ppe_flow_block_released
 airoha_ppe_flow_offload_destroy airoha_ppe_en7523_alloc_tables airoha_ppe_en7523_foe_alloc
 airoha_ppe_en7523_sync_flush airoha_ppe_en7523_engine_resume airoha_ppe_en7523_wdma_drop
@@ -70,6 +71,8 @@ types = "\n".join([enum_with("FE_PSE_PORT_GDM1"), enum_with("AIROHA_FOE_STATE_BI
                    block(hdr, r"^struct airoha_ppe \{")])
 if regs_used:
     types = enum_with("EN7523_FAULT_NONE") + types
+if "EN7523_Q_OTHER" in hdr:
+    types = enum_with("EN7523_Q_OTHER") + types
 data = "\n".join(re.findall(r"^static (?:unsigned int|bool|char) en7523_\w+(?:\[\w+\])?(?: = [^;]+)?;\n", src, re.M) +
                  [block(src, r"^static struct \{\n\tvoid \*cpu")] +
                  ["static struct airoha_ppe *en7523_ppe;\n"] +

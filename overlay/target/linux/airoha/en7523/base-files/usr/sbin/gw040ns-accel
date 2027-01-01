@@ -25,6 +25,9 @@
 #                                     wdma        HW NAT hands downloads to the WED
 #                                                 without the CPU; needs wed, downstream
 #                                                 and then "enable"
+#                                     wifi_up     HW NAT for uploads of Wi-Fi clients via
+#                                                 NPU -> QDMA0 TX ring 6 -> PPE -> GPON;
+#                                                 needs npu and "enable" (default off)
 #                                   downstream and wifi take effect with "enable" or at
 #                                   once when HW NAT runs; wed and npu restart the Wi-Fi
 #                                   and are refused while HW NAT runs
@@ -94,8 +97,16 @@ dbg_read() {
 # The driver has to be loaded again. LRO is a feature flag of the port.
 SYSMOD=${GW040NS_ACCEL_SYSMOD:-/sys/module}
 ETHTOOL=${GW040NS_ACCEL_ETHTOOL:-ethtool}
-# test harness with fake parameters but no fake ethtool: hands off the real ports
+USTEERINIT=${GW040NS_ACCEL_USTEERINIT:-/etc/init.d/usteer}
+# test harness with fake parameters but no fake ethtool/usteer: hands off the real host
 [ "$PARAMS" = /sys/module/airoha_eth/parameters ] || [ -n "$GW040NS_ACCEL_ETHTOOL" ] || ETHTOOL=false
+[ "$PARAMS" = /sys/module/airoha_eth/parameters ] || [ -n "$GW040NS_ACCEL_USTEERINIT" ] || USTEERINIT=false
+
+usteer_kick() {
+	[ -x "$USTEERINIT" ] || return 0
+	"$USTEERINIT" running >/dev/null 2>&1 || return 0
+	"$USTEERINIT" restart >/dev/null 2>&1 || true
+}
 
 lro_off() {
 	command -v "$ETHTOOL" >/dev/null 2>&1 || return 0
@@ -134,6 +145,7 @@ wifi_accel_off() {
 	limit 60 insmod mt7915e npu_enable=0 || { WHY="the Wi-Fi driver does not load again"; return 1; }
 	rm -f "$RUN/wifi"
 	limit 60 wifi up
+	usteer_kick
 	log "Wi-Fi driver loaded again without WED and NPU"
 }
 
@@ -151,11 +163,11 @@ zero() {
 # After kernel_off: the engine is stopped and the table is empty
 knobs_off() {
 	krc=0
-	for k in en7523_wifi_cpu en7523_tx_fc en7523_lan_pace napi_defer_hard_irqs napi_gro_flush_timeout; do
+	for k in en7523_wifi_up en7523_wifi_cpu en7523_tx_fc en7523_lan_pace napi_defer_hard_irqs napi_gro_flush_timeout; do
 		zero "$k" || krc=1
 	done
 	zero en7523_gpon_dir 1 || krc=1
-	for k in downstream wifi ipv6 txfc pace coalesce lro; do rm -f "$RUN/set.$k"; done
+	for k in downstream wifi wifi_up ipv6 txfc pace coalesce lro; do rm -f "$RUN/set.$k"; done
 	return "$krc"
 }
 
@@ -175,6 +187,7 @@ wifi_accel_load() {
 	limit 60 insmod mt7915e npu_enable="$n" wed_enable="$w" || { WHY="the Wi-Fi driver does not load"; return 1; }
 	[ "$n" = 0 ] || [ "$(cat "$SYSMOD/mt7915e/parameters/npu_enable" 2>/dev/null)" = Y ] || { WHY="the Wi-Fi driver did not take npu_enable"; return 1; }
 	limit 60 wifi up
+	usteer_kick
 	[ "$n" = 0 ] || npu_running || { WHY="the NPU did not start, see dmesg"; return 1; }
 }
 
@@ -222,7 +235,7 @@ npu_used() {
 do_set() {
 	name=$1
 	case "$2" in on) v=1 ;; off) v=0 ;; *) echo "usage: gw040ns-accel set NAME on|off" >&2; return 1 ;; esac
-	case "$name" in downstream|wifi|ipv6|txfc|pace|coalesce|lro|wed|npu|wdma) ;; *) echo "unknown switch '$name'" >&2; return 1 ;; esac
+	case "$name" in downstream|wifi|wifi_up|ipv6|txfc|pace|coalesce|lro|wed|npu|wdma) ;; *) echo "unknown switch '$name'" >&2; return 1 ;; esac
 	if [ "$name" = npu ] && [ "$v" = 1 ]; then
 		[ -s "$NPUFW/en7523_npu_rv32.bin" ] && [ -s "$NPUFW/en7523_npu_data.bin" ] ||
 			{ echo "no NPU firmware in $NPUFW" >&2; return 1; }
@@ -240,6 +253,8 @@ do_set() {
 		fi ;;
 	wdma)
 		[ "$v" = 0 ] || is_set wed || { echo "'set wed on' first" >&2; return 1; } ;;
+	wifi_up)
+		[ "$v" = 0 ] || is_set npu || npu_running || { echo "'set npu on' first" >&2; return 1; } ;;
 	esac
 	mkdir -p "$RUN" || return 1
 	# first the way back
@@ -255,6 +270,7 @@ do_set() {
 	case "$name" in
 	downstream) [ ! -e "$RUN/ppe" ] || wparam en7523_gpon_dir $((1 + v * 2)) || src=1 ;;
 	wifi) [ ! -e "$RUN/ppe" ] || wparam en7523_wifi_cpu "$v" || src=1 ;;
+	wifi_up) [ ! -e "$RUN/ppe" ] || wparam en7523_wifi_up "$v" || src=1 ;;
 	ipv6) [ ! -e "$RUN/ppe" ] || wparam en7523_offload "$(compute_mask)" || src=1 ;;
 	txfc) wparam en7523_tx_fc "$v" || src=1 ;;
 	pace) wparam en7523_lan_pace "$v" || src=1 ;;
@@ -278,7 +294,7 @@ do_set() {
 		return 1
 	fi
 	# a flow is set up once: the ones that are there would stay as they are
-	case "$name" in downstream|wifi|ipv6|wdma) [ ! -e "$RUN/ppe" ] || "$FWINIT" reload >/dev/null 2>&1 ;; esac
+	case "$name" in downstream|wifi|wifi_up|ipv6|wdma) [ ! -e "$RUN/ppe" ] || "$FWINIT" reload >/dev/null 2>&1 ;; esac
 	t=$(trial_left)
 	left="until reboot"
 	[ -z "$t" ] || left="$t s left, then software again"
@@ -522,6 +538,9 @@ seconds() {
 wifi_accel_idle() {
 	[ -n "$GW040NS_KEEP_WIFI" ] && is_set wed && is_set npu && npu_running || return 1
 	awk '/^band[01]_rx_packets / && $2 > 0 {n++} END {exit n != 2}' "$NPUDBG" 2>/dev/null || return 1
+	# Never leave NPU sending Wi-Fi RX to a stopped PPE1
+	case "$(rparam en7523_wifi_up)" in 0|N|\?) ;; *) return 1 ;; esac
+	case "$(awk '$1 == "force_to_cpu" {print $2; exit}' "$NPUDBG" 2>/dev/null)" in ''|1) ;; *) return 1 ;; esac
 	case "$(rparam en7523_wed)" in 1|2) ;; *) return 1 ;; esac
 	echo 1 2>/dev/null > "$PARAMS/en7523_wed"
 	[ "$(rparam en7523_wed)" = 1 ] || return 1
@@ -532,7 +551,7 @@ wifi_accel_idle() {
 do_off() {
 	# Kernel first: stops the PPE and wipes every HW flow, before the firewall.
 	# Return: 0 ok, 1 ok + firewall changed, 2 kernel not verified (fail-closed)
-	rc=0
+	rc=0 kerr=0
 	if ! kernel_off; then
 		log "FAIL-CLOSED: $WHY. The firewall is set to software; reboot to be sure of the datapath."
 		rc=2
@@ -548,8 +567,10 @@ do_off() {
 		[ "$rc" = 0 ] && rc=1
 	fi
 	lro_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
-	knobs_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
-	{ [ "$rc" != 2 ] && wifi_accel_idle; } || wifi_accel_off || { log "FAIL-CLOSED: $WHY; reboot"; rc=2; }
+	knobs_off || { log "FAIL-CLOSED: $WHY"; rc=2; kerr=1; }
+	# A PPE-only fault should not drop Wi-Fi if knobs_off cleared wifi_up and
+	# WED+NPU are proven healthy on their own (wifi_accel_idle checks both).
+	{ [ "$kerr" = 0 ] && wifi_accel_idle; } || wifi_accel_off || { log "FAIL-CLOSED: $WHY; reboot"; rc=2; }
 	# last: a watcher that is killed half way starts over
 	stop_watch
 	return "$rc"
@@ -589,14 +610,14 @@ ppe_running() {
 	return 0
 }
 
-# A closed connection, an OMCI update or a link change stops the engine for up to
-# a second while the table is wiped. Longer than that is not running.
+# A closed connection, an OMCI update, a link change or a bounded BUSY grace
+# wait stops the engine for up to a few seconds while the table is wiped.
 ppe_running_soon() {
 	n=0
 	while ! ppe_running; do
 		[ "$DBG_fault" = 0 ] || return 1
 		n=$((n + 1))
-		[ "$n" -ge "${1:-10}" ] && return 1
+		[ "$n" -ge "${1:-15}" ] && return 1
 		sleep "${GW040NS_ACCEL_TICK:-1}"
 	done
 	return 0
@@ -618,7 +639,8 @@ do_watch() {
 			if [ -n "$end" ] && [ "$(awk '{print int($1)}' /proc/uptime)" -ge "$end" ]; then
 				rollback "trial time is over and nobody said 'gw040ns-accel keep'"
 			elif [ -e "$RUN/ppe" ] && ! ppe_running_soon && [ -e "$RUN/ppe" ]; then
-				rollback "$WHY"
+				# PPE-only fault: stop HW NAT, keep healthy WED+NPU so Wi-Fi does not drop
+				GW040NS_KEEP_WIFI=1 rollback "$WHY"
 			fi
 			# could not be verified: said so in the log, trying for ever does not help
 			[ -n "$GW040NS_ACCEL_ONCE" ] && [ ! -e "$RUN/watch" ] && return 0
@@ -655,6 +677,12 @@ do_enable() {
 	if ! ppe_running_soon; then
 		rollback "$WHY"
 		return 1
+	fi
+	if is_set wifi_up; then
+		if ! wparam en7523_wifi_up 1; then
+			rollback "kernel refused en7523_wifi_up=1 (NPU not ready?)"
+			return 1
+		fi
 	fi
 	stage_fw_on
 	if ! "$FWINIT" reload >/dev/null 2>&1 ||
@@ -718,8 +746,9 @@ do_status() {
 	echo "en7523_hw_offload: $(rparam en7523_hw_offload)"
 	echo "en7523_offload   : $(rparam en7523_offload)"
 	echo "en7523_gpon_dir  : $(rparam en7523_gpon_dir)"
+	[ -e "$PARAMS/en7523_wifi_up" ] && echo "en7523_wifi_up   : $(rparam en7523_wifi_up)"
 	on=
-	for k in downstream wifi ipv6 txfc pace coalesce lro wed npu wdma; do is_set "$k" && on="$on $k"; done
+	for k in downstream wifi wifi_up ipv6 txfc pace coalesce lro wed npu wdma; do is_set "$k" && on="$on $k"; done
 	echo "switches on      :${on:- none}"
 	echo "firewall offload : sw=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0) hw=$(fw_hw)"
 	t=$(trial_left)
@@ -798,6 +827,9 @@ do_validate() {
 		pr=$(dbg_get gpon_pcp_reject); lm=$(dbg_get gpon_lookup_miss)
 		if is_set wifi && [ "$run" = 1 ]; then
 			echo "  Wi-Fi through the PPE: prepared=$(dbg_get wifi_cpu_prepared) sent=$(dbg_get wifi_cpu_xmit) dropped=$(dbg_get wifi_cpu_drop) refused=$(dbg_get wifi_cpu_reject)"
+		fi
+		if is_set wifi_up && [ "$run" = 1 ]; then
+			echo "  Wi-Fi upload (NPU->PPE): bound=$(dbg_get bound_wifi_upstream) prepared=$(dbg_get wifi_up_prepared) refused=$(dbg_get wifi_up_reject) force_cpu=$(dbg_get wifi_up_force_cpu)"
 		fi
 		echo "  software-fallback reasons: pcp_reject=${pr:-?} lookup_miss=${lm:-?} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gpon_down_reject=$(dbg_get gpon_down_reject) proto_reject=$(dbg_get proto_reject) ingress_mismatch=$(dbg_get ingress_mismatch) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
 	fi

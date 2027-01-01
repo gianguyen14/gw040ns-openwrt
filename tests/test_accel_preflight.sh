@@ -398,6 +398,33 @@ run disable >/dev/null; is "  a plain disable still takes them out" "$(tail -1 "
 idle "$good" ""; is "  not asked to keep them: out" "$r" "0 2 0 "
 idle "${good/dead 0/dead 1}" 1; is "  the NPU is dead: out" "$r" "0 2 0 "
 idle "${good/band1_rx_packets 7/band1_rx_packets 0}" 1; is "  one band was never heard: out" "$r" "0 2 0 "
+# PPE-only fault (e.g. fault: busy, sw_path 0) during watch must NOT unload healthy WED+NPU
+knobs_dev; wifi_on 0 0; printf 'used 0\nrunning 1\ndead 0\n' > "$T/npu"
+run set wed on >/dev/null; run set wdma on >/dev/null; run enable 60 >/dev/null; run keep >/dev/null
+printf 'used 1\nrunning 1\ndead 0\nband0_rx_packets 12\nband1_rx_packets 19\nforce_to_cpu 1\n' > "$T/npu"
+n=$(wc -l < "$D/calls")
+printf 'ready 1\nengine 0\nrunning 0\nsw_path 0\nquiesced 1\nfault 1\nfault_reason busy\nlast_stale 0\nlast_unreadable 0\nbound 0\nbound_gpon_upstream 0\nflush_verify_fail 1\n' > "$D/dbg"
+echo N > "$D/params/en7523_hw_offload"
+gone
+is "  PPE fault with healthy WED+NPU: HW NAT off, Wi-Fi NOT reloaded" "$(($(wc -l < "$D/calls") - n)) $(cat "$D/params/en7523_wed") $(cat "$D/fw_hw") $(ls "$D/run" | sed -n '/^set\./p' | tr '\n' ' ')" "0 1 0 set.npu set.wed "
+# Negative control: PPE fault with force_to_cpu=0 MUST unload Wi-Fi so NPU does not blackhole into stopped PPE1
+knobs_dev; wifi_on 0 0; printf 'used 0\nrunning 1\ndead 0\n' > "$T/npu"
+run set wed on >/dev/null; run set wdma on >/dev/null; run enable 60 >/dev/null; run keep >/dev/null
+printf 'used 1\nrunning 1\ndead 0\nband0_rx_packets 12\nband1_rx_packets 19\nforce_to_cpu 0\n' > "$T/npu"
+n=$(wc -l < "$D/calls")
+printf 'ready 1\nengine 0\nrunning 0\nsw_path 0\nquiesced 1\nfault 1\nfault_reason busy\nlast_stale 0\nlast_unreadable 0\nbound 0\nbound_gpon_upstream 0\nflush_verify_fail 1\n' > "$D/dbg"
+echo N > "$D/params/en7523_hw_offload"
+gone
+is "  PPE fault with force_to_cpu=0: Wi-Fi IS reloaded (fail-closed)" "$([ "$(($(wc -l < "$D/calls") - n))" -ge 2 ] && echo reloaded) $(cat "$D/params/en7523_wed")" "reloaded 0"
+# Negative control: PPE fault when NPU is dead MUST unload Wi-Fi
+knobs_dev; wifi_on 0 0; printf 'used 0\nrunning 1\ndead 0\n' > "$T/npu"
+run set wed on >/dev/null; run set wdma on >/dev/null; run enable 60 >/dev/null; run keep >/dev/null
+printf 'used 1\nrunning 1\ndead 1\nband0_rx_packets 12\nband1_rx_packets 19\nforce_to_cpu 1\n' > "$T/npu"
+n=$(wc -l < "$D/calls")
+printf 'ready 1\nengine 0\nrunning 0\nsw_path 0\nquiesced 1\nfault 1\nfault_reason busy\nlast_stale 0\nlast_unreadable 0\nbound 0\nbound_gpon_upstream 0\nflush_verify_fail 1\n' > "$D/dbg"
+echo N > "$D/params/en7523_hw_offload"
+gone
+is "  PPE fault with dead NPU: Wi-Fi IS reloaded" "$([ "$(($(wc -l < "$D/calls") - n))" -ge 2 ] && echo reloaded) $(cat "$D/params/en7523_wed")" "reloaded 0"
 knobs_dev; wifi_on 0 0; printf 'running 1\ndead 1\n' > "$T/npu"; set +e; run set npu on >/dev/null; rc=$?; set -e
 is "  an NPU that dies: back to software at once" "$rc $(cat "$D/sysmod/mt7915e/parameters/npu_enable")" "1 N"
 
@@ -494,6 +521,19 @@ vcheck "entries left by the last wipe" 's/^last_stale 0/last_stale 3/' 1 "not va
 vcheck "bound_gpon_upstream missing" '/^bound_gpon_upstream/d' 1 "bound_gpon_upstream"
 reset_dev; echo 1 > "$D/fw_hw"; set +e; out=$(run validate); set -e
 is "validate: firewall hw=1 with the switch off is a FAIL" "$(echo "$out" | grep -c 'FAIL.*flow_offloading_hw=1 but the kernel switch is off')" 1
+
+echo "== wifi_up: off by default, needs NPU, cleared on disable =="
+knobs_dev; echo 0 > "$D/params/en7523_wifi_up"
+set +e; out=$(run set wifi_up on); rc=$?; set -e
+is "wifi_up refused without NPU" "$rc $(echo "$out" | grep -c 'set npu on')" "1 1"
+mkdir -p "$D/run"; : > "$D/run/set.npu"
+run set wifi_up on >/dev/null
+is "wifi_up staged before enable" "$([ -e "$D/run/set.wifi_up" ] && echo yes) $(cat "$D/params/en7523_wifi_up")" "yes 0"
+run enable 60 >/dev/null
+is "wifi_up written to kernel after enable" "$(cat "$D/params/en7523_wifi_up")" 1
+sed -i 's/^\(engine\|running\|bound\) .*/\1 0/; s/^sw_path .*/sw_path 1/' "$D/dbg"
+run disable >/dev/null
+is "wifi_up zeroed on disable" "$(cat "$D/params/en7523_wifi_up") $([ -e "$D/run/set.wifi_up" ] && echo yes || echo no)" "0 no"
 
 echo "== no pipeline may decide an if/&& exit status =="
 # ash has no pipefail: 'if cmd | sed ...' reports sed's status

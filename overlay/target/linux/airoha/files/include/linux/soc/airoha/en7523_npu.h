@@ -32,8 +32,10 @@ enum en7523_npu_port {
 };
 
 struct en7523_npu_ops {
-	/* NAPI context. skb starts with the RX descriptor of the Wi-Fi chip. */
-	void (*rx)(void *priv, int band, struct sk_buff *skb);
+	/* NAPI context. skb starts with the RX descriptor of the Wi-Fi chip.
+	 * info is word 1 of the NPU host RX descriptor (FOE hash[14:0], CRSN[19:15]).
+	 */
+	void (*rx)(void *priv, int band, struct sk_buff *skb, u32 info);
 	/* NAPI context, once per poll */
 	void (*rx_done)(void *priv, int band, struct napi_struct *napi);
 	/* Any context. The NPU no longer answers. The Wi-Fi driver must take its
@@ -58,6 +60,8 @@ int en7523_npu_rx_ba(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
 void en7523_npu_rx_bar(struct en7523_npu *npu, int band, u16 wcid, u8 tid,
 		       u16 ssn);
 void en7523_npu_stop(struct en7523_npu *npu);
+int en7523_npu_set_force_to_cpu(bool force);
+bool en7523_npu_force_to_cpu(void);
 #else
 static inline struct en7523_npu *
 en7523_npu_start(struct device *dev, enum en7523_npu_port port,
@@ -96,6 +100,16 @@ static inline void en7523_npu_rx_bar(struct en7523_npu *npu, int band, u16 wcid,
 
 static inline void en7523_npu_stop(struct en7523_npu *npu)
 {
+}
+
+static inline int en7523_npu_set_force_to_cpu(bool force)
+{
+	return force ? 0 : -ENODEV;
+}
+
+static inline bool en7523_npu_force_to_cpu(void)
+{
+	return true;
 }
 #endif
 

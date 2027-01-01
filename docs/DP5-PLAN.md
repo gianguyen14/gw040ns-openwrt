@@ -111,4 +111,55 @@ One upload was bound. What keeps the CPU at 21 to 29 % is not known yet.
 Found with `top` on the modem: nothing big runs, but 14 to 20 processes start each second. The watcher of HW NAT started 30
 for each look, every 2 s, and `loop-guard.sh` about 18 each second. Both now read the files in the shell (0 for the watcher).
 Something also asks for `phy0-ap0`, a name that is gone after the Wi-Fi driver was loaded again; usteer is suspected.
-Effect on the CPU: to be measured on the modem.
+
+Confirmed on the modem (`cpu.sh`, 2027-01-01):
+- Before patch: idle CPU 23 %, 42 proc/s.
+- After patching `gw040ns-accel` watch + `loop-guard.sh`: idle CPU 19 %, 18 proc/s.
+- After restarting `usteer`: idle CPU 17 %, 11 proc/s.
+`gw040ns-accel` now restarts `usteer` (when running) right after reloading `mt7915e` and `wifi up`.
+
+## DP5.3: Wi-Fi upload offload (`en7523_wifi_up`, off by default)
+
+Verified against stock GW040-NS firmware (`npu_rv32.bin`, `hostadpt.ko`, `mt7916_ap.ko`, `hw_nat.ko`):
+- NPU firmware V1 submits BA-reordered RX frames (using the real BA sessions already registered by `en7523_npu_rx_ba`,
+  so `IS_TEST_NOBA` is not needed) to QDMA0 TX ring 6 with `msg1 = 0x7f4087ff` (`FPORT = 4 = PPE1`) when `FORCE_TO_CPU = 0`.
+- Unbound frames return from PPE1 to the NPU host RX ring with FOE hash in `desc->info[14:0]` (`0x7fff` invalid) and
+  PPE CPU reason in `desc->info[19:15]` (`0x0d` UNHIT, `0x0e` HIT_UNBIND, `0x0f` RATE_REACHED).
+- Because ring 6 targets `PPE1`, `FORCE_TO_CPU` is kept at `1` by default, cleared only after PPE is confirmed running,
+  and restored to `1` (with a 1–2 ms drain) before any synchronous PPE stop/wipe/fault/O5-loss flush.
+- Controlled by a separate switch: `airoha_eth.en7523_wifi_up` (default `0`) / `gw040ns-accel set wifi_up on|off`
+  (requires NPU running, not enabled automatically by the firewall checkbox). Reuses `950-40` + `953-08` GPON
+  GEM/T-CONT/802.1p/VLAN/PPPoE preparation and O5/OMCI bind revalidation unchanged.
+- Status: `VERIFIED-STOCK-RE` / `SOURCE-VERIFIED` / `MODEL-TESTED` (ASan PPE gate + preflight). Not verified on hardware yet.
+
+## DP5.4: Reduce full-table wipes, add BUSY grace wait, and isolate Wi-Fi on PPE fault (`954-04`)
+
+Seen on a modem on 2027-01-01 after ~52 min uptime with HW NAT + WED + NPU running (`VERIFIED-SILICON`):
+- `quiesce_events = 1544`, `flush_runs = 1243`, `table_switches = 1243`, `flushed_entries = 13243`
+  (~24 full engine stops/table wipes per minute, aligned to exact 1.040 s multiples from `nf_flowtable` GC
+  `FLOW_CLS_DESTROY`; `wdma_dropped = 116`, `unbind_dropped = 38`, `gpon_revalidate_update = 0`).
+- Across all 1243 wipes and 13243 bound entries: `wipe_retry = 0`, `late_writeback = 0`, `retired_writeback = 0`,
+  `retired_dirty_entries = 0`, `orphan_bind = 0` (2846 `audit_runs`).
+- `flush_verify_fail = 7` with `engine_busy_timeout = 20` (`2 + 6*3`): on the initial failure, `wait_idle()` at flush
+  start succeeded, and `PPE_GLO_CFG.BUSY` (`0x8002070e`, bit 31) wedged permanently after `port_close()` (which
+  previously overwrote `REG_PPE_TB_BASE(0)` immediately after clearing `EN`, before waiting for `BUSY == 0`).
+- On rollback, `gw040ns-accel` reloaded `mt7915e` without WED/NPU, dropping Wi-Fi even though WED and NPU were healthy.
+
+Implemented in `954-04-airoha-ppe-en7523-reduce-wipes-and-busy-grace.patch` and `gw040ns-accel`:
+1. **Per-cause quiesce counters** in `/sys/kernel/debug/ppe/en7523_accel`: `quiesce_destroy`, `quiesce_block`,
+   `quiesce_wdma`, `quiesce_xpon`, `quiesce_netdev`, `quiesce_revalidate`, `quiesce_sram_err`, `quiesce_orphan`,
+   plus `destroy_inplace_ok`, `destroy_inplace_bounce`, `destroy_inplace_overflow`, `busy_recovered`, `busy_wait_max_ms`.
+2. **Verified in-place single-flow teardown** (`en7523_destroy_wipe=0` default): for single L4 DRAM `FLOW_CLS_DESTROY`,
+   zero `hwe->ib1` first (`wmb()`) then zero the 64 B DRAM entry, hold the slot out of reuse for 25 ms, and verify in
+   `en7523_inv_work`. If hardware resurrects the slot (`PPE-BIND-01`) or >64 bound destroys burst in one settle window,
+   immediately fall back to a full engine stop and table wipe. `airoha_ppe_flow_block_released()` coalesces into one
+   `QUIESCE_BLOCK`; WDMA drops, xPON service changes, and PPP/VLAN netdev events continue to quiesce immediately.
+3. **Safe `port_close()` + Bounded BUSY grace wait (5 s)**: in `airoha_ppe_en7523_port_close()`, wait for `BUSY == 0`
+   after clearing `EN` before restoring `REG_PPE_TB_BASE(0)`. If `PPE_GLO_CFG.BUSY` stays `1` past the initial 20 ms
+   poll, keep the PPE stopped on the CPU path and recheck every 50 ms up to 5000 ms before latching `EN7523_FAULT_BUSY`.
+   Never open the SRAM port (`EN=1`), write `TB_BASE`, or restart the engine while `BUSY == 1`; if `BUSY` clears within
+   5 s, re-settle and re-verify clean first.
+4. **Wi-Fi isolation on PPE fault**: on a PPE-only rollback in `gw040ns-accel watch`, stop HW NAT and drop `en7523_wed`
+   to `1`, while keeping `mt7915e` + WED + NPU running whenever `knobs_off` succeeded (`en7523_wifi_up=0`) and NPU is
+   proven healthy (`running=1`, `dead=0`, both bands receiving, `force_to_cpu!=0`).
+- Status: `SOURCE-VERIFIED` / `MODEL-TESTED` (ASan/UBSan PPE gate + `test_accel_preflight.sh` 176/176). Not verified on hardware yet.

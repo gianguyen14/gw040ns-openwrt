@@ -35,6 +35,7 @@ typedef int64_t s64; typedef uint32_t dma_addr_t; typedef unsigned int gfp_t;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define READ_ONCE(x) (*(volatile __typeof__(x) *)&(x))
@@ -51,6 +52,7 @@ typedef struct { int v; } atomic_t;
 #define atomic64_inc(a) ((a)->v++)
 #define atomic64_add(n, a) ((a)->v += (n))
 #define atomic64_read(a) ((a)->v)
+#define atomic64_set(a, val) ((a)->v = (val))
 #define atomic_read(a) ((a)->v)
 struct hlist_node { struct hlist_node *next, **pprev; };
 struct hlist_head { struct hlist_node *first; };
@@ -220,3 +222,13 @@ static int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *d, bool v, u16 vi
 #define airoha_ppe_get_num_stats_entries(p) (-EOPNOTSUPP)
 static bool wed_allowed = true;
 #define airoha_wed_flow_allowed(i) wed_allowed
+static bool npu_force_cpu = true;
+static bool npu_force_cpu_fail;
+static inline bool en7523_npu_force_to_cpu(void) { return npu_force_cpu; }
+static inline int en7523_npu_set_force_to_cpu(bool force)
+{
+	if (!force && npu_force_cpu_fail)
+		return -ENODEV;
+	npu_force_cpu = force;
+	return 0;
+}
