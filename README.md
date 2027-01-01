@@ -16,7 +16,7 @@
 [![SoC](https://img.shields.io/badge/SoC-Airoha%20EN7523-informational)](docs/hardware-and-flash.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW040-NS (V1)** — đã xác minh **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** trên phần cứng thật (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`).
+Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW040-NS (V1)** — đã xác minh **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** trên phần cứng thật (`gw040ns-validate` của `v1.3.0`: `PASS=13, WARN=0, FAIL=0`).
 
 [Tải Firmware](#downloads) · [Phần cứng](#hardware) · [Cài đặt nhanh](#quickstart) · [Build](#build) · [Tài liệu](#docs) · [Changelog](CHANGELOG.md)
 
@@ -28,17 +28,19 @@ Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW0
 ---
 
 <a id="downloads"></a>
-## 📦 Tải Firmware (`v1.2.0-gw040ns`)
+## 📦 Tải Firmware (`v1.3.0-gw040ns`)
 
 | Tệp | Mục đích | SHA-256 |
 | :--- | :--- | :--- |
-| **[openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin)** | Ảnh chính (~14.75 MiB, `HDR2`+FIT) cho Slot B & `sysupgrade` | `fe10e4dc611a739e649856250340f99f4f61a268afac1674c9e7939b498f97d2` |
-| [gw040ns-v1.2.0-patches-6.18.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-v1.2.0-patches-6.18.tar.gz) | Chuỗi patch kernel `6.18.54` (`950-01`..`950-39`) | `09a01034b87da437b83bd9e8d30a3abb43d2ae67450074d26fd044bba388e103` |
-| [v1.2.0-optimization-report.md](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/v1.2.0-optimization-report.md) | Báo cáo kỹ thuật & ma trận phần cứng `v1.2.0` | `e819f6c034c6e0b0f849b8ed7936c3bb1bbb7b29e91fbf82efc634f817f74431` |
-| [gw040ns-validate-v1.2.0.sh](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-validate-v1.2.0.sh) | Script kiểm chứng phần cứng (`/usr/sbin/gw040ns-validate`) | `89811323b5801f687d4faa304d2b6675e1ea4bb82806262256b43a01289c271d` |
-| [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/SHA256SUMS) | Checksum đầy đủ toàn bộ artifacts | — |
+| **[openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin)** | Ảnh chính (15 MiB, `HDR2`+FIT) cho Slot B & `sysupgrade` | `6d51123e1591f9fc5fc7f233781fc9902437ab0b0f1d16f9b5c65812befadf55` |
+| [openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin) | Ảnh chạy từ RAM (RAM-boot) | `afa0be4b1abf001f46dd2a5416f323cea1e4b10a5590146dfc76461e4632d8fb` |
+| [gw040ns-v1.3.0-rc4-patches.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/gw040ns-v1.3.0-rc4-patches.tar.gz) | Chuỗi patch kernel `6.18.54` và mã nguồn gói | `d8dfc00c2e4c6b5cd539f4fa0d9d8103230b2495a8dd368d4baa4636651774e6` |
+| [gw040ns-v1.3.0-rc4-test-logs.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/gw040ns-v1.3.0-rc4-test-logs.tar.gz) | Log kiểm thử trên mô hình QEMU | `ba2d4b736c6fb354ee648255e1fc1fb34e55e843d9d0feed0e60505269d94067` |
+| [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/SHA256SUMS) | Checksum đầy đủ toàn bộ artifacts | — |
 
-> **`v1.3.0-rc3` (prerelease, chưa chạy trên phần cứng thật):** sửa lỗi mất cấu hình trên NAND và GPON không về lại O5; HW NAT, WED, NPU có trong mã nhưng tắt mặc định. Xem [ghi chú phát hành](docs/RELEASE-v1.3.0-rc3.md). Đường truyền chính nên ở lại `v1.2.0`.
+> **Nên rời `v1.2.0`:** bản đó có lỗ hổng `uhttpd` (CVSS 9.8) và có thể mất cấu hình trên NAND. Các file của `v1.3.0` là của `v1.3.0-rc4`, không build lại.
+>
+> **Mức kiểm chứng:** mới nâng cấp trên một modem, từ bản thử nghiệm dp4.5.1. Chưa ai thử trên modem: nâng cấp từ `v1.2.0`, mất điện, rút dây quang, quay về firmware gốc. Xem [ghi chú phát hành](docs/RELEASE-v1.3.0.md) trước khi cài, và sao lưu các phân vùng.
 
 Tất cả các bản phát hành trước và ảnh RAM-boot (`initramfs-kernel.bin`) có tại **[GitHub Releases](https://github.com/gianguyen14/gw040ns-openwrt/releases)**.
 
@@ -90,7 +92,7 @@ uci set network.wan.ipv6='auto'
 uci commit network
 /etc/init.d/network reload
 
-# 4. Kiểm chứng toàn diện 1 lệnh (chuẩn: PASS=9, WARN=0, FAIL=0)
+# 4. Kiểm chứng toàn diện 1 lệnh (chuẩn: PASS=13, WARN=0, FAIL=0)
 gw040ns-validate
 ```
 
@@ -152,7 +154,7 @@ python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnp
 <summary><b>2b. Giới hạn vận hành & Khuyến nghị cứu hộ (UART / OLT / Offload)</b></summary>
 
 - **OLT khác:** Mới xác minh trực tiếp trên OLT VNPT Nokia ISAM (`generic` profile); các OLT khác (Huawei/ZTE/Alcatel) chưa kiểm thử thực địa.
-- **Hardware Offload:** PPE/WED và `flow_offloading_hw` bị tắt để tránh deadlock/mất gói GPON WAN; chỉ dùng software flow offload (`flow_offloading=1`).
+- **Hardware Offload:** mặc định dùng software flow offload (`flow_offloading=1`). Ô "Hardware flow offloading" trong trang Firewall bật HW NAT, WED và NPU (thử nghiệm; WED và NPU cần firmware NPU của hãng, không kèm theo). Xem [docs/DP4-ACCELERATION.md](docs/DP4-ACCELERATION.md).
 - **UART & Recovery:** Bootloader gốc (`G040E500000003`) **không có HTTP/button recovery** — khuyến nghị có sẵn cáp UART (`115200 8N1`) và sao lưu 12 phân vùng MTD trước khi flash lần đầu. OpenWrt Failsafe dùng cổng **LAN 1**, kèm `81_gw040ns_overlay_guard` chống mất cấu hình khi JFFS2 lỗi I/O.
 
 </details>
@@ -167,7 +169,7 @@ python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnp
 | [docs/installation-and-rollback.md](docs/installation-and-rollback.md) | Sao lưu 12 MTD, cài đặt lần đầu vào Slot B, `sysupgrade`, quay về FW gốc bằng `gw040ns-bootflag stock` |
 | [docs/gpon-omci-and-patches.md](docs/gpon-omci-and-patches.md) | Kiến trúc stack GPON/OMCI, danh mục chuỗi patch `950-01`..`950-39`, giải mã VLAN Class 171 & đèn LED |
 | [docs/v1.2.0-optimization-report.md](docs/v1.2.0-optimization-report.md) | Báo cáo tối ưu hóa `v1.2.0`, ma trận tăng tốc phần cứng (PPE, BQL, RCU, Per-CPU, WED, DSA) & SQM |
-| [docs/en7523-hw-acceleration.md](docs/en7523-hw-acceleration.md) | Tăng tốc phần cứng PPE/NPU/WED (thử nghiệm, mặc định tắt, chưa kiểm chứng trên phần cứng) |
+| [docs/en7523-hw-acceleration.md](docs/en7523-hw-acceleration.md) | Tăng tốc phần cứng PPE/NPU/WED (thử nghiệm, mặc định tắt) |
 | [docs/mesh-multiwan-ppsk.md](docs/mesh-multiwan-ppsk.md) | Cấu hình EasyMesh (`prplmesh`), Roaming (`usteer`), PPSK (`wpad-openssl`), Multi-WAN & `bridger` |
 | [docs/R10-INDEPENDENT-AUDIT.md](docs/R10-INDEPENDENT-AUDIT.md) | Báo cáo kiểm toán độc lập an toàn quang học & boot R10 |
 

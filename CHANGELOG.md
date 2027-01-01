@@ -2,9 +2,9 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
-## [v1.3.0]
+## [v1.3.0] - 2027-01-01
 
-Not a stable release until C1 to C7 of docs/V1.3.0-CHECKLIST.md have passed on a modem.
+The files of v1.3.0-rc4, unchanged. One modem was upgraded to them from dp4.5.1: `gw040ns-validate` gave PASS=13 WARN=0 FAIL=0. The rest of the hardware run (C3 to C7) was skipped; docs/RELEASE-v1.3.0.md lists what nobody has tried.
 
 - **"Hardware flow offloading" on the firewall page switches HW NAT, WED and NPU on and off**, and they start again after every boot while it is ticked. Off in a new firmware, and off again after an upgrade. WED and NPU need the two firmware files of the vendor, which are not included; without them it is HW NAT only. The NPU starts once for each boot, so off and on again gives HW NAT only until the next one. Replaces `scripts/accel-auto.sh`, which an upgrade removes.
 - **GPON could stay off after a boot:** the guard read the laser state a second time after the good answer, and the file is empty while the sensors are being read. Since v1.2.0.

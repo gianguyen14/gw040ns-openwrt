@@ -16,7 +16,7 @@
 [![SoC](https://img.shields.io/badge/SoC-Airoha%20EN7523-informational)](docs/hardware-and-flash.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-Production **OpenWrt (Linux 6.18.54)** firmware for the **VNPT iGate GW040-NS (V1)** GPON ONT — hardware-verified **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`).
+Production **OpenWrt (Linux 6.18.54)** firmware for the **VNPT iGate GW040-NS (V1)** GPON ONT — hardware-verified **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** (`gw040ns-validate` of `v1.3.0`: `PASS=13, WARN=0, FAIL=0`).
 
 [Downloads](#downloads) · [Hardware](#hardware) · [Quick Start](#quickstart) · [Build](#build) · [Docs](#docs) · [Changelog](CHANGELOG.md)
 
@@ -28,17 +28,19 @@ Production **OpenWrt (Linux 6.18.54)** firmware for the **VNPT iGate GW040-NS (V
 ---
 
 <a id="downloads"></a>
-## 📦 Downloads (`v1.2.0-gw040ns`)
+## 📦 Downloads (`v1.3.0-gw040ns`)
 
 | File | Purpose | SHA-256 |
 | :--- | :--- | :--- |
-| **[openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin)** | Main image (~14.75 MiB, `HDR2`+FIT) for Slot B & `sysupgrade` | `fe10e4dc611a739e649856250340f99f4f61a268afac1674c9e7939b498f97d2` |
-| [gw040ns-v1.2.0-patches-6.18.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-v1.2.0-patches-6.18.tar.gz) | Kernel `6.18.54` patch series (`950-01`..`950-39`) | `09a01034b87da437b83bd9e8d30a3abb43d2ae67450074d26fd044bba388e103` |
-| [v1.2.0-optimization-report.md](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/v1.2.0-optimization-report.md) | `v1.2.0` technical report & hardware matrix | `e819f6c034c6e0b0f849b8ed7936c3bb1bbb7b29e91fbf82efc634f817f74431` |
-| [gw040ns-validate-v1.2.0.sh](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-validate-v1.2.0.sh) | One-command hardware validation (`/usr/sbin/gw040ns-validate`) | `89811323b5801f687d4faa304d2b6675e1ea4bb82806262256b43a01289c271d` |
-| [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/SHA256SUMS) | Full checksums for all release artifacts | — |
+| **[openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin)** | Main image (15 MiB, `HDR2`+FIT) for Slot B & `sysupgrade` | `6d51123e1591f9fc5fc7f233781fc9902437ab0b0f1d16f9b5c65812befadf55` |
+| [openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin) | Image that runs from RAM | `afa0be4b1abf001f46dd2a5416f323cea1e4b10a5590146dfc76461e4632d8fb` |
+| [gw040ns-v1.3.0-rc4-patches.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/gw040ns-v1.3.0-rc4-patches.tar.gz) | Kernel `6.18.54` patch series and package sources | `d8dfc00c2e4c6b5cd539f4fa0d9d8103230b2495a8dd368d4baa4636651774e6` |
+| [gw040ns-v1.3.0-rc4-test-logs.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/gw040ns-v1.3.0-rc4-test-logs.tar.gz) | Logs of the tests on the QEMU model | `ba2d4b736c6fb354ee648255e1fc1fb34e55e843d9d0feed0e60505269d94067` |
+| [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.3.0-gw040ns/SHA256SUMS) | Full checksums for all release artifacts | — |
 
-> **`v1.3.0-rc3` (prerelease, not run on hardware yet):** fixes settings lost on the NAND and GPON that does not return to O5; HW NAT, WED and NPU are in the code but off by default. See the [release notes](docs/RELEASE-v1.3.0-rc3.md). Stay on `v1.2.0` for a line you depend on.
+> **Move on from `v1.2.0`:** it has the `uhttpd` hole (CVSS 9.8) and can lose its settings on the NAND. The files of `v1.3.0` are those of `v1.3.0-rc4`, not built again.
+>
+> **How far it was tried:** one modem, upgraded from the test version dp4.5.1. Nobody has tried on a modem: the upgrade from `v1.2.0`, a power cut, the fibre pulled, the way back to the stock firmware. Read the [release notes](docs/RELEASE-v1.3.0.md) first and back up the partitions.
 
 Previous releases and diagnostic RAM-boot (`initramfs-kernel.bin`) images are available on **[GitHub Releases](https://github.com/gianguyen14/gw040ns-openwrt/releases)**.
 
@@ -90,7 +92,7 @@ uci set network.wan.ipv6='auto'
 uci commit network
 /etc/init.d/network reload
 
-# 4. Run full hardware validation (expected: PASS=9, WARN=0, FAIL=0)
+# 4. Run full hardware validation (expected: PASS=13, WARN=0, FAIL=0)
 gw040ns-validate
 ```
 
@@ -152,7 +154,7 @@ python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnp
 <summary><b>2b. Operational Limits & Recovery Recommendations (UART / OLT / Offload)</b></summary>
 
 - **Other OLTs:** Verified on VNPT Nokia ISAM (`generic` profile); other OLT vendors (Huawei/ZTE/Alcatel) remain untested in the field.
-- **Hardware Offload:** PPE/WED and `flow_offloading_hw` are disabled to avoid GPON WAN deadlocks/drops; software flow offloading (`flow_offloading=1`) is used instead.
+- **Hardware Offload:** software flow offloading (`flow_offloading=1`) is the default. "Hardware flow offloading" on the firewall page switches HW NAT, WED and NPU on (experimental; WED and NPU need the NPU firmware of the vendor, not included). See [docs/DP4-ACCELERATION.md](docs/DP4-ACCELERATION.md).
 - **UART & Recovery:** Stock U-Boot (`G040E500000003`) has **no HTTP/button recovery** — keep a UART adapter (`115200 8N1`) ready and back up all 12 MTD partitions before first flash. OpenWrt Failsafe uses **LAN 1**, and `81_gw040ns_overlay_guard` protects `/overlay` on JFFS2 I/O errors.
 
 </details>
@@ -167,7 +169,7 @@ python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnp
 | [docs/installation-and-rollback.md](docs/installation-and-rollback.md) | 12 MTD backup, first-time Slot B install, `sysupgrade`, rollback via `gw040ns-bootflag stock` |
 | [docs/gpon-omci-and-patches.md](docs/gpon-omci-and-patches.md) | GPON/OMCI stack architecture, `950-01`..`950-39` patch list, OMCI Class 171 VLAN decoding & LED states |
 | [docs/v1.2.0-optimization-report.md](docs/v1.2.0-optimization-report.md) | `v1.2.0` optimization report, hardware offload matrix (PPE, BQL, RCU, Per-CPU, WED, DSA) & SQM guide |
-| [docs/en7523-hw-acceleration.md](docs/en7523-hw-acceleration.md) | PPE/NPU/WED hardware acceleration (experimental, off by default, not verified on hardware) |
+| [docs/en7523-hw-acceleration.md](docs/en7523-hw-acceleration.md) | PPE/NPU/WED hardware acceleration (experimental, off by default) |
 | [docs/mesh-multiwan-ppsk.md](docs/mesh-multiwan-ppsk.md) | EasyMesh (`prplmesh`), Roaming (`usteer`), PPSK (`wpad-openssl`), Multi-WAN & `bridger` setup |
 | [docs/R10-INDEPENDENT-AUDIT.md](docs/R10-INDEPENDENT-AUDIT.md) | Independent R10 optical & boot safety audit report |
 
