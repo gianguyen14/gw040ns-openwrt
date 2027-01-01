@@ -19,7 +19,18 @@ Compared with the driver sources of v1.3.0 and the named commits of
 | 512 flows in SRAM | off on purpose, the access port failed on a modem | not now |
 
 `scripts/fe-read` reads the values marked "read first" on a running v1.3.0, without a new image.
-It changes no setting.
+It writes no register. It does load a kernel module for a moment, which always has some risk.
+
+## Order
+
+1. Measure with `fe-read`, then `954-01` in an image of its own against v1.3.0, same test, same place.
+2. Wi-Fi uploads: NPU, ring 6 of QDMA0, PPE, GPON, with GEM port, T-CONT, VLAN and PPPoE. O5 must not suffer.
+3. IPv6 in hardware, tried on a modem.
+4. Mesh with the NPU on and off.
+5. CPU frequency, only if the CPU runs below 1.0 GHz.
+6. Quick setup, UPnP, DDNS.
+
+None of the patches counts as an improvement before a comparison on a modem shows one.
 
 ## From a second review: NPU receive and mesh
 
