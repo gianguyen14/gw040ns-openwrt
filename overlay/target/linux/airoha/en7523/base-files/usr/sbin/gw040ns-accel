@@ -363,7 +363,14 @@ preflight() {
 
 	# OMCI / O5
 	command -v "$OMCICTL" >/dev/null 2>&1 || { echo "omcictl not available"; return 1; }
-	o=$("$OMCICTL" status 2>/dev/null) || { echo "omcictl status failed"; return 1; }
+	# once in a while the line of the alarms is not there: only then look again
+	n=0
+	while :; do
+		o=$("$OMCICTL" status 2>/dev/null) || { echo "omcictl status failed"; return 1; }
+		n=$((n + 1))
+		[ -z "$(ofield "$o" bosa-alarms)" ] && [ "$n" -lt 4 ] || break
+		sleep 1
+	done
 	need "GPON state" "$(ofield "$o" state)" 5 || return 1
 	need "OMCI agent-operational" "$(ofield "$o" agent-operational)" 1 || return 1
 	need "OMCI fake-omci" "$(ofield "$o" fake-omci)" 0 || return 1
@@ -501,6 +508,20 @@ seconds() {
 	[ "$1" -ge 10 ] && [ "$1" -le 86400 ] || { echo "SECONDS must be 10 to 86400" >&2; return 1; }
 }
 
+# The NPU starts only once after a boot. When the user only takes the tick away
+# (GW040NS_KEEP_WIFI), WED and NPU stay in the Wi-Fi driver, so that it can be set again
+# without a restart; the WED gets no flows then. Only when both bands were heard through
+# the NPU and nothing is wrong: otherwise the driver is loaded again without them.
+wifi_accel_idle() {
+	[ -n "$GW040NS_KEEP_WIFI" ] && is_set wed && is_set npu && npu_running || return 1
+	awk '/^band[01]_rx_packets / && $2 > 0 {n++} END {exit n != 2}' "$NPUDBG" 2>/dev/null || return 1
+	case "$(rparam en7523_wed)" in 1|2) ;; *) return 1 ;; esac
+	echo 1 2>/dev/null > "$PARAMS/en7523_wed"
+	[ "$(rparam en7523_wed)" = 1 ] || return 1
+	rm -f "$RUN/set.wdma"
+	log "HW NAT off; WED and NPU stay with the Wi-Fi until 'gw040ns-accel disable' or a restart"
+}
+
 do_off() {
 	# Kernel first: stops the PPE and wipes every HW flow, before the firewall.
 	# Return: 0 ok, 1 ok + firewall changed, 2 kernel not verified (fail-closed)
@@ -521,7 +542,7 @@ do_off() {
 	fi
 	lro_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
 	knobs_off || { log "FAIL-CLOSED: $WHY"; rc=2; }
-	wifi_accel_off || { log "FAIL-CLOSED: $WHY; reboot"; rc=2; }
+	{ [ "$rc" != 2 ] && wifi_accel_idle; } || wifi_accel_off || { log "FAIL-CLOSED: $WHY; reboot"; rc=2; }
 	# last: a watcher that is killed half way starts over
 	stop_watch
 	return "$rc"

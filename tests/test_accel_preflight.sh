@@ -157,6 +157,7 @@ reset_dev; setkey fake-omci 1; expect "fake OMCI responder" refuse "fake-omci"
 reset_dev; delkey fake-omci; expect "fake-omci field missing" refuse "fake-omci"
 reset_dev; setkey bosa-alarms 4; expect "optical alarm active" refuse "bosa-alarms"
 reset_dev; delkey bosa-alarms; expect "bosa-alarms missing (was fail-open in exp1)" refuse "bosa-alarms"
+reset_dev; printf '#!/bin/sh\n[ -e %s/asked ] && cat %s/omci || grep -v bosa %s/omci; : > %s/asked\n' "$D" "$D" "$D" "$D" > "$D/bin/omcictl"; expect "bosa-alarms missing once, there the next time" ok
 reset_dev; setkey bosa-alarms unavailable; expect "bosa-alarms unavailable" refuse "bosa-alarms"
 reset_dev; delkey ifindex; expect "no GPON ifindex" refuse "ifindex"
 reset_dev; rm "$D/diag"; expect "EN7571 diag unreadable" refuse "EN7571 diag"
@@ -387,6 +388,15 @@ run set wdma off >/dev/null; is "  and off again, WED stays" "$(cat "$D/params/e
 run set wdma on >/dev/null; : > "$D/run/ppe"; n=$(wc -l < "$D/calls"); set +e; out=$(run set wed off 2>&1); rc=$?; set -e; rm "$D/run/ppe"
 is "  the Wi-Fi driver is not loaded next to HW NAT" "$rc $(($(wc -l < "$D/calls") - n)) $(echo "$out" | grep -c 'HW NAT runs')" "1 0 1"
 out=$(run disable) || echo "  disable: $out"; is "  both off, the driver loaded without them" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed") $(ls "$D/run")" "insmod mt7915e npu_enable=0 0 alive"
+# the tick is taken away: WED and NPU stay, but only when they work
+idle() { knobs_dev; sed -i 's/^\(engine\|running\|bound\) .*/\1 0/; s/^sw_path .*/sw_path 1/' "$D/dbg"; wifi_on 0 0; printf 'used 0\nrunning 1\ndead 0\n' > "$T/npu"; run set wed on >/dev/null; run set wdma on >/dev/null; printf "$1" > "$T/npu"; n=$(wc -l < "$D/calls"); set +e; out=$(GW040NS_KEEP_WIFI=$2 run disable 2>&1); rc=$?; set -e; r="$rc $(($(wc -l < "$D/calls") - n)) $(cat "$D/params/en7523_wed") $(ls "$D/run" | sed -n '/^set\./p' | tr '\n' ' ')"; }
+good='used 1\nrunning 1\ndead 0\nband0_rx_packets 5\nband1_rx_packets 7\n'
+idle "$good" 1; is "  tick taken away: HW NAT off, the Wi-Fi is not touched" "$r" "0 0 1 set.npu set.wed "
+run set wdma on >/dev/null; is "  and flows to the WED can be allowed again" "$(cat "$D/params/en7523_wed")" 2
+run disable >/dev/null; is "  a plain disable still takes them out" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed")" "insmod mt7915e npu_enable=0 0"
+idle "$good" ""; is "  not asked to keep them: out" "$r" "0 2 0 "
+idle "${good/dead 0/dead 1}" 1; is "  the NPU is dead: out" "$r" "0 2 0 "
+idle "${good/band1_rx_packets 7/band1_rx_packets 0}" 1; is "  one band was never heard: out" "$r" "0 2 0 "
 knobs_dev; wifi_on 0 0; printf 'running 1\ndead 1\n' > "$T/npu"; set +e; run set npu on >/dev/null; rc=$?; set -e
 is "  an NPU that dies: back to software at once" "$rc $(cat "$D/sysmod/mt7915e/parameters/npu_enable")" "1 N"
 

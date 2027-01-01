@@ -67,3 +67,20 @@ so it was HW NAT only, as designed: 57 downloads bound, 0 uploads, no fault, no 
 the 515 MB that came down, so the PPE did forward them. The load stayed: 54 %, 6.7 ticks for each MB.
 **HW NAT alone saves nothing for Wi-Fi clients here**; the time goes into handing the frames to the Wi-Fi chip.
 One run each. With WED and NPU: not measured yet, needs a restart.
+
+## The tick of the firewall page, and the NPU that starts once
+
+Taking the tick away used to load the Wi-Fi driver again without WED and NPU. The driver starts the NPU
+only once after a boot, so a second tick gave HW NAT only. Now WED and NPU stay with the Wi-Fi when the tick
+goes, if both bands were heard through the NPU, and only HW NAT stops. `gw040ns-accel disable`
+still takes everything out. A missing line of the optical alarms is read again before HW NAT is refused.
+
+MODEL-TESTED: tick, away, tick, away with a stand-in for the status of the NPU. Not tried on a modem.
+
+Open:
+- The option changed several times within seconds can end in software although the tick was set last
+  (seen on the twin in 2 of 3 runs, "firewall reload failed" in the log). The reason is not known. The test that should
+  have caught it had switched the service off before, so it proved nothing for v1.3.0.
+- On the twin HW NAT did not come back in time after `disable` with an NPU firmware that does not start.
+- After `disable`, a crash of the NPU or a reload of the Wi-Fi driver a restart is still needed. To lift that the driver has to
+  reset the NPU for real; EN7523 has a reset line for it, not tried.

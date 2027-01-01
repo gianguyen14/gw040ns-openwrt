@@ -48,7 +48,10 @@ run() {
 	: > "$T"; sync
 	wed=0
 	if [ -s "${F}_rv32.bin" ] && [ -s "${F}_data.bin" ]; then
-		if [ "$(val used)" = 1 ]; then say "the NPU starts once for each boot: HW NAT only until the next one"
+		if npu_ok && [ -e "${ON%/*}/set.wed" ] && [ -e "${ON%/*}/set.npu" ]; then
+			# left running when the tick was taken away
+			$A arm 900 && wed=1
+		elif [ "$(val used)" = 1 ]; then say "the NPU starts once for each boot: HW NAT only until the next one"
 		else
 			$A arm 900 && $A set wed on && sleep $((20 * U)) && npu_ok && wed=1
 			[ "$wed" = 1 ] || { say "no WED and NPU, HW NAT only"; $A disable || { say "not verified: nothing is started"; rm -f "$BOX"; return 1; }; }

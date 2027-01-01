@@ -29,7 +29,7 @@ reload_service() {
 	start) rc_procd start_service ;;
 	stop)
 		rc_procd start_service; rm -f "$TRIED"
-		GW040NS_KEEP_AUTO=1 GW040NS_KEEP_FW=1 gw040ns-accel disable ;;
+		GW040NS_KEEP_AUTO=1 GW040NS_KEEP_FW=1 GW040NS_KEEP_WIFI=1 gw040ns-accel disable ;;
 	esac
 }
 

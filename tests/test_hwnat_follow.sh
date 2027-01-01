@@ -37,6 +37,8 @@ mk; echo "$grow" > "$T/onsleep"; go; is "all three" "$calls $tried $rc" "${ALL}k
 mk; go; is "Wi-Fi hears nobody: software" "$calls $tried $rc" "${ALL}disable; 0 1"
 mk; rm "$ROOT"/lib/firmware/airoha/*data.bin; go; is "no firmware: HW NAT only" "$calls $tried" "preflight;set downstream on;set wifi on;enable 900;keep;tried kept; 0"
 mk; npu 1 1 5; go; is "NPU used in this boot: HW NAT only" "$calls" "preflight;set downstream on;set wifi on;enable 900;keep;tried kept;"
+mk; npu 1 1 5; touch "$ROOT"/var/run/gw040ns-accel/set.wed "$ROOT"/var/run/gw040ns-accel/set.npu; echo "$grow" > "$T/onsleep"; go; is "ticked again, WED and NPU still run: all three" "$calls $rc" "preflight;arm 900;set downstream on;set wdma on;enable 900;keep;tried kept; 0"
+mk; npu 1 0 5; touch "$ROOT"/var/run/gw040ns-accel/set.wed "$ROOT"/var/run/gw040ns-accel/set.npu; go; is "ticked again, NPU stopped: HW NAT only" "$calls" "preflight;set downstream on;set wifi on;enable 900;keep;tried kept;"
 mk; echo "set wed on" > "$T/fail"; go; is "WED fails: HW NAT only" "$calls" "preflight;arm 900;set wed on;disable;set downstream on;set wifi on;enable 900;keep;tried kept;"
 mk; echo "enable 900" > "$T/fail"; go; is "HW NAT refused: software" "$calls $tried" "${ALL}disable; 0"
 mk; echo preflight > "$T/fail"; go; is "never ready: nothing is touched" "$(echo "$calls" | tr ';' '\n' | sort -u | tr -d '\n') $tried" "preflight 0"
