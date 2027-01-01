@@ -18,5 +18,11 @@ dmesg | grep "fe-read $I: " | sed 's/.*fe-read [^ ]*: //' > fe.txt
 [ -s fe.txt ] || { echo "LOI: khong thay ket qua cua lan chay nay"; exit 1; }
 cat fe.txt
 echo "tang toc: $(cat /sys/module/airoha_eth/parameters/en7523_hw_offload)"; cat /sys/class/thermal/thermal_zone*/temp
-snap > s1; echo ">>> CHAY SPEEDTEST NGAY (${1:-45} giay)"; sleep ${1:-45}; snap > s2
+snap > s1; echo ">>> CHAY SPEEDTEST NGAY (${1:-45} giay)"; 
+line() { echo "$(cut -d' ' -f1 /proc/uptime) $(cat $N/rx_bytes) $(cat $N/tx_bytes) $(awk '/^cpu /{print $2+$3+$4+$7+$8, $5+$6}' /proc/stat)"; }
+N=/sys/class/net/eth1/statistics; line > s3; i=0; while [ $i -lt ${1:-45} ]; do sleep 3; line >> s3; i=$((i + 3)); done; snap > s2
+echo "--- moi 3 giay: xuong len (Mbps) cpu"
+awk 'NR > 1 {t = $1 - a; d = ($2 - b) * 8e-6 / t; u = ($3 - c) * 8e-6 / t; w = $4 - e; p = 100 * w / (w + $5 - f + .01)
+ printf "%.0f %.0f %.0f%%\n", d, u, p; if (d > D) {D = d; DP = p} if (u > U) {U = u; UP = p}}
+ {a = $1; b = $2; c = $3; e = $4; f = $5} END {printf "cao nhat: xuong %.0f Mbps (cpu %.0f%%), len %.0f Mbps (cpu %.0f%%)\n", D, DP, U, UP}' s3
 echo "--- thay doi trong luc do"; awk 'NR == FNR {a[$1 " " $2] = $3; next} $3 != a[$1 " " $2] {printf "%s %s +%.0f\n", $1, $2, $3 - a[$1 " " $2]}' s1 s2; echo XONG
