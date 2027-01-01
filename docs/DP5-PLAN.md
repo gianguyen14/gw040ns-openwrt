@@ -84,3 +84,10 @@ Open:
 - On the twin HW NAT did not come back in time after `disable` with an NPU firmware that does not start.
 - After `disable`, a crash of the NPU or a reload of the Wi-Fi driver a restart is still needed. To lift that the driver has to
   reset the NPU for real; EN7523 has a reset line for it, not tried.
+
+### v1.3.0: the tick does not start HW NAT when the NPU firmware is there
+
+Seen on a modem on 2027-01-01. WED and NPU started, the next step waited for a lock that the writer of the
+NPU log kept for almost five minutes, and gave up after four: everything goes back to software, and
+the NPU is used up for that boot. Without the NPU firmware nothing of this happens. Fixed in the branch and in the live patch;
+`tests/test_accel_preflight.sh` fails with the old script. Not confirmed on the modem yet.
