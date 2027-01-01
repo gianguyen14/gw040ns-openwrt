@@ -188,7 +188,8 @@ try:
     # the trial is started from a session of its own, which then dies like a closed SSH.
     # Refused for a moment of the simulated optics: again, as enable() does
     g.sh("printf '#!/bin/sh\\nexport GW040NS_ACCEL_OMCICTL=/tmp/omcictl\\nfor i in 1 2 3 4 5 6 7 8; do gw040ns-accel enable 25 >/tmp/t.log 2>&1; grep -qE \"refused: (optical|EN7571|OMCI|omcictl|GPON)\" /tmp/t.log || break; sleep 3; done\\nsleep 1000\\n' > /tmp/t.sh; setsid sh /tmp/t.sh & sleep 1")
-    for _ in range(80):
+    t0 = time.time()        # answered packets take no time: count seconds, or a second try is never seen
+    while time.time() - t0 < 60:
         shot(0.5)
         if g.stats()["running"] == 1:
             break
