@@ -43,3 +43,21 @@ None of the patches counts as an improvement before a comparison on a modem show
 - [EX530v](https://github.com/laserbirdx/tplink-ex530v-openwrt) (EN7523, MT7916): the NPU sends received frames through TX ring 6 of QDMA0 into the PPE,
   with the WED on for the other direction. About 58 MB/s up at 6 % CPU, by its author, with OpenNPU
   and an Ethernet WAN. GPON needs the GEM port and T-CONT in the entry as well. v1.3.0 already keeps ring 6 free for the NPU.
+
+## Measured on a modem, 2027-01-01
+
+v1.3.0 in software (HW NAT, WED and NPU off), `fe-read` around one speed test over 5 GHz Wi-Fi,
+530 MB down and 228 MB up in a window of 45 s.
+
+| Question | Answer |
+|---|---|
+| Does anything drop? | No. No drop counter of eth0, eth1, the Wi-Fi or the softnet moved. The interrupt bit for an empty PSE pool was not set |
+| QDMA1 flow control | 1:1 already (`0x40` to `0x47`). Nothing to restore in the normal setup |
+| Congestion control of both QDMAs | dynamic drop is on, set by the chip |
+| Forward descriptors | the SRAM bit reads 0 although the driver writes 1, so the chip does not keep it. That part of `ee7da07c` would most likely change nothing |
+| CPU | 950 MHz by the PLL, 949 MHz by a timed loop, limit 1000 MHz. At most 5 % to gain |
+| Load | 55 % over both cores, 6.4 ticks for each MB |
+
+So `954-01` corrects a wrong setting, but there is no drop it could take away in this test. No image of its
+own; it goes into the next one. CPU frequency is off the list for speed. Next: the same test with
+the three engines on. Ticks for each MB is the number to compare, and the upload speed.
