@@ -175,7 +175,7 @@ Not verified on hardware.
  void mt7915_init_txpower(struct mt7915_phy *phy);
 --- /dev/null
 +++ b/mt7915/npu.c
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,179 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/* RX data rings through the NPU of the EN7523. Experimental, not verified on
 + * hardware, off unless npu_enable=1. The driver's own rings stay as they are and
@@ -261,9 +261,12 @@ Not verified on hardware.
 +
 +	if (!npu_enable)
 +		return;
-+	/* the vendor uses the NPU with both bands of a MT7916 only */
++	/* The vendor uses the NPU with both bands of a MT7916 only. A WED that
++	 * only sends may be there as well, one that receives has the same rings.
++	 */
 +	if (!is_mt7916(mdev) || !dev_is_pci(mdev->dev) || !dev->dbdc_support ||
-+	    mtk_wed_device_active(&mdev->mmio.wed)) {
++	    (mtk_wed_device_active(&mdev->mmio.wed) &&
++	     mtk_wed_get_rx_capa(&mdev->mmio.wed))) {
 +		dev_info(mdev->dev, "NPU not used with this set-up\n");
 +		return;
 +	}

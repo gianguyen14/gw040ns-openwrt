@@ -38,6 +38,9 @@ rmmod mt7915e; insmod mt7915e wed_enable=1     # Wi-Fi restarts
 cat /sys/kernel/debug/wed1/txinfo                # rings and status
 ```
 
+With the script: `gw040ns-accel set wed on` for step 1, then `set downstream on`, `set wdma on`
+and `enable` for step 2. HW NAT has to be off while the Wi-Fi driver is loaded.
+
 Back: `echo 0` to the parameter, reload `mt7915e` without the option. A reboot
 does the same; nothing is stored.
 
@@ -52,8 +55,8 @@ does the same; nothing is stored.
 - Rings and buffers are freed only when every WED and WDMA engine reports idle
   and the reset completes. Otherwise they are leaked and the WED is locked until
   reboot.
-- Bridged, VLAN and PPPoE flows to Wi-Fi, and every flow that enters from Wi-Fi
-  or GPON, stay on the CPU.
+- Flows that leave bridged, with a VLAN tag or PPPoE, and every flow that enters from
+  Wi-Fi, stay on the CPU. Flows from GPON need `en7523_gpon_dir` bit 1.
 
 ## 4. Open points
 

@@ -2,13 +2,22 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-dp4.5] - experimental
+
+- **NPU and WED together.** The Wi-Fi driver refused the NPU as soon as the WED was attached. The WED of this chip only sends, so the two do not share a ring. `gw040ns-accel set wed on` now loads the Wi-Fi driver once with both, when the NPU firmware is there.
+- **New switch `set wdma on`:** HW NAT may hand downloads to the WED without the CPU. The driver had this path, no command reached it. Needs `set wed on`, `set downstream on` and then `enable`.
+- **Refused now:** loading the Wi-Fi driver again while HW NAT runs (a modem restarted by itself when this was done), and a second start of the NPU in the same boot. The switch itself does nothing then, the Wi-Fi stays up.
+- `/etc/gw040ns-npu.log` also gets CPU time, traffic, PPE and WED state, up to 280 s after the start.
+- One assertion of the script test was replaced: it expected `set wed on` after `set npu on` to load the driver with both, which cannot work on the chip.
+- WED has not been tried on a modem yet.
+
 ## [v1.3.0-dp4.4] - experimental
 
 - **NPU, no answer to the first message: found.** The log of dp4.3 from a modem shows that the firmware had started completely and core 0 had taken the message, and then stood in its own print function. Core 0 waits for the host's receive rings and prints a line as soon as it sees them; the driver set the rings and sent the message in the same moment. The message handler prints, too, and waited for the lock that its own core held. The messages are now sent before the rings are set, as the vendor's system does.
 - **NPU, receive rings:** the host index now starts at 0 and points to the next descriptor, as in the vendor's system. Before, it was always one behind, so the two indices were never equal and the interrupt might not have gone quiet. The unit test expected the old value and was corrected.
 - **NPU, messages:** one second instead of 50 ms for an answer. Some commands print about 250 characters on a slow serial port before they answer.
 - **NPU log:** `/etc/gw040ns-npu.log` also gets the counters, the state of the firmware and the ring indices of the Wi-Fi chip after 30, 90 and 170 s.
-- **First run on a modem:** the firmware answered every message, and both bands received through the NPU (6461 frames in 30 s, none dropped). Light traffic only.
+- **First run on a modem:** the firmware answered every message, and both bands received through the NPU (230988 frames, 180 MB in 170 s, none dropped).
 - Known: NPU and WED cannot be on together yet, the Wi-Fi driver refuses the NPU while the WED is attached.
 
 ## [v1.3.0-dp4.3] - experimental

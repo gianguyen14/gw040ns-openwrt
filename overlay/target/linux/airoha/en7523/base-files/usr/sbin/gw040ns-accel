@@ -18,11 +18,16 @@
 #                                     pace        at most 1 Gbit/s to the switch
 #                                     coalesce    fewer interrupts under load
 #                                     lro         hardware receive merging, LAN port only
-#                                     wed         Wi-Fi transmit through the WED
 #                                     npu         Wi-Fi receive through the NPU, needs
-#                                                 its firmware
+#                                                 its firmware, once for each boot
+#                                     wed         Wi-Fi transmit through the WED, with
+#                                                 the NPU if its firmware is there
+#                                     wdma        HW NAT hands downloads to the WED
+#                                                 without the CPU; needs wed, downstream
+#                                                 and then "enable"
 #                                   downstream and wifi take effect with "enable" or at
 #                                   once when HW NAT runs; wed and npu restart the Wi-Fi
+#                                   and are refused while HW NAT runs
 #   gw040ns-accel keep              the trial is good: stay on until reboot
 #   gw040ns-accel disable           immediate, kernel-verified disable -> software path
 #   gw040ns-accel preflight         run the fail-closed enable checks only
@@ -41,7 +46,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4.4	# test build, not a release
+BUILD=v1.3.0-exp-dp4.5	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -119,7 +124,7 @@ wifi_accel_off() {
 	[ "$wed" != 0 ] || [ "$npu" = Y ] || [ -e "$RUN/wifi" ] || return 0
 	mkdir -p "$RUN"; : > "$RUN/wifi"	# not done yet, also when somebody else wrote the 0
 	limit 30 rmmod mt7915e || { WHY="the Wi-Fi driver with WED/NPU cannot be unloaded"; return 1; }
-	rm -f "$RUN/set.wed" "$RUN/set.npu"
+	rm -f "$RUN/set.wed" "$RUN/set.npu" "$RUN/set.wdma"
 	limit 60 insmod mt7915e npu_enable=0 || { WHY="the Wi-Fi driver does not load again"; return 1; }
 	rm -f "$RUN/wifi"
 	limit 60 wifi up
@@ -170,13 +175,23 @@ wifi_accel_load() {
 # A modem that hangs or restarts takes its log along: keep what the kernel says about
 # the NPU on flash while it is being tried. Written only when there is something new.
 NPULOG=${GW040NS_ACCEL_NPULOG:-/etc/gw040ns-npu.log}
+NPUDBG=${GW040NS_ACCEL_NPUDBG:-/sys/kernel/debug/airoha_npu/status}
+# what tells whether frames arrive, and the time the CPU was busy
+accel_state() {
+	echo "status after $1 s"
+	head -1 /proc/stat; grep -E 'eth1|pppoe-wan' /proc/net/dev
+	cat "$NPUDBG"
+	grep -E '^(running|fault|bound|wdma|gpon_down|ingress_reject)' "$DBG" | sed 's,^,ppe_,'
+	cat /sys/kernel/debug/wed[01]/txinfo
+}
 npu_log() {
 	trap '' HUP PIPE
 	old= st= i=0
-	while [ "$i" -lt 180 ]; do
+	while [ "$i" -lt 290 ]; do
 		# the counters, to see whether frames arrive
-		case "$i" in 30|90|170) st=$(echo "status after $i s"; cat "${GW040NS_ACCEL_NPUDBG:-/sys/kernel/debug/airoha_npu/status}") ;; esac
-		new=$(dmesg | grep -E 'npu|NPU|TX ring 6|Unable to handle|Internal error|PC is at|Call trace|panic|Unloaded|mt7915e.*(timeout|fail)' | tail -60; echo "$st")
+		case "$i" in 30|90|170|280) st="$st
+$(accel_state "$i")" ;; esac
+		new=$(dmesg | grep -E 'npu|NPU|[Ww][Ee][Dd][01 ]|TX ring 6|Unable to handle|Internal error|PC is at|Call trace|panic|Unloaded|mt7915e.*(timeout|fail)' | tail -60; echo "$st")
 		if [ "$new" != "$old" ]; then
 			{ echo "uptime $(cut -d' ' -f1 /proc/uptime)"; echo "$new"; } > "$NPULOG" || return
 			sync
@@ -189,23 +204,47 @@ npu_log() {
 npu_running() {
 	ensure_debugfs
 	awk '$1 == "running" {r = $2} $1 == "dead" {d = $2} END {exit !(r == 1 && d == 0)}' \
-		"${GW040NS_ACCEL_NPUDBG:-/sys/kernel/debug/airoha_npu/status}" 2>/dev/null
+		"$NPUDBG" 2>/dev/null
+}
+
+# The NPU starts once after a boot, the driver refuses a second time
+npu_used() {
+	ensure_debugfs
+	grep -q '^used 1' "$NPUDBG" 2>/dev/null
 }
 
 do_set() {
 	name=$1
 	case "$2" in on) v=1 ;; off) v=0 ;; *) echo "usage: gw040ns-accel set NAME on|off" >&2; return 1 ;; esac
-	case "$name" in downstream|wifi|ipv6|txfc|pace|coalesce|lro|wed|npu) ;; *) echo "unknown switch '$name'" >&2; return 1 ;; esac
+	case "$name" in downstream|wifi|ipv6|txfc|pace|coalesce|lro|wed|npu|wdma) ;; *) echo "unknown switch '$name'" >&2; return 1 ;; esac
 	if [ "$name" = npu ] && [ "$v" = 1 ]; then
 		[ -s "$NPUFW/en7523_npu_rv32.bin" ] && [ -s "$NPUFW/en7523_npu_data.bin" ] ||
 			{ echo "no NPU firmware in $NPUFW" >&2; return 1; }
 	fi
+	both=
+	case "$name" in
+	wed|npu)
+		# a modem restarted by itself when this was done
+		[ ! -e "$RUN/ppe" ] && [ "$(rparam en7523_hw_offload)" != Y ] ||
+			{ echo "HW NAT runs: 'gw040ns-accel disable' first, the Wi-Fi driver is not loaded again next to it" >&2; return 1; }
+		if [ "$v" = 0 ]; then both=off
+		elif [ -s "$NPUFW/en7523_npu_rv32.bin" ] && [ -s "$NPUFW/en7523_npu_data.bin" ]; then
+			npu_used && { echo "the NPU was used since the last boot: restart the modem first, then 'set $name on'" >&2; return 1; }
+			[ "$name" = npu ] || both=on
+		fi ;;
+	wdma)
+		[ "$v" = 0 ] || is_set wed || { echo "'set wed on' first" >&2; return 1; } ;;
+	esac
 	mkdir -p "$RUN" || return 1
 	# first the way back
 	if [ "$v" = 1 ] && [ ! -e "$RUN/watch" ]; then
 		start_watch 180 || { log "set refused: the watcher does not run"; return 1; }
 	fi
 	if [ "$v" = 1 ]; then : > "$RUN/set.$name"; else rm -f "$RUN/set.$name"; fi
+	case "$both" in
+	on) : > "$RUN/set.npu" ;;
+	off) rm -f "$RUN/set.npu" "$RUN/set.wed" "$RUN/set.wdma" ;;
+	esac
 	WHY='' src=0
 	case "$name" in
 	downstream) [ ! -e "$RUN/ppe" ] || wparam en7523_gpon_dir $((1 + v * 2)) || src=1 ;;
@@ -222,15 +261,16 @@ do_set() {
 			"$ETHTOOL" -k eth0 2>/dev/null | grep -q '^rx-gro-hw: on' || { WHY="eth0 did not take it"; src=1; }
 		fi ;;
 	wed|npu)
-		if [ "$name$v" = npu1 ]; then npu_log >/dev/null & fi
+		if [ "$v" = 1 ]; then npu_log >/dev/null & fi
 		wifi_accel_load || src=1 ;;
+	wdma) wparam en7523_wed $((1 + v)) || src=1 ;;
 	esac
 	if [ "$src" != 0 ]; then
 		rollback "set $name $2 failed${WHY:+: $WHY}"
 		return 1
 	fi
 	# a flow is set up once: the ones that are there would stay as they are
-	case "$name" in downstream|wifi|ipv6|wed) [ ! -e "$RUN/ppe" ] || "$FWINIT" reload >/dev/null 2>&1 ;; esac
+	case "$name" in downstream|wifi|ipv6|wdma) [ ! -e "$RUN/ppe" ] || "$FWINIT" reload >/dev/null 2>&1 ;; esac
 	t=$(trial_left)
 	left="until reboot"
 	[ -z "$t" ] || left="$t s left, then software again"
@@ -639,7 +679,7 @@ do_status() {
 	echo "en7523_offload   : $(rparam en7523_offload)"
 	echo "en7523_gpon_dir  : $(rparam en7523_gpon_dir)"
 	on=
-	for k in downstream wifi ipv6 txfc pace coalesce lro wed npu; do is_set "$k" && on="$on $k"; done
+	for k in downstream wifi ipv6 txfc pace coalesce lro wed npu wdma; do is_set "$k" && on="$on $k"; done
 	echo "switches on      :${on:- none}"
 	echo "firewall offload : sw=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0) hw=$(fw_hw)"
 	t=$(trial_left)
