@@ -51,7 +51,7 @@ without it, and how many of these packets the PPE handled was not recorded. Leav
 | PPE table in SRAM | module parameter `en7523_sram` | off, DRAM is used | the SRAM port did not answer on the modem (PPE-TEST4.md) |
 | Bridge offload (L2) | `en7523_offload` bit 4 | PARTIALLY IMPLEMENTED | LAN to LAN never leaves the switch chip, so only bridged GPON would gain |
 | WED/WDMA: Wi-Fi transmit | `set wed on` | SOURCE-VERIFIED, registers MODEL-TESTED | the EN7523 has the block (WED version 1); ELSEWHERE 92 to 106 MB/s at 6 to 12 % CPU on the EX530v |
-| NPU: Wi-Fi receive | `set npu on` | **DOES NOT WORK YET**: on a modem the firmware started but stopped at the first message (dp4.3), the modem went back to software; the reason is fixed in dp4.4, not tried yet | Host side MODEL-TESTED. **EXTERNAL BLOCKER:** needs the vendor's firmware from your own unit, see below |
+| NPU: Wi-Fi receive | `set npu on` | **DOES NOT WORK YET**: dp4.4 on a modem: both bands received through the NPU for the first 30 s seen so far, 6461 frames, 0 drops, 26 messages answered; light traffic, no long run, no speed measured | Host side MODEL-TESTED. **EXTERNAL BLOCKER:** needs the vendor's firmware from your own unit, see below |
 | TX checksum, scatter/gather, TSO, GSO | always | SOURCE-VERIFIED | in use since v1.2.0; 2.18 million packets without a drop on the modem |
 | RX checksum, GRO | always | SOURCE-VERIFIED | |
 | LRO, LAN port | `set lro on` | PARTIALLY IMPLEMENTED | SOURCE-VERIFIED, switching MODEL-TESTED; the model does not merge packets. Only for what is not in the PPE |
@@ -132,7 +132,9 @@ takes the two files of the stock system, unchanged, from your own unit:
 Without them `set npu on` is refused and the block is never touched. The free
 firmware of the GN630V project (OpenNPU) handles 2300 packets a second and is not a replacement
 yet. On the EX530v the WED needs the NPU next to it and the access points heard nothing
-otherwise: try `set npu on` before `set wed on`.
+otherwise: both are needed at the same
+time. **dp4.4 cannot do that yet**: the Wi-Fi driver refuses the NPU while the WED is attached,
+and the NPU starts only once after a boot. So do not use `set wed on` with dp4.4.
 
 ## Where the parts come from
 

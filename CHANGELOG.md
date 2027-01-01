@@ -8,7 +8,8 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 - **NPU, receive rings:** the host index now starts at 0 and points to the next descriptor, as in the vendor's system. Before, it was always one behind, so the two indices were never equal and the interrupt might not have gone quiet. The unit test expected the old value and was corrected.
 - **NPU, messages:** one second instead of 50 ms for an answer. Some commands print about 250 characters on a slow serial port before they answer.
 - **NPU log:** `/etc/gw040ns-npu.log` also gets the counters, the state of the firmware and the ring indices of the Wi-Fi chip after 30, 90 and 170 s.
-- None of this has been tried on a modem yet.
+- **First run on a modem:** the firmware answered every message, and both bands received through the NPU (6461 frames in 30 s, none dropped). Light traffic only.
+- Known: NPU and WED cannot be on together yet, the Wi-Fi driver refuses the NPU while the WED is attached.
 
 ## [v1.3.0-dp4.3] - experimental
 
