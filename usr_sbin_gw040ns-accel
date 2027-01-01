@@ -73,15 +73,20 @@ dbg_get() {
 }
 
 # One reading for several keys: DBG_x for each key x, "" when it is missing. The
-# values then belong together, and the kernel walks the table only once.
+# values then belong together, and the kernel walks the table only once. The watcher does
+# this all the time: no process is started here.
 dbg_read() {
 	ensure_debugfs
-	_all=$(cat "$DBG" 2>/dev/null)
-	for _k in "$@"; do
-		_v=$(echo "$_all" | awk -v k="$_k" '$1 == k {print $2; exit}')
+	for _k in "$@"; do eval "DBG_$_k="; done
+	[ -r "$DBG" ] || return 0
+	_left=" $* "
+	while read -r _k _v _r; do
+		case "$_left" in *" $_k "*) ;; *) continue ;; esac
+		case "$_k" in ''|*[!A-Za-z0-9_]*) continue ;; esac
+		_left="${_left%% "$_k" *} ${_left#* "$_k" }"	# the first line counts
 		case "$_v" in *[!A-Za-z0-9_-]*) _v= ;; esac
 		eval "DBG_$_k=\$_v"
-	done
+	done 2>/dev/null < "$DBG"
 }
 
 # WED and NPU belong to the Wi-Fi driver from the moment it loads: en7523_wed is
@@ -575,7 +580,8 @@ do_disable() {
 # "Running" is what the kernel sees now, never what was asked for
 ppe_running() {
 	dbg_read ready running engine quiesced fault fault_reason last_stale last_unreadable flush_verify_fail
-	case "$(rparam en7523_hw_offload)" in Y|1) ;; *) WHY="kernel switch is off (fault: ${DBG_fault_reason:-unknown})"; return 1 ;; esac
+	_v='?'; [ ! -r "$PARAMS/en7523_hw_offload" ] || read -r _v < "$PARAMS/en7523_hw_offload"
+	case "$_v" in Y|1) ;; *) WHY="kernel switch is off (fault: ${DBG_fault_reason:-unknown})"; return 1 ;; esac
 	[ "$DBG_fault" = 0 ] || { WHY="PPE fault '${DBG_fault_reason:-unknown}' (stale=${DBG_last_stale:-?} unreadable=${DBG_last_unreadable:-?})"; return 1; }
 	[ "$DBG_ready" = 1 ] && [ "$DBG_engine" = 1 ] && [ "$DBG_quiesced" = 0 ] && [ "$DBG_running" = 1 ] ||
 		{ WHY="PPE not running (ready=${DBG_ready:-?} engine=${DBG_engine:-?} quiesced=${DBG_quiesced:-?})"; return 1; }
@@ -607,7 +613,8 @@ do_watch() {
 	while :; do
 		if [ -e "$RUN/watch" ]; then
 			: > "$RUN/alive"
-			end=$(cat "$RUN/deadline" 2>/dev/null)
+			end=
+			[ ! -r "$RUN/deadline" ] || read -r end 2>/dev/null < "$RUN/deadline"
 			if [ -n "$end" ] && [ "$(awk '{print int($1)}' /proc/uptime)" -ge "$end" ]; then
 				rollback "trial time is over and nobody said 'gw040ns-accel keep'"
 			elif [ -e "$RUN/ppe" ] && ! ppe_running_soon && [ -e "$RUN/ppe" ]; then
