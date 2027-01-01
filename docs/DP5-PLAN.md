@@ -61,3 +61,9 @@ v1.3.0 in software (HW NAT, WED and NPU off), `fe-read` around one speed test ov
 So `954-01` corrects a wrong setting, but there is no drop it could take away in this test. No image of its
 own; it goes into the next one. CPU frequency is off the list for speed. Next: the same test with
 the three engines on. Ticks for each MB is the number to compare, and the upload speed.
+
+Same test a little later with the firewall option on. The NPU had already been used since the last boot,
+so it was HW NAT only, as designed: 57 downloads bound, 0 uploads, no fault, no drops. PPPoE saw 58 kB of
+the 515 MB that came down, so the PPE did forward them. The load stayed: 54 %, 6.7 ticks for each MB.
+**HW NAT alone saves nothing for Wi-Fi clients here**; the time goes into handing the frames to the Wi-Fi chip.
+One run each. With WED and NPU: not measured yet, needs a restart.

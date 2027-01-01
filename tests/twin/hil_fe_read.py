@@ -24,6 +24,7 @@ try:
         print("  ok  " if c else "  FAIL", t); bad |= not c
     ok("XONG" in r and "RC=0" in r and "cpu pll" in r and "qdma1 10dc" in r, "first run")
     ok("softnet0 drop +17" in r and "softnet0 squeeze +1" in r, "softnet counters are read as hex")
+    ok(len(re.findall(r"^\d+ \d+ \d+%\s*$", r, re.M)) == 4 and re.search(r"cao nhat: xuong \d+ Mbps \(cpu \d+%\), len \d+ Mbps", r), "speed and CPU for each 3 s, and the peaks")
     r = g.sh("sh /tmp/fe.sh 1; echo RC=$?", 60)
     ok(r.count("cpu pll") == 1 and "RC=0" in r, "a second run shows its own values once")
     r = g.sh("cd /tmp; insmod ./gw040ns_fe_read.ko id=old; sh /tmp/fe.sh 1; echo RC=$?; rmmod gw040ns_fe_read", 60); print(r)
