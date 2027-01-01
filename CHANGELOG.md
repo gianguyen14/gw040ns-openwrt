@@ -2,8 +2,13 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [Unreleased]
+
+- `scripts/accel-auto.sh`: starts HW NAT, WED and NPU after every boot, for a modem where a trial by hand went well. Not in the image. Falls back to HW NAT only or to software, and does not try again after a start that was cut off.
+
 ## [v1.3.0-dp4.5.1] - experimental, script only
 
+- **On a modem: HW NAT hands downloads to the WED.** 63 flows bound, 0 refused, 0 frames dropped by the NPU. One speed test on a phone gave 559/256 Mbit/s at 59 % CPU (15 s window). Earlier runs on the same modem: 478 Mbit/s at 79 % in software, up to 482 at 79 to 88 % with HW NAT alone. Single runs, not a controlled comparison.
 - **`enable` no longer fails when the optics file is busy.** The kernel gives up after 100 ms while it reads the sensors, the file is empty then, and the check took that for a fault. Now it reads again, up to 7 times, only when there is no state at all. A state that reads bad is still refused at once.
 
 ## [v1.3.0-dp4.5] - experimental
