@@ -40,9 +40,21 @@ drop_rules() {
 	! tc filter show dev "$1" ingress | grep -qE 'pref 4900[123] '
 }
 
+# The kernel frees the meter of a deleted rule a little later. A new rule with the same
+# index would join the old meter, with the old rate, and nobody would say so.
+meter_gone() {
+	for t in 0 0 0 1 1 1 1; do
+		tc actions show action police 2>/dev/null | grep -q "police 0x$(printf %x "$1") " || return 0
+		sleep $t
+	done
+	echo "the old meter is still there" >&2
+	return 1
+}
+
 # add_rules PORT CLASSES RATE
 add_rules() {
 	idx=$((49000 + ${1#lan})) n=0 act=
+	meter_gone $idx || return 1
 	tc qdisc show dev "$1" | grep -q clsact || tc qdisc add dev "$1" clsact || return 1
 	for c in $(echo "$2" | tr , ' '); do
 		n=$((n + 1))

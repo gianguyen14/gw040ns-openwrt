@@ -109,6 +109,13 @@ def rollback():
     g.out.wr(0x1fb58000 + BSR, 0x08000000)
     ok(rc("gw040ns-storm set lan1 bc 5mbit") == 0 and regv(BSR) & 1 << 27, "the unknown bit 27 is kept")
     ok(rc("gw040ns-storm clear lan1") == 0 and regv(BSR) == 0x08000000, "and the value found is put back"); g.out.wr(0x1fb58000 + BSR, 0)
+def rates():
+    """every change of the rate counts: the meter of the rule before must not live on"""
+    bad = []
+    for i in range(30):
+        r, want = ((2, 0x1f), (10, 0x9c))[i % 2]
+        if rc("gw040ns-storm set lan1 bc %dmbit" % r) or regv(BSR) & 0xff != want: bad.append((i, r, "%08x" % regv(BSR)))
+    ok(not bad, "30 changes between 2 and 10 Mbit/s, wrong: %s" % bad[:4])
 def link():
     ok(rc("gw040ns-storm set lan1 bc 2mbit") == 0, "set"); v = regv(BSR)
     g.sh("ip link set lan1 down; sleep 1; ip link set lan1 up; sleep 2; ip link set lan1 nomaster; ip link set lan1 master br-lan"); ok(regv(BSR) == v, "the setting survives link down and up")
@@ -125,8 +132,11 @@ def policer():
     d = prop("switch-policer-drops"); flood(X); ok(prop("switch-policer-drops") - d > 200, "a flood is cut")
     ok(rc("tc filter del dev lan1 ingress pref 49009") == 0 and regv(0x1900) == 0, "removed")
     ok(re.search(r"7ffc", g.sh("ethtool -d lan1 raw on | hexdump -v -e '2/4 \"%08x \" \"\\n\"' | head -1"), re.I), "registers for ethtool -d")
-C = dict(off=off, bc=bc, uc=uc, rollback=rollback, link=link, uci=uci, policer=policer, fdb=fdb, safe=safe)
+C = dict(off=off, bc=bc, uc=uc, rollback=rollback, rates=rates, link=link, uci=uci, policer=policer, fdb=fdb, safe=safe)
 try:
+    # the boot goes on behind the shell, and its last steps clear the storm control (S97)
+    w = g.sh("i=0; q=0; while [ $i -lt 240 ] && [ $q -lt 8 ]; do i=$((i+1)); q=$((q+1)); ps w | grep -q '/etc/rc[.]d/S' && q=0; sleep 1; done; echo WAITED=$i QUIET=$q", 400)
+    w = re.search(r"WAITED=(\d+) QUIET=(\d+)", w); ok(w[2] == "8", "the boot has finished (%s s)" % w[1])
     for n in a.case or [c for c in C if c != 'fdb']: print("--", n); C[n](); g.sh("gw040ns-storm clear all")
     g.klog(); ok(not hf.KLOG, "kernel log clean" + "".join(hf.KLOG)); hf.KLOG.clear()
 except (SystemExit, AssertionError, TypeError, AttributeError) as e: ok(False, "aborted: %r %s" % (e, g.buf[-600:]))
