@@ -2,7 +2,7 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
-## [v1.3.0-dp4.1] - experimental
+## [v1.3.0-dp4.1] - experimental, HW NAT of Wi-Fi downloads seen working on a modem
 
 - **No flow was offloaded on a real line (`953-08`):** the OLT of the provider chooses the GEM port by 802.1p priority, and the driver refused every flow of such a VLAN. The PPE sends with priority 0, as the CPU path does, so it now uses the service of priority 0. A VLAN device with an egress map is still refused.
 - **`gw040ns-wifi-check`** says why nothing went through the PPE.

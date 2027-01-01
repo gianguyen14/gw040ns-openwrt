@@ -6,8 +6,21 @@ GW040-NS yet, except where it says so.
 
 v1.3.0-dp4 on a modem (1 January 2027, Wi-Fi clients, a real provider): HW NAT started, ran under
 traffic and stopped, without a fault or a dropped packet. No flow was offloaded, because the OLT selects the
-GEM port by 802.1p priority and the driver refused that. dp4.1 changes this (`953-08`); it has not
-run on a modem.
+GEM port by 802.1p priority and the driver refused that. dp4.1 changes this (`953-08`).
+
+v1.3.0-dp4.1 on the same modem and line, one run of `gw040ns-wifi-check`, 45 s each way:
+
+| | Software | HW NAT |
+|---|---|---|
+| Mean, best 5 s | 50, 156 Mbit/s | 66, 183 Mbit/s |
+| CPU | 32 % | 40 % |
+| CPU per 100 Mbit/s | 63 % | 59 % |
+| Packets to Wi-Fi, dropped | 209600, 0 | 280673, 0 |
+| NAT done by the PPE | 0 | 282836 (counted a moment apart) |
+
+18 downloads were bound at the end and HW NAT went off cleanly. So the PPE does the NAT of Wi-Fi downloads on the
+chip. It does not show a gain: the load was not the same in both halves, and the CPU still hands every
+packet to the radio. Long runs, wired clients and top speed have not been tested.
 
 - **SOURCE-VERIFIED**: read in the vendor's module or a GPL driver for this chip, built, not run
 - **MODEL-TESTED**: the image of this release did it in the QEMU model
@@ -18,10 +31,10 @@ run on a modem.
 
 | Function | Switch (`gw040ns-accel ...`) | State | Evidence, limits |
 |---|---|---|---|
-| PPE: start, stop, wipe, roll back | `enable`, `disable` | **SILICON-VERIFIED** | without bound flows |
+| PPE: start, stop, wipe, roll back | `enable`, `disable` | **SILICON-VERIFIED** | with up to 18 downloads bound at the end of a run of 45 s |
 | NAT LAN to GPON, IPv4 TCP and UDP, VLAN and PPPoE added | `enable` | MODEL-TESTED | `hil_flow.py`, `hil_gpon_flow.py` |
 | NAT GPON to LAN, VLAN and PPPoE removed | `set downstream on` | MODEL-TESTED | `hil_gpon_down.py`; ELSEWHERE about 900 Mbit/s |
-| NAT GPON to Wi-Fi, frame handed to the CPU | `set wifi on` | MODEL-TESTED | `hil_wifi_ppe.py`, with simulated radios; ELSEWHERE EX3501-T0, EX530v. The upload of a Wi-Fi client stays in software |
+| NAT GPON to Wi-Fi, frame handed to the CPU | `set wifi on` | **SILICON-VERIFIED**, one short run, no gain shown | `hil_wifi_ppe.py`, with simulated radios; ELSEWHERE EX3501-T0, EX530v. The upload of a Wi-Fi client stays in software |
 | IPv6 routing, both ways | `set ipv6 on` | MODEL-TESTED | `hil_gpon_ipv6.py`; 5-tuple entries of 64 bytes |
 | Checksum of what the PPE rewrites | with the PPE | MODEL-TESTED | the model computes it, whether the chip does it the same way is open (H-11) |
 | Fragments, IP options, multicast, TTL 1 | none | software on purpose | the PPE has no ports to compare, the packets go to the CPU |
@@ -52,7 +65,7 @@ VLAN of the flow: the engine itself compares addresses and ports alone.
 | | Download | Upload | What it is |
 |---|---|---|---|
 | GW040-NS, v1.3.0-dp3, software flow offload | 621.75 Mbit/s | 483.80 Mbit/s | peak at the GPON port, Wi-Fi clients |
-| GW040-NS, DP4 | not measured | not measured | no modem has run it |
+| GW040-NS, v1.3.0-dp4.1, HW NAT, Wi-Fi | 183 Mbit/s | not measured | best 5 s of one run, not the limit |
 | Genexis GN630V, AlphaWRT, HW NAT and WED | about 950 | about 800 | their report |
 | Zyxel EX3501-T0, HW NAT | 895 to 940 | 938 | their report, wired |
 | TP-Link EX530v, HW NAT | about 890 | | their report |
