@@ -1,0 +1,40 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: keep the buffer reservations of the chip
+
+The table of EN7581 reserves 64 pages for each of 36 output queues, 2304 pages. EN7523
+has a pool of 1280. The low threshold of the shared part was also written as 0.
+
+After commit 2e451b23c792 of Matheus Sampaio Queiroga (airoha_kernel).
+Not verified on this board.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1087,12 +1087,6 @@
+ 	airoha_fe_rmw(eth, REG_FE_PSE_BUF_SET, PSE_ALLRSV_MASK,
+ 		      FIELD_PREP(PSE_ALLRSV_MASK, all_rsv));
+ 
+-	if (airoha_is(eth, en7523)) {
+-		airoha_fe_wr(eth, REG_FE_PSE_BUF_SET, 0x2b4);
+-		airoha_fe_wr(eth, REG_PSE_SHARE_USED_THD, 0x1e001f4);
+-		return 0;
+-	}
+-
+ 	/* modify hthd */
+ 	fq_limit = airoha_fe_get(eth, PSE_FQ_CFG, PSE_FQ_LIMIT_MASK);
+ 	tmp = fq_limit - all_rsv - 0x20;
+@@ -1446,7 +1440,13 @@
+ 	airoha_fe_wr(eth, REG_FE_CDM1_OQ_MAP3, BIT(28));
+ 
+ 	airoha_fe_vip_setup(eth);
+-	airoha_fe_pse_ports_init(eth);
++	/* The table is for the 6144 pages of EN7581, EN7523 has 1280. Keep what
++	 * the chip reserves for each output queue and set the shared threshold.
++	 */
++	if (airoha_is(eth, en7523))
++		airoha_fe_wr(eth, REG_PSE_SHARE_USED_THD, 0x1e001f4);
++	else
++		airoha_fe_pse_ports_init(eth);
+ 
+ 	/* The vendor SDK enables these GDM2 handshake modes only on the
+ 	 * EN7581-class FE. EN7523 uses the legacy GPON release mode alone;

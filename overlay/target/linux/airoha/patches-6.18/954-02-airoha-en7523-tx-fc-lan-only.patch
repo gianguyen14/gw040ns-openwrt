@@ -1,0 +1,74 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: en7523_tx_fc only for the LAN side
+
+With the switch on, all channels of the WAN QDMA named output queue 0 of GDM2, and
+nothing was dropped there any more. T-CONT n sends to queue n. The switch is off by
+default, so nobody had this without asking for it. Found by comparing with commit
+05678ca877a0 of Matheus Sampaio Queiroga (airoha_kernel). Also put back the two drop bits
+that were found and not always 1.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2696,7 +2696,9 @@
+  * en7523_tx_fc: a QDMA channel waits while the PSE output queue that its FC mapping
+  * names is full. After reset channel n names queue n, but everything is sent to
+  * queue 0, so nothing ever waits and the PSE drops. Name queue 0 for all, and
+- * do not let the congestion control drop what waits instead.
++ * do not let the congestion control drop what waits instead. Only on the LAN side:
++ * GPON sends T-CONT n on channel n to queue n of GDM2, which is what the mapping after
++ * reset says, and a T-CONT without a grant has to drop or it fills the shared buffer.
+  *
+  * en7523_lan_pace: the switch never pauses the frame engine and drops bursts. Limit
+  * the port to the switch to 1 Gbit/s: 2500 bytes in 20 us. The limit is for all
+@@ -2704,36 +2706,30 @@
+  */
+ static DEFINE_MUTEX(en7523_tune_lock);
+ static bool en7523_tx_fc, en7523_lan_pace;
+-static u32 en7523_fc_saved[2][4], en7523_shpr_saved;
++static u32 en7523_fc_saved[4], en7523_drop_saved, en7523_shpr_saved;
+ static bool en7523_tx_fc_on, en7523_lan_pace_on;
+ 
+ static void airoha_en7523_tune(struct airoha_eth *eth)
+ {
+-	int i, j;
++	int j;
+ 
+ 	lockdep_assert_held(&en7523_tune_lock);
+ 
+ 	if (en7523_tx_fc != en7523_tx_fc_on) {
+-		for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+-			for (j = 0; j < 4; j++) {
+-				u32 reg = EN7523_QDMA_FC_MAPPING(i, j);
+-
+-				if (en7523_tx_fc)
+-					en7523_fc_saved[i][j] = airoha_fe_rr(eth, reg);
+-				/* output queue 0 of GDM1 or GDM2 */
+-				airoha_fe_wr(eth, reg, !en7523_tx_fc ?
+-					     en7523_fc_saved[i][j] :
+-					     i ? 0x00400040 : 0x00200020);
+-			}
++		u32 drop = TXQ_CNGST_DROP_EN | TXQ_CNGST_DEI_DROP_EN;
++
++		for (j = 0; j < 4; j++) {
++			u32 reg = EN7523_QDMA_FC_MAPPING(0, j);
++
+ 			if (en7523_tx_fc)
+-				airoha_qdma_clear(&eth->qdma[i], REG_TXQ_CNGST_CFG,
+-						  TXQ_CNGST_DROP_EN |
+-						  TXQ_CNGST_DEI_DROP_EN);
+-			else
+-				airoha_qdma_set(&eth->qdma[i], REG_TXQ_CNGST_CFG,
+-						TXQ_CNGST_DROP_EN |
+-						TXQ_CNGST_DEI_DROP_EN);
++				en7523_fc_saved[j] = airoha_fe_rr(eth, reg);
++			/* output queue 0 of GDM1 */
++			airoha_fe_wr(eth, reg, en7523_tx_fc ? 0x00200020 : en7523_fc_saved[j]);
+ 		}
++		if (en7523_tx_fc)
++			en7523_drop_saved = airoha_qdma_rr(&eth->qdma[0], REG_TXQ_CNGST_CFG) & drop;
++		airoha_qdma_rmw(&eth->qdma[0], REG_TXQ_CNGST_CFG, drop,
++				en7523_tx_fc ? 0 : en7523_drop_saved);
+ 		en7523_tx_fc_on = en7523_tx_fc;
+ 	}
+ 
