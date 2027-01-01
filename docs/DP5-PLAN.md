@@ -162,4 +162,16 @@ Implemented in `954-04-airoha-ppe-en7523-reduce-wipes-and-busy-grace.patch` and 
 4. **Wi-Fi isolation on PPE fault**: on a PPE-only rollback in `gw040ns-accel watch`, stop HW NAT and drop `en7523_wed`
    to `1`, while keeping `mt7915e` + WED + NPU running whenever `knobs_off` succeeded (`en7523_wifi_up=0`) and NPU is
    proven healthy (`running=1`, `dead=0`, both bands receiving, `force_to_cpu!=0`).
-- Status: `SOURCE-VERIFIED` / `MODEL-TESTED` (ASan/UBSan PPE gate + `test_accel_preflight.sh` 176/176). Not verified on hardware yet.
+- Status: `VERIFIED-SILICON` for `954-04` (2027-01-02 live modem: `destroy_inplace_ok 155`, `destroy_inplace_bounce 0`,
+  `destroy_inplace_overflow 0`, `quiesce_destroy 0`, `quiesce_block 3`, `table_switches 4`, `flush_verify_fail 0`,
+  `engine_busy_timeout 0`, `late_writeback 0`, `orphan_bind 0`, `fault 0`, `OMCI state: 5`).
+- Live modem test of `wifi_up` (`954-03`): NPU accepted `FORCE_TO_CPU=0` (`wifi_up_force_cpu 0`, `mbox_ok 36`,
+  `mbox_refused 0`, `band1_rx_packets 572738`, `drops 0`), speedtest upload reached 364 Mbps, but `bound_wifi_upstream`
+  remained `0` (`wifi_up_prepared 7`, `ingress_reject 2091`).
+- Root cause (`SOURCE-VERIFIED`): with WED enabled, `mt7915_net_fill_forward_path()` emits `DEV_PATH_MTK_WDMA`,
+  which `net/netfilter/nf_flow_table_path.c` maps to `default: info->indev = NULL`, leaving the reverse tuple's
+  `ingress_ifindex` pointing at the bridge master `br-lan` (`ieee80211_ptr == NULL`).
+- Fix (`954-05`): accept bridge master with Wi-Fi lower device as `AIROHA_FLOW_FROM_WIFI` when `en7523_wifi_up=1`
+  (binding in `ingress_match()` still requires `skb->dev->ieee80211_ptr` from `mt7915_npu_check_ppe()`), and add
+  read-only counters (`wifi_up_from_br`, `wifi_up_match`, `wifi_up_commit_err`, `ingress_reject_br`, plus
+  `bandX_foe_valid`, `bandX_crsn_hit`, `bandX_info_last`, `bandX_info_sample` in `airoha_npu/status`).

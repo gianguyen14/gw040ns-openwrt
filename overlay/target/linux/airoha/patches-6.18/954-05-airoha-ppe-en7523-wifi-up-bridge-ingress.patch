@@ -1,0 +1,145 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: EN7523: accept br-lan ingress for WED Wi-Fi upload
+
+When WED is active, mt7915_net_fill_forward_path() emits DEV_PATH_MTK_WDMA,
+which core nf_flow_table_path.c treats as unknown and leaves the reverse
+tuple's ingress_ifindex pointing at the bridge master (br-lan) instead of
+phyX-ap0. As a result, live GW040-NS testing with en7523_wifi_up=1 prepared
+only 7 Wi-Fi upload flows while rejecting 2000+ at ingress_reject.
+
+Accept a bridge master that has a Wi-Fi lower device as AIROHA_FLOW_FROM_WIFI
+when en7523_wifi_up=1 (still routed IP only, untagged, never Wi-Fi to Wi-Fi).
+Actual binding in airoha_ppe_en7523_ingress_match() still requires
+skb->dev->ieee80211_ptr (set by mt7915_npu_check_ppe()), so LAN packets can
+never bind a Wi-Fi upload entry. Add read-only counters (wifi_up_from_br,
+wifi_up_match, wifi_up_commit_err, ingress_reject_br).
+
+Not verified on hardware.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -954,7 +954,11 @@
+ 		atomic64_t wifi_cpu_drop;
+ 		/* Wi-Fi upload via NPU -> QDMA0 TX ring 6 -> PPE -> GPON */
+ 		atomic64_t wifi_up_prepared;
++		atomic64_t wifi_up_from_br;
++		atomic64_t wifi_up_match;
++		atomic64_t wifi_up_commit_err;
+ 		atomic64_t wifi_up_reject;
++		atomic64_t ingress_reject_br;
+ 		atomic64_t gpon_down_prepared;
+ 		atomic64_t gpon_revalidate_update;
+ 		atomic64_t gpon_revalidate_drop;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2371,16 +2371,22 @@
+  * a 5-tuple, whoever sent it: without this a packet from the other side, or one
+  * of another VLAN of the OLT, could bind the flow.
+  */
+-static bool airoha_ppe_en7523_ingress_match(struct airoha_flow_table_entry *e,
++static bool airoha_ppe_en7523_ingress_match(struct airoha_ppe *ppe,
++					    struct airoha_flow_table_entry *e,
+ 					    struct sk_buff *skb)
+ {
+ 	struct airoha_xpon_tx_info xi = {};
+ 	struct airoha_gdm_dev *dev;
+ 	bool gpon;
+ 
+-	if (skb->dev && skb->dev->ieee80211_ptr)
+-		return READ_ONCE(en7523_wifi_up) &&
+-		       e->ingress == AIROHA_FLOW_FROM_WIFI;
++	if (skb->dev && skb->dev->ieee80211_ptr) {
++		bool ok = READ_ONCE(en7523_wifi_up) &&
++			  e->ingress == AIROHA_FLOW_FROM_WIFI;
++
++		if (ok)
++			atomic64_inc(&ppe->en7523_stats.wifi_up_match);
++		return ok;
++	}
+ 
+ 	if (!skb->dev || !airoha_eth_is_gdm_netdev(skb->dev))
+ 		return e->ingress == AIROHA_FLOW_FROM_LAN;
+@@ -2426,7 +2432,7 @@
+ 
+ 		if (!airoha_ppe_foe_entry_match_skb_tuple(e, &tuple))
+ 			continue;
+-		if (airoha_ppe_en7523_ingress_match(e, skb))
++		if (airoha_ppe_en7523_ingress_match(ppe, e, skb))
+ 			return e;
+ 		atomic64_inc(&ppe->en7523_stats.ingress_mismatch);
+ 	}
+@@ -2513,6 +2519,8 @@
+ 				hlist_add_head(&e->list,
+ 					       &ppe->foe_flow[sw_idx]);
+ 				e->hash = sw_idx;
++			} else if (e->ingress == AIROHA_FLOW_FROM_WIFI) {
++				atomic64_inc(&ppe->en7523_stats.wifi_up_commit_err);
+ 			}
+ 			goto unlock;
+ 		}
+@@ -2535,7 +2543,7 @@
+ 		if (!airoha_ppe_foe_compare_entry(e, hwe))
+ 			continue;
+ 		if (airoha_is(ppe->eth, en7523) &&
+-		    !airoha_ppe_en7523_ingress_match(e, skb))
++		    !airoha_ppe_en7523_ingress_match(ppe, e, skb))
+ 			continue;
+ 
+ 		airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx, rx_wlan);
+@@ -2742,6 +2750,7 @@
+ 	u8 dsfield = 0, l4proto = 0;
+ 	enum airoha_flow_ingress ingress = AIROHA_FLOW_FROM_LAN;
+ 	int err, i, offload_type, in_vlan = -1;
++	bool from_wifi_br = false;
+ 	u16 addr_type = 0;
+ 
+ 	if (rhashtable_lookup_fast(&eth->flow_table, &f->cookie,
+@@ -2781,14 +2790,19 @@
+ 				else
+ 					ingress = AIROHA_FLOW_FROM_GPON;
+ 			} else if (refuse && READ_ONCE(en7523_wifi_up) &&
+-				   idev->ieee80211_ptr) {
++				   (idev->ieee80211_ptr ||
++				    (netif_is_bridge_master(idev) &&
++				     airoha_ppe_en7523_is_wifi(idev)))) {
+ 				if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN) &&
+ 				    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN)) {
+ 					refuse = false;
+ 					ingress = AIROHA_FLOW_FROM_WIFI;
++					from_wifi_br = !idev->ieee80211_ptr;
+ 				} else {
+ 					atomic64_inc(&eth->ppe->en7523_stats.wifi_up_reject);
+ 				}
++			} else if (refuse && netif_is_bridge_master(idev)) {
++				atomic64_inc(&eth->ppe->en7523_stats.ingress_reject_br);
+ 			}
+ 		}
+ 		rcu_read_unlock();
+@@ -3011,8 +3025,11 @@
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+ 	if (ingress == AIROHA_FLOW_FROM_GPON)
+ 		atomic64_inc(&eth->ppe->en7523_stats.gpon_down_prepared);
+-	else if (ingress == AIROHA_FLOW_FROM_WIFI)
++	else if (ingress == AIROHA_FLOW_FROM_WIFI) {
+ 		atomic64_inc(&eth->ppe->en7523_stats.wifi_up_prepared);
++		if (from_wifi_br)
++			atomic64_inc(&eth->ppe->en7523_stats.wifi_up_from_br);
++	}
+ 
+ 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
+ 	if (err) {
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -420,7 +420,11 @@
+ 	P(wifi_cpu_xmit);
+ 	P(wifi_cpu_drop);
+ 	P(wifi_up_prepared);
++	P(wifi_up_from_br);
++	P(wifi_up_match);
++	P(wifi_up_commit_err);
+ 	P(wifi_up_reject);
++	P(ingress_reject_br);
+ 	P(gpon_down_prepared);
+ 	P(gpon_revalidate_update);
+ 	P(gpon_revalidate_drop);

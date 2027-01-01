@@ -461,7 +461,11 @@ struct airoha_ppe {
 		atomic64_t wifi_cpu_drop;
 		/* Wi-Fi upload via NPU -> QDMA0 TX ring 6 -> PPE -> GPON */
 		atomic64_t wifi_up_prepared;
+		atomic64_t wifi_up_from_br;
+		atomic64_t wifi_up_match;
+		atomic64_t wifi_up_commit_err;
 		atomic64_t wifi_up_reject;
+		atomic64_t ingress_reject_br;
 		atomic64_t gpon_down_prepared;
 		atomic64_t gpon_revalidate_update;
 		atomic64_t gpon_revalidate_drop;
@@ -1573,6 +1577,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 				hlist_add_head(&e->list,
 					       &ppe->foe_flow[sw_idx]);
 				e->hash = sw_idx;
+			} else if (e->ingress == AIROHA_FLOW_FROM_WIFI) {
+				atomic64_inc(&ppe->en7523_stats.wifi_up_commit_err);
 			}
 			goto unlock;
 		}
@@ -1595,7 +1601,7 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (!airoha_ppe_foe_compare_entry(e, hwe))
 			continue;
 		if (airoha_is(ppe->eth, en7523) &&
-		    !airoha_ppe_en7523_ingress_match(e, skb))
+		    !airoha_ppe_en7523_ingress_match(ppe, e, skb))
 			continue;
 
 		airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx, rx_wlan);

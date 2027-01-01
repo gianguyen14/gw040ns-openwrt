@@ -166,6 +166,10 @@ struct npu_rx_ring {
 	u64_stats_t packets, bytes;
 	u64_stats_t frags;	/* buffers that held only a part of a packet */
 	u64_stats_t drops;
+	u64_stats_t foe_valid;
+	u64_stats_t crsn_hit;
+	u32 info_last;
+	u32 info_sample;
 };
 
 /* BAR frames arrive in NAPI context, the mailbox sleeps */
@@ -353,6 +357,19 @@ static struct sk_buff *npu_rx_one(struct npu_rx_ring *r, int i, u32 ctrl,
 
 	page_pool_dma_sync_for_cpu(r->pool, page, 0, len);
 	data = page_address(page) + NPU_RX_HEADROOM;
+
+	if (desc_info) {
+		u32 foe = desc_info & 0x7fff;
+		u32 crsn = (desc_info >> 15) & 0x1f;
+
+		r->info_last = desc_info;
+		if (foe != 0x7fff) {
+			npu_rx_count(r, &r->foe_valid);
+			r->info_sample = desc_info;
+			if (crsn >= 0x0d && crsn <= 0x0f)
+				npu_rx_count(r, &r->crsn_hit);
+		}
+	}
 
 	if (len == total) {
 		npu_rx_drop_part(r);
@@ -1023,7 +1040,7 @@ static int npu_status_show(struct seq_file *m, void *v)
 
 	for (i = 0; i < EN7523_NPU_BANDS; i++) {
 		struct npu_rx_ring *r = &npu->ring[i];
-		u64 packets, bytes, frags, drops;
+		u64 packets, bytes, frags, drops, foe_valid, crsn_hit;
 		unsigned int start;
 
 		do {
@@ -1032,11 +1049,18 @@ static int npu_status_show(struct seq_file *m, void *v)
 			bytes = u64_stats_read(&r->bytes);
 			frags = u64_stats_read(&r->frags);
 			drops = u64_stats_read(&r->drops);
+			foe_valid = u64_stats_read(&r->foe_valid);
+			crsn_hit = u64_stats_read(&r->crsn_hit);
 		} while (u64_stats_fetch_retry(&r->syncp, start));
 		seq_printf(m, "band%d_rx_packets %llu\nband%d_rx_bytes %llu\n",
 			   i, packets, i, bytes);
 		seq_printf(m, "band%d_rx_fragments %llu\nband%d_rx_drops %llu\n",
 			   i, frags, i, drops);
+		seq_printf(m, "band%d_foe_valid %llu\nband%d_crsn_hit %llu\n",
+			   i, foe_valid, i, crsn_hit);
+		seq_printf(m, "band%d_info_last 0x%08x\nband%d_info_sample 0x%08x\n",
+			   i, READ_ONCE(r->info_last), i,
+			   READ_ONCE(r->info_sample));
 		seq_printf(m, "band%d_dma_idx %u\nband%d_cpu_idx %u\n",
 			   i, npu_rr(npu, REG_RX_DMA_IDX(i)),
 			   i, npu_rr(npu, REG_RX_CPU_IDX(i)));

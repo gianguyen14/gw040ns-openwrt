@@ -25,3 +25,4 @@
 954-02-airoha-en7523-tx-fc-lan-only.patch
 954-03-airoha-en7523-wifi-upload-ppe-offload.patch
 954-04-airoha-ppe-en7523-reduce-wipes-and-busy-grace.patch
+954-05-airoha-ppe-en7523-wifi-up-bridge-ingress.patch

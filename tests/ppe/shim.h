@@ -170,7 +170,7 @@ static void dma_free_coherent(struct device *d, size_t n, void *p, dma_addr_t h)
 #define kfree free
 #define __rcu
 /* the interface a packet comes in on is not modelled: hil_gpon_down.py tests that */
-#define airoha_ppe_en7523_ingress_match(e, skb) true
+#define airoha_ppe_en7523_ingress_match(a...) true
 #define devm_add_action_or_reset(d, f, p) ((void)(f), 0)
 #define debugfs_remove(d) do { } while (0)
 #define unregister_netdevice_notifier(n) do { (void)(n); } while (0)
