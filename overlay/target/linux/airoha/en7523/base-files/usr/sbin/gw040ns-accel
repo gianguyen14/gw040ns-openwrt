@@ -46,7 +46,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4.5	# test build, not a release
+BUILD=v1.3.0-exp-dp4.5.1	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -373,8 +373,16 @@ preflight() {
 	# R10 optical front-end: ready, laser enabled, no tx_fault, I2C ok
 	ensure_debugfs
 	[ -r "$BOB_DIAG" ] || { echo "EN7571 diag not readable ($BOB_DIAG)"; return 1; }
-	grep -Eq '^ready:[[:space:]]*1 \(tx_enabled=1 tx_fault=0 i2c_failed=0\)' "$BOB_DIAG" ||
-		{ echo "EN7571 not ready / tx_fault / i2c_failed: $(grep '^ready:' "$BOB_DIAG")"; return 1; }
+	# No line at all: the kernel gives up after 100 ms when it is reading the sensors.
+	# Only then read again; a line that is there counts as it is.
+	n=0
+	until o=$(grep '^ready:' "$BOB_DIAG" 2>/dev/null); do
+		n=$((n + 1))
+		[ "$n" -lt 8 ] || { echo "EN7571 state could not be read ($BOB_DIAG)"; return 1; }
+		sleep 1
+	done
+	echo "$o" | grep -Eq '^ready:[[:space:]]*1 \(tx_enabled=1 tx_fault=0 i2c_failed=0\)' ||
+		{ echo "EN7571 not ready / tx_fault / i2c_failed: $o"; return 1; }
 
 	# GPON netdev: present and carrier up in the kernel too
 	gdev=

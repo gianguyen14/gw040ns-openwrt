@@ -2,14 +2,19 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-dp4.5.1] - experimental, script only
+
+- **`enable` no longer fails when the optics file is busy.** The kernel gives up after 100 ms while it reads the sensors, the file is empty then, and the check took that for a fault. Now it reads again, up to 7 times, only when there is no state at all. A state that reads bad is still refused at once.
+
 ## [v1.3.0-dp4.5] - experimental
+
+- **On a modem: NPU and WED ran together** for the 90 s seen so far: 363121 frames (362 MB) received through the NPU, none dropped, both transmit rings of the WED emptied. HW NAT to the WED did not start, see dp4.5.1. No speed or CPU figure yet.
 
 - **NPU and WED together.** The Wi-Fi driver refused the NPU as soon as the WED was attached. The WED of this chip only sends, so the two do not share a ring. `gw040ns-accel set wed on` now loads the Wi-Fi driver once with both, when the NPU firmware is there.
 - **New switch `set wdma on`:** HW NAT may hand downloads to the WED without the CPU. The driver had this path, no command reached it. Needs `set wed on`, `set downstream on` and then `enable`.
 - **Refused now:** loading the Wi-Fi driver again while HW NAT runs (a modem restarted by itself when this was done), and a second start of the NPU in the same boot. The switch itself does nothing then, the Wi-Fi stays up.
 - `/etc/gw040ns-npu.log` also gets CPU time, traffic, PPE and WED state, up to 280 s after the start.
 - One assertion of the script test was replaced: it expected `set wed on` after `set npu on` to load the driver with both, which cannot work on the chip.
-- WED has not been tried on a modem yet.
 
 ## [v1.3.0-dp4.4] - experimental
 

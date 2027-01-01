@@ -163,6 +163,9 @@ reset_dev; rm "$D/diag"; expect "EN7571 diag unreadable" refuse "EN7571 diag"
 reset_dev; echo 'ready:       1 (tx_enabled=1 tx_fault=1 i2c_failed=0)' > "$D/diag"; expect "EN7571 tx_fault latched" refuse "tx_fault"
 reset_dev; echo 'ready:       1 (tx_enabled=0 tx_fault=0 i2c_failed=0)' > "$D/diag"; expect "laser TX gate closed" refuse "EN7571"
 reset_dev; echo 'ready:       1 (tx_enabled=1 tx_fault=0 i2c_failed=1)' > "$D/diag"; expect "EN7571 I2C failed" refuse "EN7571"
+reset_dev; : > "$D/diag"; expect "EN7571 state never readable" refuse "could not be read"
+reset_dev; : > "$D/diag"; (sleep 2; echo 'ready:       1 (tx_enabled=1 tx_fault=0 i2c_failed=0)' > "$D/diag") & expect "EN7571 busy, then good" ok; wait
+reset_dev; : > "$D/diag"; (sleep 2; echo 'ready:       1 (tx_enabled=1 tx_fault=1 i2c_failed=0)' > "$D/diag") & expect "EN7571 busy, then tx_fault" refuse "tx_fault"; wait
 reset_dev; echo 0 > "$D/net/pon0/carrier"; expect "GPON netdev no carrier" refuse "carrier"
 reset_dev; rm -r "$D/net/pon0"; expect "GPON netdev missing" refuse "not found"
 reset_dev; touch "$D/etc/gw040ns-gpon-safe-mode"; expect "GPON guard safe mode" refuse "safe mode"
