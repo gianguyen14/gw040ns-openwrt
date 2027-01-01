@@ -4,7 +4,7 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 
 ## [Unreleased]
 
-- `scripts/accel-auto.sh`: starts HW NAT, WED and NPU after every boot, for a modem where a trial by hand went well. Not in the image. Falls back to HW NAT only or to software, and does not try again after a start that was cut off.
+- `scripts/accel-auto.sh`: starts HW NAT, WED and NPU after every boot, for a modem where a trial by hand went well. Not in the image. Falls back to HW NAT only or to software, and does not try again after a start that was cut off. On a modem it started all three after a restart and kept them after its 10 minute trial. 280 s after the start the GPON port had received 780 MB, the CPU had seen 2.3 MB of it.
 
 ## [v1.3.0-dp4.5.1] - experimental, script only
 
