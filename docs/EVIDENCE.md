@@ -24,7 +24,7 @@ MODEL-TESTED is never a statement about the chip, least of all about speed.
 | When the chip raises RX_NO_CPU_DSCP | UNKNOWN | |
 | Storm meter register layout | SOURCE-VERIFIED | GPL mt762x driver, and the module of the vendor on this modem writes the same fields |
 | Which class bit is broadcast | **UNKNOWN**, two sources disagree | GPL names and the default of the vendor say bit 30, the help text of the vendor tool says bit 28 |
-| Storm limit takes effect before the CPU | MODEL-TESTED | a choice of the model |
+| Storm limit takes effect before the CPU | **not on the modem** | a real loop between two LAN ports went on with 55000 frames a second at a limit of 1 Mbit/s. In the model it works, which was a choice of the model |
 | Chip id of the switch | VERIFIED-SILICON | `0x7ffc` reads `0x75300000`: the id of an MT7530, revision field 0. The switch is still the one inside the SoC. It speaks for the MT7530 register map, but settles neither the class bits nor whether every MT7530 function is there |
 | The PPE does the NAT of Wi-Fi downloads | VERIFIED-SILICON | dp4.1, one run of 45 s: 282836 packets, 0 dropped, clean stop. No gain in CPU or speed shown, see DP4-ACCELERATION.md |
 | The new RX, interrupt and TX code carries GPON traffic | VERIFIED-SILICON | test build dp2, 27.12.2026: see BENCHMARK.md. One run of 41 s, 52 minutes after boot |

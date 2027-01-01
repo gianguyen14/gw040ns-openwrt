@@ -61,7 +61,7 @@ without it, and how many of these packets the PPE handled was not recorded. Leav
 | Pacing to the LAN switch | `set pace on` | SOURCE-VERIFIED | same source |
 | GPON queues, T-CONT, GEM, trTCM | always | **SILICON-VERIFIED** (O5, OMCI, PPPoE) | scheduling between the queues not measured |
 | Shaper per LAN port | `tc tbf` | SOURCE-VERIFIED | |
-| Broadcast storm meter, ingress limiter | `gw040ns-storm`, `tc police skip_sw` | MODEL-TESTED | bit order unproven (HARDWARE-CAPABILITIES.md); not together with HW NAT |
+| Broadcast storm meter, ingress limiter | `gw040ns-storm`, `tc police skip_sw` | PARTIALLY IMPLEMENTED | storm meter: no effect on a real cable loop (HARDWARE-CAPABILITIES.md); not together with HW NAT |
 | VLAN filter, FDB, multicast (MDB, IGMP snooping), isolation, mirror | bridge, `tc` | SOURCE-VERIFIED | in the switch, mainline `mt7530` |
 | Switch ACL | none | **UNSUPPORTED** | table format unknown |
 | Multicast in the PPE | none | **UNSUPPORTED** | no description of the entry; IPTV between ports is done by the switch |

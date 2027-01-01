@@ -13,7 +13,7 @@ Registers below are offsets in the switch, `p` is the port.
 
 | Capability | Register | Fields | Limits | Linux interface | State | Evidence |
 |---|---|---|---|---|---|---|
-| Storm meter | `0x201c+p*0x100` | 31 mode (1 rate, 0 packets), 30 broadcast, 29 multicast, 28 unknown unicast, 26 period (0: 1 s, 1: 125 us), 25:24 unit (64k, 256k, 1M, 4M), 23:16 / 15:8 / 7:0 threshold at 1000M / 100M / 10M | one meter per ingress port, shared by the classes; 255 units | tc flower + police, `skip_sw` | new, off by default | layout SOURCE-VERIFIED, behaviour MODEL-TESTED |
+| Storm meter | `0x201c+p*0x100` | 31 mode (1 rate, 0 packets), 30 broadcast, 29 multicast, 28 unknown unicast, 26 period (0: 1 s, 1: 125 us), 25:24 unit (64k, 256k, 1M, 4M), 23:16 / 15:8 / 7:0 threshold at 1000M / 100M / 10M | one meter per ingress port, shared by the classes; 255 units | tc flower + police, `skip_sw` | new, off by default | layout SOURCE-VERIFIED; **did not stop a real loop on the modem**, see below |
 | - class bit order | same | the vendor command line documents 28 broadcast, 30 unknown unicast | | | GPL order used; `gw040ns-storm` takes only `bc,uc` and `bc,mc,uc`, which are the same either way | **conflict, needs the chip** |
 | - bit 27 | same | set by the vendor for an external switch, meaning unknown | | | left as found | unknown |
 | Ingress limiter | `0x1800+p*0x100` | 31:16 and 12 rate / 32 kbit/s, 15 enable, 11:8 exponent, 7 token bucket, 6:0 burst / 512 bytes | burst 63.5 KiB, all traffic of the port | tc matchall + police | new, off by default | layout from the vendor module, MODEL-TESTED |
@@ -23,6 +23,21 @@ Registers below are offsets in the switch, `p` is the port.
 | Mirror, isolation, STP state, VLAN filter, FDB, MDB, ageing | `mt7530.c` | | 4096 VLANs, 2048 FDB entries by the driver | bridge, tc mirred | existed | SOURCE-VERIFIED |
 | Port counters | `0x4000+p*0x100` | | | `ethtool -S` | existed | SOURCE-VERIFIED |
 | Counter of storm drops | | | | | **not known which one** | unknown |
+
+Seen on the modem on 2027-01-01, a cable from LAN2 to LAN4 (dp4.5.1):
+
+- Without protection about 75000 to 85000 frames a second circulate each way, and all
+  of them reach the CPU port too.
+- Storm meter at 1 Mbit/s for `bc,mc,uc` on both ports: accepted, in hardware by what the
+  register reads back, and still 55000 frames a second. So the register is written but
+  the limit has no effect, or not the one the layout promises. Cause not known.
+- STP of the kernel: both ports went to forwarding. About one frame a second reached the
+  CPU port while the ports were listening, but no BPDU arrived on lan2 or lan4. It gets lost between the
+  Ethernet driver and the LAN ports. Cause not proven.
+- The storm stopped by itself after some seconds in some of the runs, with the ports still
+  up. Not understood, and not a protection.
+- What is there until this is fixed: `scripts/loop-guard.sh`, in software. It takes one
+  port of the loop down. MODEL-TESTED.
 
 Consequences of the hardware, not of the driver:
 
