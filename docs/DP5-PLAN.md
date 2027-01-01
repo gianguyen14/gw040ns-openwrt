@@ -103,3 +103,7 @@ the NPU is used up for that boot. Without the NPU firmware nothing of this happe
 9 % of the bytes that came down went through PPPoE in Linux, the rest was forwarded by the PPE. Uploads are not: they
 cost as much CPU for each Mbit/s as before. No drops, no fault. The run began within the five minutes in which the NPU log is
 written every second, so the CPU numbers of the right column are probably too high. To be repeated after that.
+
+Second run, 7 minutes at most after the first: 600 Mbit/s down at 58 %, 266 up at 83 %, 21 to 29 % with
+nothing going on. 3.0 ticks of CPU for each MB against 6.4 in software, 3 % of the bytes that came down went through PPPoE in Linux.
+One upload was bound. What keeps the CPU at 21 to 29 % is not known yet.
