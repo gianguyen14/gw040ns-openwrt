@@ -107,3 +107,8 @@ written every second, so the CPU numbers of the right column are probably too hi
 Second run, 7 minutes at most after the first: 600 Mbit/s down at 58 %, 266 up at 83 %, 21 to 29 % with
 nothing going on. 3.0 ticks of CPU for each MB against 6.4 in software, 3 % of the bytes that came down went through PPPoE in Linux.
 One upload was bound. What keeps the CPU at 21 to 29 % is not known yet.
+
+Found with `top` on the modem: nothing big runs, but 14 to 20 processes start each second. The watcher of HW NAT started 30
+for each look, every 2 s, and `loop-guard.sh` about 18 each second. Both now read the files in the shell (0 for the watcher).
+Something also asks for `phy0-ap0`, a name that is gone after the Wi-Fi driver was loaded again; usteer is suspected.
+Effect on the CPU: to be measured on the modem.

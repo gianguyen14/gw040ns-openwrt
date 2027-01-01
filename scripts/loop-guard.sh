@@ -20,17 +20,17 @@ hook() {
 }
 # "port frames" for all ports
 grp() { nft list table netdev $T 2>/dev/null | awk '$1 == "chain" {c = $2} {for (i = 1; i < NF; i++) if ($i == "packets") print c, $(i + 1)}'; }
-now() { awk '{print int($1)}' /proc/uptime; }
+now() { read -r u _ < /proc/uptime; u=${u%%.*}; }
 
 run() {
 	down= until=0
 	trap '[ -z "$down" ] || ip link set "$down" up; nft delete table netdev $T; exit 0' TERM INT
 	hook || { say "nft refuses the counters"; return 1; }
 	for p in lan4 lan3 lan2 lan1; do eval "c_$p=0 h_$p=0"; done
-	t=$(now)
+	now; t=$u
 	while :; do
 		sleep 1
-		u=$(now); dt=$((u - t)); [ $dt -gt 0 ] || dt=1; t=$u
+		now; dt=$((u - t)); [ $dt -gt 0 ] || dt=1; t=$u
 		if [ -n "$down" ] && [ "$u" -ge "$until" ]; then
 			say "$down is tried again"; ip link set "$down" up; down=
 		fi
@@ -39,7 +39,8 @@ run() {
 			hook; for p in lan4 lan3 lan2 lan1; do eval "c_$p=0"; done; continue
 		fi
 		for p in lan4 lan3 lan2 lan1; do
-			n=$(echo "$g" | awk -v p=$p '$1 == p {print $2}'); n=${n:-0}; eval "o=\$c_$p h=\$h_$p"; rate=$(((n - o) / dt))
+			n=0; set -- $g
+			while [ $# -ge 2 ]; do [ "$1" != $p ] || n=$2; shift 2; done; eval "o=\$c_$p h=\$h_$p"; rate=$(((n - o) / dt))
 			if [ $rate -gt $MAX ]; then h=$((h + 1)); else h=0; fi
 			eval "c_$p=$n h_$p=$h"
 			if [ $h -ge 2 ] && [ -z "$down" ]; then

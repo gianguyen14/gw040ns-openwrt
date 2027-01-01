@@ -25,7 +25,7 @@ done
 X
 printf '#!/bin/sh\necho "$3 $4" >> %s/ip\n[ $4 = up ] && rm -f %s/down_$3 || : > %s/down_$3\n' "$T" "$T" "$T" > "$T/bin/ip"
 printf '#!/bin/sh\n:\n' > "$T/bin/logger"; chmod +x "$T"/bin/*
-sed "s,int(\$1)}' /proc/uptime,int(\$1)}' $T/clock," scripts/loop-guard.sh > "$T/g.sh"
+sed "s,< /proc/uptime,< $T/clock," scripts/loop-guard.sh > "$T/g.sh"; grep -q "$T/clock" "$T/g.sh" || exit 1
 go() { # rounds rate2 rate4
 	rm -f "$T"/down_* ; : > "$T/ip"; echo 100 > "$T/clock"
 	for p in lan1 lan2 lan3 lan4; do echo 0 > "$T/$p"; echo 20 > "$T/s_$p"; done; echo $2 > "$T/s_lan2"; echo $3 > "$T/s_lan4"
