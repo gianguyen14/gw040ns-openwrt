@@ -15,7 +15,7 @@ int airoha_eth_en7523_npu_claim(void) { if (!claim_err) claims++; return claim_e
 static struct device wifi;
 
 /* ---- the NPU ---- */
-static struct { int cmds, silent_from, refuse_from; bool booted, no_boot; u32 log[64][2]; } fw;
+static struct { int cmds, silent_from, refuse_from; bool booted, no_boot, no_marker; u32 log[64][2]; } fw;
 static int have_fw = 1; static u32 pkt_size = 0x1a00000;
 static u32 *R(u32 r) { return (u32 *)((char *)mmio_base + r); }
 u32 mmio_read(void *a) { return *(u32 *)a; }
@@ -27,15 +27,18 @@ void mmio_write(u32 v, void *a)
 	if (r == REG_RX_INT_STATUS) { *R(r) &= ~v; return; }
 	*R(r) = v;
 	if (r == REG_BOOT_TRIGGER && v == 2 && !fw.no_boot && (*R(REG_BOOT_CONFIG) & 0xf) == 0xf) {
-		fw.booted = true; *R(REG_MIB(31)) = NPU_BOOT_READY;
+		fw.booted = true;
+		if (!fw.no_marker) *R(REG_MIB(31)) = NPU_BOOT_READY;
 	}
 	if (r != REG_MBOX_SEQ)
 		return;
 	/* the control word must be there before the trigger */
-	assert(*R(REG_MBOX_CTRL) == MBOX_WAIT_RSP && *R(REG_MBOX_LEN) == 224 && fw.booted);
+	assert(*R(REG_MBOX_CTRL) == MBOX_WAIT_RSP && *R(REG_MBOX_LEN) == 224 && (fw.booted || fw.no_boot));
 	m = dma_to_virt(*R(REG_MBOX_BUF));
 	if (fw.cmds < 64) { fw.log[fw.cmds][0] = m->op << 8 | m->id; fw.log[fw.cmds][1] = m->data[0]; }
 	fw.cmds++;
+	if (fw.no_boot)
+		return;
 	if (fw.silent_from && fw.cmds >= fw.silent_from)
 		return;
 	if (fw.refuse_from && fw.cmds >= fw.refuse_from) {
@@ -301,11 +304,28 @@ static void t_boot_timeout(void)
 {
 	fresh(); fw.no_boot = true;
 	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
-	CHECK(PTR_ERR(npu) == -ETIMEDOUT && !fw.cmds && !deaths);
+	/* one question, no answer, nothing more is sent */
+	CHECK(PTR_ERR(npu) == -ETIMEDOUT && fw.cmds == 1 && !deaths);
 	CHECK(live_pages == 1024);	/* the cores may know the memory */
 	CHECK(!*R(REG_BOOT_CONFIG));	/* and are not left running */
 	fw.no_boot = false;
 	CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
+}
+/* The firmware of the vendor never writes the marker. Waiting for it made every
+ * start with that firmware fail (seen on a modem). */
+static void t_no_marker(void)
+{
+	u64 t0;
+	u32 b;
+
+	fresh(); fw.no_marker = true; t0 = now_us;
+	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
+	CHECK(!IS_ERR(npu) && now_us - t0 < 3000000 && !deaths);
+	CHECK(fw.cmds == 6 && fw.log[0][0] == (0x1000 | 9) && fw.log[0][1] == 0x85000000);
+	if (IS_ERR(npu)) return;
+	CHECK(!en7523_npu_rx_ring(npu, 0, 0x20000000, 512, &b) && !en7523_npu_rx_enable(npu));
+	en7523_npu_stop(npu);
+	CHECK(!*R(REG_BOOT_CONFIG) && *R(REG_BOOT_TRIGGER) == 2);
 }
 /* silence or refusal at every command */
 static void t_mailbox_errors(void)
@@ -421,6 +441,7 @@ int main(int argc, char **argv)
 		{ "receive: bad lengths, missing parts, no memory", t_rx_bad }, { "receive: 200000 random descriptors", t_rx_fuzz },
 		{ "not touched before it is used, TX ring 6 checked", t_untouched },
 		{ "no firmware installed", t_no_firmware }, { "firmware does not come up", t_boot_timeout },
+		{ "no ready marker, as with the vendor's firmware", t_no_marker },
 		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop },
 		{ "counters and debugfs status", t_counters } };
 	int bad = 0;

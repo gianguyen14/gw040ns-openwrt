@@ -4,7 +4,7 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 
 ## [v1.3.0-dp4.2] - experimental
 
-- **NPU:** on a modem the first start with the vendor's firmware failed and the modem restarted by itself. The cause is not known. One fault found on the way: after a failed start the cores were left running, now they are switched off. Every step of a start is logged, and `gw040ns-accel set npu on` keeps that log in `/etc/gw040ns-npu.log`, where it survives a restart. **Do not try the NPU or WED without being next to the modem.**
+- **NPU:** on a modem the first start with the vendor's firmware failed and the modem restarted by itself. The start failed because of this driver: it waited for a ready marker that only OpenNPU writes, so it could never work with the vendor's firmware. It now sends its first message as the vendor's driver does and goes by the answer. Why the modem restarted is not known; after a failed start the cores were left running, now they are switched off. Every step of a start is logged, and `gw040ns-accel set npu on` keeps that log in `/etc/gw040ns-npu.log`, where it survives a restart. **Do not try the NPU or WED without being next to the modem.**
 - **`gw040ns-accel status`** said that no flow was bound when only downloads were, which is the normal case with Wi-Fi clients.
 
 ## [v1.3.0-dp4.1] - experimental, HW NAT of Wi-Fi downloads seen working on a modem

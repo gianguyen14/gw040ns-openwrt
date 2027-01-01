@@ -76,7 +76,7 @@
 
 #define NPU_CORES		4
 #define NPU_BOOT_READY		0xcccccccc
-#define NPU_BOOT_TIMEOUT_US	(40 * USEC_PER_SEC)	/* as airoha_all */
+#define NPU_BOOT_MARKER_US	(1 * USEC_PER_SEC)
 #define NPU_MBOX_SIZE		224	/* the vendor always sends this much */
 #define NPU_MBOX_TIMEOUT_US	(50 * USEC_PER_MSEC)
 /* what the vendor reserves; the firmware has no way to be told a size */
@@ -502,8 +502,17 @@ static void npu_rx_ring_setup(struct en7523_npu *npu, int band)
  */
 static void npu_cores_off(struct en7523_npu *npu)
 {
-	npu_wr(npu, REG_BOOT_CONFIG, 0);
-	(void)npu_rr(npu, REG_BOOT_CONFIG);
+	int i;
+
+	/* the vendor's kernel writes the trigger after clearing a core, too */
+	for (i = NPU_CORES - 1; i >= 0; i--) {
+		npu_wr(npu, REG_BOOT_CONFIG, npu_rr(npu, REG_BOOT_CONFIG) &
+					     ~(BIT(i) | BIT(8 + i)));
+		npu_wr(npu, REG_BOOT_TRIGGER, 2);
+		msleep(100);
+	}
+	dev_info(npu->dev, "cores off, config 0x%08x\n",
+		 npu_rr(npu, REG_BOOT_CONFIG));
 }
 
 static int npu_load(struct en7523_npu *npu, const char *name, void __iomem *to,
@@ -586,15 +595,17 @@ static int npu_boot(struct en7523_npu *npu)
 			 npu_rr(npu, REG_MIB(31)));
 	}
 
-	err = read_poll_timeout(npu_rr, val, val == NPU_BOOT_READY,
-				10 * USEC_PER_MSEC, NPU_BOOT_TIMEOUT_US, false,
-				npu, REG_MIB(31));
-	if (err) {
-		dev_err(npu->dev, "marker 0x%08x after the time limit\n", val);
-		npu_died(npu, "boot timeout");
-	}
+	/* OpenNPU sets the marker, the firmware of the vendor never does, and the
+	 * vendor's driver does not wait for anything. So a missing marker is no
+	 * error: whether the firmware runs is seen from its first answer.
+	 */
+	if (read_poll_timeout(npu_rr, val, val == NPU_BOOT_READY,
+			      10 * USEC_PER_MSEC, NPU_BOOT_MARKER_US, false,
+			      npu, REG_MIB(31)))
+		dev_info(npu->dev, "no ready marker (0x%08x), asking the firmware\n",
+			 val);
 
-	return err;
+	return 0;
 }
 
 /* ---- interface to the Wi-Fi driver ---- */

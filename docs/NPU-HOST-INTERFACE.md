@@ -41,8 +41,9 @@ offer a stop command that is answered only when its DMA is idle.
 2. It writes scratch words: 10 = code region + 2 MiB, 11 = L2 cache setting (SCU `+0x280`),
    12 = 1 if SCU `+0x9c` bit 0 is clear, 31 = 0.
 3. For each core, 0 first: start address, enable bits, trigger, 100 ms pause.
-4. Scratch word 31 becomes `0xcccccccc` when the firmware is ready for messages. The host waits up
-   to 40 s for it.
+4. OpenNPU sets scratch word 31 to `0xcccccccc` when it is ready for messages. The vendor's firmware
+   never writes that word, and the vendor's driver waits for nothing but the pauses of step 3. So the
+   host must not take a missing marker for a failure: the answer to the first message decides.
 
 ## 3. Messages
 
