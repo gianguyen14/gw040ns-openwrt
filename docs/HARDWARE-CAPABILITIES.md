@@ -37,7 +37,9 @@ Seen on the modem on 2027-01-01, a cable from LAN2 to LAN4 (dp4.5.1):
 - The storm stopped by itself after some seconds in some of the runs, with the ports still
   up. Not understood, and not a protection.
 - What is there until this is fixed: `scripts/loop-guard.sh`, in software. It takes one
-  port of the loop down. MODEL-TESTED.
+  port of the loop down. Worked on the modem in the one run so far: the storm was over about 8 s after
+  it began, with lan2 down. It is not instant, and while the cable stays the port is tried again
+  every two minutes, with another short storm.
 
 Consequences of the hardware, not of the driver:
 

@@ -5,7 +5,7 @@ All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this fi
 ## [Unreleased]
 
 - **On a modem: neither the storm meter nor STP stops a cable loop between two LAN ports.** The switch takes the limit of `gw040ns-storm` and the storm goes on; BPDUs do not get to the LAN ports. Details in docs/HARDWARE-CAPABILITIES.md. Both still to be fixed in the driver.
-- `scripts/loop-guard.sh`: until then, takes one port of a loop down in software, for two minutes at a time. Not in the image. MODEL-TESTED.
+- `scripts/loop-guard.sh`: until then, takes one port of a loop down in software, for two minutes at a time. Not in the image. One run on a modem: a real loop was cut after about 8 s.
 - `scripts/accel-auto.sh`: starts HW NAT, WED and NPU after every boot, for a modem where a trial by hand went well. Not in the image. Falls back to HW NAT only or to software, and does not try again after a start that was cut off. On a modem it started all three after a restart and kept them after its 10 minute trial. 280 s after the start the GPON port had received 780 MB, the CPU had seen 2.3 MB of it.
 
 ## [v1.3.0-dp4.5.1] - experimental, script only
