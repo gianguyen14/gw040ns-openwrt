@@ -303,6 +303,7 @@ static void t_boot_timeout(void)
 	npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
 	CHECK(PTR_ERR(npu) == -ETIMEDOUT && !fw.cmds && !deaths);
 	CHECK(live_pages == 1024);	/* the cores may know the memory */
+	CHECK(!*R(REG_BOOT_CONFIG));	/* and are not left running */
 	fw.no_boot = false;
 	CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
 }
@@ -317,6 +318,7 @@ static void t_mailbox_errors(void)
 			npu = en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL);
 			if (n <= 6) {
 				CHECK(IS_ERR(npu) && !deaths && live_pages == 1024);
+				CHECK(!*R(REG_BOOT_CONFIG));
 				CHECK(PTR_ERR(en7523_npu_start(&wifi, EN7523_NPU_PORT1_PORT0, &ops, NULL)) == -EBUSY);
 				continue;
 			}

@@ -41,7 +41,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4.1	# test build, not a release
+BUILD=v1.3.0-exp-dp4.2	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -165,6 +165,23 @@ wifi_accel_load() {
 	[ "$n" = 0 ] || npu_running || { WHY="the NPU did not start, see dmesg"; return 1; }
 }
 
+# A modem that hangs or restarts takes its log along: keep what the kernel says about
+# the NPU on flash while it is being tried. Written only when there is something new.
+NPULOG=${GW040NS_ACCEL_NPULOG:-/etc/gw040ns-npu.log}
+npu_log() {
+	trap '' HUP PIPE
+	old= i=0
+	while [ "$i" -lt 180 ]; do
+		new=$(dmesg | grep -E 'npu|NPU|TX ring 6|Unable to handle|Internal error|PC is at|Call trace|panic|Unloaded|mt7915e.*(timeout|fail)' | tail -60)
+		if [ "$new" != "$old" ]; then
+			{ echo "uptime $(cut -d' ' -f1 /proc/uptime)"; echo "$new"; } > "$NPULOG" || return
+			sync
+			old=$new
+		fi
+		sleep "${GW040NS_ACCEL_TICK:-1}"; i=$((i + 1))
+	done
+} 2>/dev/null
+
 npu_running() {
 	ensure_debugfs
 	awk '$1 == "running" {r = $2} $1 == "dead" {d = $2} END {exit !(r == 1 && d == 0)}' \
@@ -200,7 +217,9 @@ do_set() {
 			"$ETHTOOL" -K eth0 rx-gro-hw on 2>/dev/null
 			"$ETHTOOL" -k eth0 2>/dev/null | grep -q '^rx-gro-hw: on' || { WHY="eth0 did not take it"; src=1; }
 		fi ;;
-	wed|npu) wifi_accel_load || src=1 ;;
+	wed|npu)
+		if [ "$name$v" = npu1 ]; then npu_log >/dev/null & fi
+		wifi_accel_load || src=1 ;;
 	esac
 	if [ "$src" != 0 ]; then
 		rollback "set $name $2 failed${WHY:+: $WHY}"

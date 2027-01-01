@@ -497,6 +497,15 @@ static void npu_rx_ring_setup(struct en7523_npu *npu, int band)
 
 /* ---- boot ---- */
 
+/* There is no known way to ask the firmware to stop. Whether this ends every
+ * access to memory is not proven.
+ */
+static void npu_cores_off(struct en7523_npu *npu)
+{
+	npu_wr(npu, REG_BOOT_CONFIG, 0);
+	(void)npu_rr(npu, REG_BOOT_CONFIG);
+}
+
 static int npu_load(struct en7523_npu *npu, const char *name, void __iomem *to,
 		    size_t max)
 {
@@ -554,6 +563,8 @@ static int npu_boot(struct en7523_npu *npu)
 
 	regmap_read(npu->scu, 0x280, &l2c);
 	regmap_read(npu->scu, 0x9c, &strap);
+	dev_info(npu->dev, "starting, scu 0x280 0x%08x 0x9c 0x%08x config 0x%08x\n",
+		 l2c, strap, npu_rr(npu, REG_BOOT_CONFIG));
 	npu_wr(npu, REG_MIB(10), npu->fw_addr + NPU_FW_RV32_MAX);
 	npu_wr(npu, REG_MIB(11), l2c);
 	npu_wr(npu, REG_MIB(12), !(strap & BIT(0)));
@@ -571,13 +582,17 @@ static int npu_boot(struct en7523_npu *npu)
 		npu_wr(npu, REG_BOOT_CONFIG, val);
 		npu_wr(npu, REG_BOOT_TRIGGER, i ? 2 : 1);
 		msleep(100);
+		dev_info(npu->dev, "core %d started, marker 0x%08x\n", i,
+			 npu_rr(npu, REG_MIB(31)));
 	}
 
 	err = read_poll_timeout(npu_rr, val, val == NPU_BOOT_READY,
 				10 * USEC_PER_MSEC, NPU_BOOT_TIMEOUT_US, false,
 				npu, REG_MIB(31));
-	if (err)
+	if (err) {
+		dev_err(npu->dev, "marker 0x%08x after the time limit\n", val);
 		npu_died(npu, "boot timeout");
+	}
 
 	return err;
 }
@@ -663,11 +678,15 @@ struct en7523_npu *en7523_npu_start(struct device *dev,
 		goto err_free;
 	}
 	npu->running = true;
+	dev_info(npu->dev, "firmware answers\n");
 	mutex_unlock(&npu->lock);
 
 	return npu;
 
 err_free:
+	/* started and of no use: do not leave the cores running */
+	if (npu->used)
+		npu_cores_off(npu);
 	/* the NPU has been told about the rings only if it was booted */
 	for (i = 0; !npu->used && i < EN7523_NPU_BANDS; i++)
 		npu_rx_ring_free(npu, i);
@@ -824,8 +843,7 @@ void en7523_npu_stop(struct en7523_npu *npu)
 		mutex_unlock(&npu->lock);
 		return;
 	}
-	npu_wr(npu, REG_BOOT_CONFIG, 0);
-	(void)npu_rr(npu, REG_BOOT_CONFIG);
+	npu_cores_off(npu);
 	for (i = 0; i < EN7523_NPU_BANDS; i++) {
 		struct npu_rx_ring *r = &npu->ring[i];
 

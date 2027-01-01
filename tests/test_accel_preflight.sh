@@ -364,10 +364,12 @@ knobs_dev; rm "$D/params/en7523_lan_pace"; mkdir "$D/params/en7523_lan_pace"; mk
 is "  one that cannot be read back is not reported as off" "$rc $(echo "$out" | grep -c 'FAIL-CLOSED.*en7523_lan_pace')" "1 1"
 knobs_dev; for x in "bogus on" "wifi" "wifi maybe"; do set +e; run set $x >/dev/null; rc=$?; set -e; is "  'set $x' is refused" "$rc $(ls "$D/run" 2>/dev/null)" "1 "; done
 knobs_dev; touch "$D/no_procd"; set +e; run set pace on >/dev/null; rc=$?; set -e; is "  no watcher: refused, nothing written" "$rc $(knobs)" "1 1 0 0 0 0 0 "
-export GW040NS_ACCEL_NPUFW=$T/fw GW040NS_ACCEL_NPUDBG=$T/npu; mkdir -p "$T/fw"
+export GW040NS_ACCEL_NPUFW=$T/fw GW040NS_ACCEL_NPUDBG=$T/npu GW040NS_ACCEL_NPULOG=$T/npu.log; mkdir -p "$T/fw"
 knobs_dev; set +e; out=$(run set npu on); rc=$?; set -e; is "  npu without its firmware: the Wi-Fi is not touched" "$rc $(cat "$D/calls")" "1 "
 echo x > "$T/fw/en7523_npu_rv32.bin"; echo x > "$T/fw/en7523_npu_data.bin"; printf 'running 1\ndead 0\n' > "$T/npu"
-wifi_on 0 0; run set npu on >/dev/null; is "  npu on" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" Y
+wifi_on 0 0; printf '#!/bin/sh\necho "[ 1.0] airoha-en7523-npu: core 0 started"; echo "[ 2.0] something else"\n' > "$D/bin/dmesg"; chmod +x "$D/bin/dmesg"
+run set npu on >/dev/null; sleep 0.3; is "  what the kernel said about it is on flash" "$(grep -c 'core 0 started' "$T/npu.log") $(grep -c 'something else' "$T/npu.log")" "1 0"
+is "  npu on" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" Y
 run set wed on >/dev/null; is "  wed with it" "$(tail -1 "$D/calls")" "modprobe mt7915e npu_enable=1 wed_enable=1"
 out=$(run disable) || echo "  disable: $out"; is "  both off, the driver loaded without them" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed") $(ls "$D/run")" "modprobe mt7915e npu_enable=0 0 alive"
 knobs_dev; wifi_on 0 0; printf 'running 1\ndead 1\n' > "$T/npu"; set +e; run set npu on >/dev/null; rc=$?; set -e

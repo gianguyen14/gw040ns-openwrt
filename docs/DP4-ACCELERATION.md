@@ -51,7 +51,7 @@ without it, and how many of these packets the PPE handled was not recorded. Leav
 | PPE table in SRAM | module parameter `en7523_sram` | off, DRAM is used | the SRAM port did not answer on the modem (PPE-TEST4.md) |
 | Bridge offload (L2) | `en7523_offload` bit 4 | PARTIALLY IMPLEMENTED | LAN to LAN never leaves the switch chip, so only bridged GPON would gain |
 | WED/WDMA: Wi-Fi transmit | `set wed on` | SOURCE-VERIFIED, registers MODEL-TESTED | the EN7523 has the block (WED version 1); ELSEWHERE 92 to 106 MB/s at 6 to 12 % CPU on the EX530v |
-| NPU: Wi-Fi receive | `set npu on` | SOURCE-VERIFIED, host side MODEL-TESTED | **EXTERNAL BLOCKER:** needs the vendor's firmware from your own unit, see below |
+| NPU: Wi-Fi receive | `set npu on` | **DOES NOT WORK YET**: the start failed on a modem and it restarted by itself (dp4.1) | Host side MODEL-TESTED. **EXTERNAL BLOCKER:** needs the vendor's firmware from your own unit, see below |
 | TX checksum, scatter/gather, TSO, GSO | always | SOURCE-VERIFIED | in use since v1.2.0; 2.18 million packets without a drop on the modem |
 | RX checksum, GRO | always | SOURCE-VERIFIED | |
 | LRO, LAN port | `set lro on` | PARTIALLY IMPLEMENTED | SOURCE-VERIFIED, switching MODEL-TESTED; the model does not merge packets. Only for what is not in the PPE |
