@@ -8,7 +8,7 @@ grep -q '^BUILD=v1.3.0$' /usr/sbin/gw040ns-accel || { echo "LOI: chi danh cho v1
 mkdir -p /tmp/tick && cd /tmp/tick || exit 1
 for f in $L; do n=$(echo $f | tr / _); rm -f $n; wget -q -T 20 -O $n $U/$n || { echo "LOI: khong tai duoc $n, chua doi gi"; exit 1; }; done
 sha256sum -c >/dev/null 2>&1 <<E || { echo "LOI: file tai ve sai, chua doi gi"; exit 1; }
-aad767bfdbde324e8df380273bbe52e9a68aea9666ce489745f77b1ecd2bf7ec  usr_sbin_gw040ns-accel
+6686ade3a48bc44fbbf5e597eec5027f98d4247f6364c42c1ae94d7fadaeb3ad  usr_sbin_gw040ns-accel
 fe025c47e20323949bcbc605ab6578d5a06b62d399af88a3036571320d78e2b3  usr_sbin_gw040ns-hwnat
 35dac12640b3548e36492df6e47c6a046ef70b05296a40bd2f5516f1c9ca76b1  etc_init.d_gw040ns-hwnat
 E

@@ -262,7 +262,9 @@ do_set() {
 			"$ETHTOOL" -k eth0 2>/dev/null | grep -q '^rx-gro-hw: on' || { WHY="eth0 did not take it"; src=1; }
 		fi ;;
 	wed|npu)
-		if [ "$v" = 1 ]; then npu_log >/dev/null 8>&- & fi
+		# "npu_log 8>&-" is not enough: ash keeps a copy of 8 for afterwards, and
+		# with it the lock, so the next switch waited until the log was done
+		if [ "$v" = 1 ]; then { exec 8>&-; npu_log; } >/dev/null & fi
 		wifi_accel_load || src=1 ;;
 	wdma) wparam en7523_wed $((1 + v)) || src=1 ;;
 	esac
