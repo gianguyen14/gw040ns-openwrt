@@ -45,6 +45,10 @@ offer a stop command that is answered only when its DMA is idle.
 4. OpenNPU sets scratch word 31 to `0xcccccccc` when it is ready for messages. The vendor's firmware
    never writes that word, and the vendor's driver waits for nothing but the pauses of step 3. So the
    host must not take a missing marker for a failure: the answer to the first message decides.
+5. Core 0 of the vendor's firmware then waits until the base of host ring 1 is set, reads the bases of both
+   rings once and prints a line. It must not get a message in that moment: the handler prints, too, and the
+   lock of the printer is not recursive. So: first messages, then ring 0, then ring 1 with its base last,
+   then a pause.
 
 ## 3. Messages
 
@@ -52,7 +56,8 @@ One buffer of 224 bytes, core 0, mailbox 0. The host writes address, length, con
 the sequence number plus one.
 
 Control word: bit 0 = the host waits; bit 1 = done, set by the firmware; bits 4:2 = result,
-1 = handled; bit 5 = no handler to be called; bits 14:11 = mailbox. The host polls bit 1 for 50 ms.
+1 = handled; bit 5 = no handler to be called; bits 14:11 = mailbox. The vendor polls bit 1 for 50 ms;
+our driver waits up to 1 s.
 
 An unknown command must not end with result 1.
 
@@ -101,7 +106,8 @@ Descriptor and frame formats are those of the MT7916, see `mt76` in the Linux ke
 | 3 | | host cookie, not to be changed |
 
 The buffer starts with the RX descriptor of the MT7916, as it would in a ring of the host (`?`, from
-the way the host uses it). The host index is the last descriptor given back.
+the way the host uses it). The host index starts at 0 and is the next
+descriptor the host will look at, so it equals the NPU index when the ring is empty.
 
 **Has to do:** frames of a station and TID leave in sequence order inside the block ack window; a
 BAR or a full window moves it; a gap must not hold frames for ever (timeout: *free*); no

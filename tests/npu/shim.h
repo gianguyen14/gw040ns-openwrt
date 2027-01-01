@@ -138,7 +138,10 @@ extern u64 now_us;
 	u64 __e = now_us + (timeout); int __r = 0; \
 	for (;;) { (val) = op(args); if (cond) break; \
 		if (now_us > __e) { __r = -ETIMEDOUT; break; } now_us += (delay); } __r; })
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define ioremap_wc(a, n) malloc(n)
+void *wifi_regs(u32 a);
+#define ioremap(a, n) wifi_regs(a)
 #define iounmap free
 #define memcpy_toio memcpy
 #define memset_io memset

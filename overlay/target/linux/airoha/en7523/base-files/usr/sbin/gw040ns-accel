@@ -41,7 +41,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4.3	# test build, not a release
+BUILD=v1.3.0-exp-dp4.4	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -172,9 +172,11 @@ wifi_accel_load() {
 NPULOG=${GW040NS_ACCEL_NPULOG:-/etc/gw040ns-npu.log}
 npu_log() {
 	trap '' HUP PIPE
-	old= i=0
+	old= st= i=0
 	while [ "$i" -lt 180 ]; do
-		new=$(dmesg | grep -E 'npu|NPU|TX ring 6|Unable to handle|Internal error|PC is at|Call trace|panic|Unloaded|mt7915e.*(timeout|fail)' | tail -60)
+		# the counters, to see whether frames arrive
+		case "$i" in 30|90|170) st=$(echo "status after $i s"; cat "${GW040NS_ACCEL_NPUDBG:-/sys/kernel/debug/airoha_npu/status}") ;; esac
+		new=$(dmesg | grep -E 'npu|NPU|TX ring 6|Unable to handle|Internal error|PC is at|Call trace|panic|Unloaded|mt7915e.*(timeout|fail)' | tail -60; echo "$st")
 		if [ "$new" != "$old" ]; then
 			{ echo "uptime $(cut -d' ' -f1 /proc/uptime)"; echo "$new"; } > "$NPULOG" || return
 			sync

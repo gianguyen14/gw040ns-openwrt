@@ -2,6 +2,14 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.3.0-dp4.4] - experimental
+
+- **NPU, no answer to the first message: found.** The log of dp4.3 from a modem shows that the firmware had started completely and core 0 had taken the message, and then stood in its own print function. Core 0 waits for the host's receive rings and prints a line as soon as it sees them; the driver set the rings and sent the message in the same moment. The message handler prints, too, and waited for the lock that its own core held. The messages are now sent before the rings are set, as the vendor's system does.
+- **NPU, receive rings:** the host index now starts at 0 and points to the next descriptor, as in the vendor's system. Before, it was always one behind, so the two indices were never equal and the interrupt might not have gone quiet. The unit test expected the old value and was corrected.
+- **NPU, messages:** one second instead of 50 ms for an answer. Some commands print about 250 characters on a slow serial port before they answer.
+- **NPU log:** `/etc/gw040ns-npu.log` also gets the counters, the state of the firmware and the ring indices of the Wi-Fi chip after 30, 90 and 170 s.
+- None of this has been tried on a modem yet.
+
 ## [v1.3.0-dp4.3] - experimental
 
 - **NPU, first real start on a modem:** the four cores were started, the firmware did not answer the first message, the modem went back to software and stayed up. One fault found: two values for the firmware were read from the chip SCU (`0x1fa20000`) and not from the SCU (`0x1fb00000`), so the firmware was told that it runs on an FPGA board, and it takes its delays and timers from that. Fixed; whether this was the reason is not known. The first answer may now take 5 s, and if there is none the log says where each core is.

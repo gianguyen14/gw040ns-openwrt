@@ -15,10 +15,19 @@ int airoha_eth_en7523_npu_claim(void) { if (!claim_err) claims++; return claim_e
 static struct device wifi;
 
 /* ---- the NPU ---- */
-static struct { int cmds, silent_from, refuse_from; bool booted, no_boot, no_marker; u32 log[64][2]; } fw;
+static struct { int cmds, silent_from, refuse_from; bool booted, no_boot, no_marker, stuck, bad_rings; u64 prints; u32 log[64][2]; } fw;
 static int have_fw = 1; static u32 pkt_size = 0x1a00000;
 static u32 *R(u32 r) { return (u32 *)((char *)mmio_base + r); }
 u32 mmio_read(void *a) { return *(u32 *)a; }
+/* the ring registers of the chip, one set for each band */
+void *wifi_regs(u32 a)
+{
+	u32 *r = calloc(4, 4);
+
+	assert(a == 0x220d4540 || a == 0x200d8550);
+	r[0] = 0x1e800000; r[1] = 1536; r[2] = 1535; r[3] = a == 0x220d4540 ? 7 : 9;
+	return r;
+}
 void mmio_write(u32 v, void *a)
 {
 	u32 r = (char *)a - (char *)mmio_base;
@@ -30,14 +39,21 @@ void mmio_write(u32 v, void *a)
 		fw.booted = true;
 		if (!fw.no_marker) *R(REG_MIB(31)) = NPU_BOOT_READY;
 	}
+	/* core 0 waits for ring 1 and then prints a line with the lock held */
+	if (r == REG_RX_BASE(1) && v && fw.booted) {
+		fw.prints = now_us + 10000;
+		fw.bad_rings |= !*R(REG_RX_BASE(0)) || !*R(REG_RX_COUNT(0)) || !*R(REG_RX_COUNT(1));
+	}
 	if (r != REG_MBOX_SEQ)
 		return;
+	/* the handler prints as well: it would wait for the lock of its own core */
+	fw.stuck |= now_us < fw.prints;
 	/* the control word must be there before the trigger */
 	assert(*R(REG_MBOX_CTRL) == MBOX_WAIT_RSP && *R(REG_MBOX_LEN) == 224 && (fw.booted || fw.no_boot));
 	m = dma_to_virt(*R(REG_MBOX_BUF));
 	if (fw.cmds < 64) { fw.log[fw.cmds][0] = m->op << 8 | m->id; fw.log[fw.cmds][1] = m->data[0]; }
 	fw.cmds++;
-	if (fw.no_boot)
+	if (fw.no_boot || fw.stuck)
 		return;
 	if (fw.silent_from && fw.cmds >= fw.silent_from)
 		return;
@@ -132,7 +148,7 @@ static void w_done(void *priv, int band, struct napi_struct *n) { polls++; }
 static void w_dead(void *priv) { deaths++; }
 static const struct en7523_npu_ops ops = { w_rx, w_done, w_dead };
 
-static int fails, not_synced; static const char *cur;
+static int fails, not_synced, idx_differ; static bool fuzz; static const char *cur;
 #define CHECK(c) do { if (!(c)) { printf("  %s: not true: %s (line %d)\n", cur, #c, __LINE__); fails++; } } while (0)
 static struct en7523_npu *npu;
 
@@ -169,6 +185,7 @@ static void deliver(int band, u32 len, u32 total, int no, bool last, int off)
 	d->info = FIELD_PREP(NPU_RXD_FRAG_NO, no);
 	d->ctrl = FIELD_PREP(NPU_RXD_LEN, len) | FIELD_PREP(NPU_RXD_TOTAL, total) | (last ? NPU_RXD_LAST : 0) | NPU_RXD_DONE;
 	head[band]++;
+	*R(REG_RX_DMA_IDX(band)) = head[band] % NPU_RX_RING_SIZE;
 	*R(REG_RX_INT_STATUS) |= RX_INT(band);
 }
 static void irq(void)
@@ -180,6 +197,8 @@ static void irq(void)
 			assert(npu_rx_irq(118 + b, r) == IRQ_HANDLED);
 		while (r->napi.sched)
 			r->napi.poll(&r->napi, 64);
+		/* the vendor's host leaves both indices equal when nothing is left */
+		if (npu->enabled && !fuzz) idx_differ += *R(REG_RX_CPU_IDX(b)) != *R(REG_RX_DMA_IDX(b));
 		/* what the NPU may write to belongs to it */
 		for (int i = 0; i < NPU_RX_RING_SIZE; i++)
 			if (!(r->desc[i].ctrl & NPU_RXD_DONE)) not_synced += r->page[i]->cpu;
@@ -225,7 +244,7 @@ static void t_rx(void)
 	for (int i = 0; i < 2000; i++) { deliver(0, 60 + i % 1500, 60 + i % 1500, 1, true, 0); if (i % 7 == 0) irq(); }
 	irq();
 	CHECK(got[0] == 2002 && !bad_data && live_pages == pages && !live_skbs);
-	CHECK(*R(REG_RX_CPU_IDX(0)) == (u32)(head[0] - 1) % 512 && (*R(REG_RX_INT_EN(0)) & RX_INT(0)));
+	CHECK(*R(REG_RX_CPU_IDX(0)) == (u32)head[0] % 512 && (*R(REG_RX_INT_EN(0)) & RX_INT(0)));
 }
 static void t_rx_bad(void)
 {
@@ -250,7 +269,7 @@ static void t_rx_fuzz(void)
 {
 	int pages;
 
-	srand(7523); up(); pages = live_pages; head[0] = head[1] = 0;
+	srand(7523); up(); fuzz = true; pages = live_pages; head[0] = head[1] = 0;
 	for (int i = 0; i < 200000; i++) {
 		int b = rand() & 1;
 		struct npu_rx_desc *d = &npu->ring[b].desc[head[b] % NPU_RX_RING_SIZE];
@@ -326,6 +345,14 @@ static void t_no_marker(void)
 	CHECK(!en7523_npu_rx_ring(npu, 0, 0x20000000, 512, &b) && !en7523_npu_rx_enable(npu));
 	en7523_npu_stop(npu);
 	CHECK(!*R(REG_BOOT_CONFIG) && *R(REG_BOOT_TRIGGER) == 2);
+}
+/* Seen on a modem: the first message came right after the rings and stopped core 0 */
+static void t_print_lock(void)
+{
+	up();
+	CHECK(!*R(REG_RX_CPU_IDX(0)) && !*R(REG_RX_CPU_IDX(1)));
+	CHECK(!fw.stuck && !fw.bad_rings && fw.prints && *R(REG_RX_BASE(0)) == npu->ring[0].dma);
+	CHECK(!en7523_npu_sta_flush(npu, 0, 1));
 }
 /* Scratch 12 tells the firmware whether it runs on a FPGA: SCU 0x284 bit 9 */
 static void t_params(void)
@@ -421,11 +448,14 @@ static void t_counters(void)
 	CHECK(dbg_mode == 0400 && st("mbox_ok") == 12 && !st("mbox_refused") && !st("mbox_timeout"));
 	CHECK(st("running") == 1 && st("enabled") == 1 && !st("dead") && st("ready_marker") == NPU_BOOT_READY);
 	CHECK(!st("band0_rx_packets") && !st("band1_rx_drops"));
+	*R(0xc28) = 1; *R(REG_CORE_PC(2)) = 0x840026f0;
+	CHECK(st("fw_0xc28") == 1 && st("core2_pc") == 0x840026f0);
+	CHECK(st("band0_wifi_dma_idx") == 7 && st("band1_wifi_dma_idx") == 9 && st("band1_wifi_count") == 1536);
 	for (int i = 0; i < 1000; i++) { deliver(1, 60 + i, 60 + i, 1, true, 0); bytes += 60 + i; if (i % 9 == 0) irq(); }
 	deliver(1, 3500, 8000, 1, false, 0); deliver(1, 3500, 8000, 2, false, 3500); deliver(1, 1000, 8000, 3, true, 7000); irq();
 	CHECK(st("band1_rx_packets") == 1001 && st("band1_rx_bytes") == bytes + 8000);
 	CHECK(st("band1_rx_fragments") == 3 && !st("band1_rx_drops") && !st("band0_rx_packets"));
-	CHECK(got[1] == 1001 && st("band1_cpu_idx") == (head[1] - 1) % 512);
+	CHECK(got[1] == 1001 && st("band1_cpu_idx") == head[1] % 512);
 	/* every kind of loss counts one packet */
 	deliver(0, 0, 0, 1, true, 0); irq(); CHECK(st("band0_rx_drops") == 1);
 	deliver(0, 200, 100, 1, true, 0); irq(); CHECK(st("band0_rx_drops") == 2);
@@ -449,7 +479,7 @@ int main(int argc, char **argv)
 		{ "receive: bad lengths, missing parts, no memory", t_rx_bad }, { "receive: 200000 random descriptors", t_rx_fuzz },
 		{ "not touched before it is used, TX ring 6 checked", t_untouched },
 		{ "no firmware installed", t_no_firmware }, { "firmware does not come up", t_boot_timeout },
-		{ "values for the firmware", t_params },
+		{ "values for the firmware", t_params }, { "no message while the firmware prints", t_print_lock },
 		{ "no ready marker, as with the vendor's firmware", t_no_marker },
 		{ "silence or refusal at every command", t_mailbox_errors }, { "BAR frames", t_bar }, { "stop, no second start", t_stop },
 		{ "counters and debugfs status", t_counters } };
@@ -457,8 +487,8 @@ int main(int argc, char **argv)
 
 	verbose = argc > 1; setbuf(stdout, NULL);
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-		fails = not_synced = 0; cur = t[i].n; t[i].f();
-		CHECK(!not_synced);
+		fails = not_synced = idx_differ = 0; fuzz = false; cur = t[i].n; t[i].f();
+		CHECK(!not_synced); CHECK(!idx_differ);
 		printf("%s %s\n", fails ? "FAIL" : "ok  ", t[i].n); bad += fails;
 	}
 	return !!bad;

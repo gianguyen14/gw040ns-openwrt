@@ -81,12 +81,15 @@
 /* variables of the vendor's firmware: start done, taken for a FPGA */
 #define REG_FW_STARTED		0x420
 #define REG_FW_FPGA		0x424
+/* rings of the host seen; band 0 and band 1 set up; frames to the host */
+static const u16 npu_fw_state[] = { 0xc28, 0xfb8, 0xfbc, 0xfc0, 0xfc4 };
 
 #define NPU_CORES		4
 #define NPU_BOOT_READY		0xcccccccc
 #define NPU_BOOT_MARKER_US	(1 * USEC_PER_SEC)
 #define NPU_MBOX_SIZE		224	/* the vendor always sends this much */
-#define NPU_MBOX_TIMEOUT_US	(50 * USEC_PER_MSEC)
+/* some commands print 250 characters on a slow UART before they answer */
+#define NPU_MBOX_TIMEOUT_US	(1 * USEC_PER_SEC)
 #define NPU_FIRST_TIMEOUT_US	(5 * USEC_PER_SEC)	/* may still be starting */
 /* what the vendor reserves; the firmware has no way to be told a size */
 #define NPU_PKT_BUF_SIZE	0x1600000
@@ -190,6 +193,7 @@ struct en7523_npu {
 
 	struct net_device *napi_dev;
 	struct npu_rx_ring ring[EN7523_NPU_BANDS];
+	phys_addr_t wifi_ring[EN7523_NPU_BANDS];	/* registers in the chip */
 	bool irq_ok, running, enabled;
 	/* set once, never cleared: see the comment at the top */
 	bool irq_on;		/* the block has been touched */
@@ -293,7 +297,11 @@ static void npu_rx_release(struct npu_rx_ring *r, int i)
 	WRITE_ONCE(r->desc[i].ctrl, 0);
 	/* before the index tells the NPU to look at it */
 	wmb();
-	npu_wr(r->npu, REG_RX_CPU_IDX(r - r->npu->ring), i);
+	/* the next one to be looked at, as the vendor does: equal to the index of
+	 * the NPU when the ring is empty
+	 */
+	npu_wr(r->npu, REG_RX_CPU_IDX(r - r->npu->ring),
+	       (i + 1) % NPU_RX_RING_SIZE);
 }
 
 static void npu_rx_count(struct npu_rx_ring *r, u64_stats_t *what)
@@ -498,11 +506,12 @@ static void npu_rx_ring_setup(struct en7523_npu *npu, int band)
 	struct npu_rx_ring *r = &npu->ring[band];
 
 	npu_wr(npu, REG_RX_INT_EN(band), 0);
-	npu_wr(npu, REG_RX_BASE(band), lower_32_bits(r->dma));
 	npu_wr(npu, REG_RX_COUNT(band), NPU_RX_RING_SIZE);
 	npu_wr(npu, REG_RX_DMA_IDX(band), 0);
-	npu_wr(npu, REG_RX_CPU_IDX(band), NPU_RX_RING_SIZE - 1);
+	npu_wr(npu, REG_RX_CPU_IDX(band), 0);
 	npu_wr(npu, REG_RX_INT_STATUS, RX_INT(band));
+	/* last: the firmware waits for the base of ring 1 and goes on at once */
+	npu_wr(npu, REG_RX_BASE(band), lower_32_bits(r->dma));
 }
 
 /* ---- boot ---- */
@@ -714,15 +723,22 @@ struct en7523_npu *en7523_npu_start(struct device *dev,
 	err = npu_boot(npu);
 	if (err)
 		goto err_free;
-	for (i = 0; i < EN7523_NPU_BANDS; i++)
-		npu_rx_ring_setup(npu, i);
 
+	/* Core 0 waits for the base of ring 1, then prints a line, and it answers
+	 * messages in an interrupt that prints, too. A message that comes while the
+	 * line is printed finds the lock of the printer taken by the core itself and
+	 * stops it for good. So: the messages first, as the vendor does, then the
+	 * rings, and time for the line (70 characters at 115200 baud, 6 ms).
+	 */
 	err = npu_setup(npu, port);
 	if (err) {
 		/* refused, not timed out: still unusable */
 		npu_died(npu, "set-up failed");
 		goto err_free;
 	}
+	for (i = 0; i < EN7523_NPU_BANDS; i++)
+		npu_rx_ring_setup(npu, i);
+	msleep(200);
 	npu->running = true;
 	dev_info(npu->dev, "firmware answers\n");
 	mutex_unlock(&npu->lock);
@@ -770,6 +786,8 @@ int en7523_npu_rx_ring(struct en7523_npu *npu, int band, phys_addr_t ring_reg,
 			*desc_base, band);
 		err = -EIO;
 	}
+	if (!err)
+		npu->wifi_ring[band] = ring_reg;
 	mutex_unlock(&npu->lock);
 
 	return err;
@@ -955,6 +973,26 @@ static int npu_status_show(struct seq_file *m, void *v)
 			   i, npu_rr(npu, REG_RX_DMA_IDX(i)),
 			   i, npu_rr(npu, REG_RX_CPU_IDX(i)));
 	}
+
+	/* where the firmware is and what the Wi-Fi chip has delivered to it */
+	mutex_lock(&npu->lock);
+	for (i = 0; npu->running && i < NPU_CORES; i++)
+		seq_printf(m, "core%d_pc 0x%08x\n", i, npu_rr(npu, REG_CORE_PC(i)));
+	for (i = 0; npu->running && i < ARRAY_SIZE(npu_fw_state); i++)
+		seq_printf(m, "fw_0x%x 0x%08x\n", npu_fw_state[i],
+			   npu_rr(npu, npu_fw_state[i]));
+	for (i = 0; npu->running && npu->enabled && i < EN7523_NPU_BANDS; i++) {
+		void __iomem *ring;
+
+		ring = npu->wifi_ring[i] ? ioremap(npu->wifi_ring[i], 16) : NULL;
+		if (!ring)
+			continue;
+		seq_printf(m, "band%d_wifi_count %u\nband%d_wifi_cpu_idx %u\nband%d_wifi_dma_idx %u\n",
+			   i, readl(ring + 4), i, readl(ring + 8),
+			   i, readl(ring + 12));
+		iounmap(ring);
+	}
+	mutex_unlock(&npu->lock);
 
 	return 0;
 }

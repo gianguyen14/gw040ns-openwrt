@@ -371,6 +371,8 @@ knobs_dev; set +e; out=$(run set npu on); rc=$?; set -e; is "  npu without its f
 echo x > "$T/fw/en7523_npu_rv32.bin"; echo x > "$T/fw/en7523_npu_data.bin"; printf 'running 1\ndead 0\n' > "$T/npu"
 wifi_on 0 0; printf '#!/bin/sh\necho "[ 1.0] airoha-en7523-npu: core 0 started"; echo "[ 2.0] something else"\n' > "$D/bin/dmesg"; chmod +x "$D/bin/dmesg"
 run set npu on >/dev/null; sleep 0.3; is "  what the kernel said about it is on flash" "$(grep -c 'core 0 started' "$T/npu.log") $(grep -c 'something else' "$T/npu.log")" "1 0"
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q 'status after' "$T/npu.log" && break; sleep 0.5; done
+is "  and later the counters of the NPU" "$(grep -c 'status after' "$T/npu.log") $(grep -c '^running' "$T/npu.log")" "1 1"
 is "  npu on" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" Y
 run set wed on >/dev/null; is "  wed with it" "$(tail -1 "$D/calls")" "insmod mt7915e npu_enable=1 wed_enable=1"
 out=$(run disable) || echo "  disable: $out"; is "  both off, the driver loaded without them" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed") $(ls "$D/run")" "insmod mt7915e npu_enable=0 0 alive"
