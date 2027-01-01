@@ -121,7 +121,7 @@ is clean; stop on any oops, `not proven stopped` or lost client.
 
 | # | Do | Expect |
 |---|---|---|
-| W1 | `echo 1 > /sys/module/airoha_eth/parameters/en7523_wed; rmmod mt7915e; modprobe mt7915e wed_enable=1` | `wed1: attached`, both radios up |
+| W1 | `echo 1 > /sys/module/airoha_eth/parameters/en7523_wed; rmmod mt7915e; insmod mt7915e wed_enable=1` | `wed1: attached`, both radios up |
 | W2 | iperf3 to the client, 10 min; `cat /sys/kernel/debug/wed1/txinfo` | indices move, no error status, throughput not below the plain path |
 | W3 | client leaves and joins 20 times during traffic | no stall, no oops |
 | W4 | `rmmod mt7915e` during traffic | no `leaked on purpose`, no oops |

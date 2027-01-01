@@ -88,9 +88,11 @@ reset_dev() {
 	[ ! -e "$D/rmmod_fail" ] || exit 1
 	echo "rmmod \$1" >> "$D/calls"; rm -rf "$D/sysmod/\$1" "$D/wed_attached"
 	EOF
-	cat > "$D/bin/modprobe" <<-EOF
+	# as in OpenWrt: modprobe takes no options, insmod does
+	printf '#!/bin/sh\nexec "%s/bin/insmod" "$1"\n' "$D" > "$D/bin/modprobe"
+	cat > "$D/bin/insmod" <<-EOF
 	#!/bin/sh
-	echo "modprobe \$*" >> "$D/calls"; mkdir -p "$D/sysmod/\$1/parameters"
+	echo "insmod \$*" >> "$D/calls"; mkdir -p "$D/sysmod/\$1/parameters"
 	case "\$2" in npu_enable=1) echo Y ;; *) echo N ;; esac > "$D/sysmod/\$1/parameters/npu_enable"
 	[ "\$(cat "$D/params/en7523_wed")" = 0 ] || : > "$D/wed_attached"
 	EOF
@@ -321,7 +323,7 @@ reset_dev; engine_on; touch "$D/no_procd"; echeck "no watcher: refused, the swit
 is "  switch" "$(cat "$D/params/en7523_hw_offload")" N
 
 echo "== WED, NPU and LRO: off means out of the datapath =="
-wifi_on() { echo "$1" > "$D/params/en7523_wed"; PATH="$D/bin:$PATH" modprobe mt7915e "npu_enable=$2"; }
+wifi_on() { echo "$1" > "$D/params/en7523_wed"; PATH="$D/bin:$PATH" insmod mt7915e "npu_enable=$2"; }
 reset_dev; run arm 10 >/dev/null; wifi_on 1 0; echo on > "$D/lro_eth0"
 is "  WED is attached, LRO on" "$(ls "$D/wed_attached" 2>/dev/null | wc -l) $(cat "$D/lro_eth0")" "1 on"
 echo 1 > "$D/run/deadline"; gone
@@ -370,8 +372,8 @@ echo x > "$T/fw/en7523_npu_rv32.bin"; echo x > "$T/fw/en7523_npu_data.bin"; prin
 wifi_on 0 0; printf '#!/bin/sh\necho "[ 1.0] airoha-en7523-npu: core 0 started"; echo "[ 2.0] something else"\n' > "$D/bin/dmesg"; chmod +x "$D/bin/dmesg"
 run set npu on >/dev/null; sleep 0.3; is "  what the kernel said about it is on flash" "$(grep -c 'core 0 started' "$T/npu.log") $(grep -c 'something else' "$T/npu.log")" "1 0"
 is "  npu on" "$(cat "$D/sysmod/mt7915e/parameters/npu_enable")" Y
-run set wed on >/dev/null; is "  wed with it" "$(tail -1 "$D/calls")" "modprobe mt7915e npu_enable=1 wed_enable=1"
-out=$(run disable) || echo "  disable: $out"; is "  both off, the driver loaded without them" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed") $(ls "$D/run")" "modprobe mt7915e npu_enable=0 0 alive"
+run set wed on >/dev/null; is "  wed with it" "$(tail -1 "$D/calls")" "insmod mt7915e npu_enable=1 wed_enable=1"
+out=$(run disable) || echo "  disable: $out"; is "  both off, the driver loaded without them" "$(tail -1 "$D/calls") $(cat "$D/params/en7523_wed") $(ls "$D/run")" "insmod mt7915e npu_enable=0 0 alive"
 knobs_dev; wifi_on 0 0; printf 'running 1\ndead 1\n' > "$T/npu"; set +e; run set npu on >/dev/null; rc=$?; set -e
 is "  an NPU that dies: back to software at once" "$rc $(cat "$D/sysmod/mt7915e/parameters/npu_enable")" "1 N"
 

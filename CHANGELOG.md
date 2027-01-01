@@ -2,6 +2,10 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## Unreleased
+
+- **`gw040ns-accel set npu on` and `set wed on` never reached the Wi-Fi driver.** They passed `npu_enable=1` and `wed_enable=1` to `modprobe`, and the one of OpenWrt ignores options on its command line. Now `insmod` is used, and the option is read back. So the NPU was not started in either trial on a modem, and what dp4.2 says below about the reason of the failure is wrong. The waiting for the marker is a real fault of the driver, but nobody had got that far. The restart in the first trial came while the Wi-Fi driver was loaded again with HW NAT on; its cause is not known.
+
 ## [v1.3.0-dp4.2] - experimental
 
 - **NPU:** on a modem the first start with the vendor's firmware failed and the modem restarted by itself. The start failed because of this driver: it waited for a ready marker that only OpenNPU writes, so it could never work with the vendor's firmware. It now sends its first message as the vendor's driver does and goes by the answer. Why the modem restarted is not known; after a failed start the cores were left running, now they are switched off. Every step of a start is logged, and `gw040ns-accel set npu on` keeps that log in `/etc/gw040ns-npu.log`, where it survives a restart. **Do not try the NPU or WED without being next to the modem.**

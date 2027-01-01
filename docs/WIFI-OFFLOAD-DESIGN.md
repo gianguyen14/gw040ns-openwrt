@@ -34,7 +34,7 @@ Steps, each needs the one before:
 
 ```sh
 echo 1 > /sys/module/airoha_eth/parameters/en7523_wed
-rmmod mt7915e; modprobe mt7915e wed_enable=1     # Wi-Fi restarts
+rmmod mt7915e; insmod mt7915e wed_enable=1     # Wi-Fi restarts
 cat /sys/kernel/debug/wed1/txinfo                # rings and status
 ```
 

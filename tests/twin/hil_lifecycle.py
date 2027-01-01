@@ -22,6 +22,9 @@ STEPS = (
     ("WAN interface up and down", "for i in 1 2 3 4 5; do ip link set eth1 down && ip link set eth1 up || echo BA''D; done", True),
     ("GPON driver and WAN interface at once", "(for i in $(seq 15); do ip link set eth1 down; ip link set eth1 up; done) & " + GPON + "; wait" + APPLY, True),
     ("Wi-Fi driver again", RELOAD % ("mt7915e", "mt7915e"), True),
+    # the real modprobe ignores options, insmod passes them on
+    ("Wi-Fi driver with an option", "rmmod mt7915e && insmod mt7915e npu_enable=1 && grep -qx Y /sys/module/mt7915e/parameters/npu_enable || echo BA''D; "
+     "rmmod mt7915e && modprobe mt7915e || echo BA''D", True),
     ("network and firewall", "for i in 1 2 3; do /etc/init.d/network restart; /etc/init.d/firewall restart >/dev/null 2>&1; sleep 4; done; ip link set eth1 up", True),
 )
 

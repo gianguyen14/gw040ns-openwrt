@@ -41,7 +41,7 @@
 PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
 DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
-BUILD=v1.3.0-exp-dp4.2	# test build, not a release
+BUILD=v1.3.0-exp-dp4.3	# test build, not a release
 RUN=${GW040NS_ACCEL_RUN:-/var/run/gw040ns-accel}
 FWINIT=${GW040NS_ACCEL_FWINIT:-/etc/init.d/firewall}
 
@@ -120,7 +120,7 @@ wifi_accel_off() {
 	mkdir -p "$RUN"; : > "$RUN/wifi"	# not done yet, also when somebody else wrote the 0
 	limit 30 rmmod mt7915e || { WHY="the Wi-Fi driver with WED/NPU cannot be unloaded"; return 1; }
 	rm -f "$RUN/set.wed" "$RUN/set.npu"
-	limit 60 modprobe mt7915e npu_enable=0 || { WHY="the Wi-Fi driver does not load again"; return 1; }
+	limit 60 insmod mt7915e npu_enable=0 || { WHY="the Wi-Fi driver does not load again"; return 1; }
 	rm -f "$RUN/wifi"
 	limit 60 wifi up
 	log "Wi-Fi driver loaded again without WED and NPU"
@@ -160,7 +160,9 @@ wifi_accel_load() {
 	wparam en7523_wed "$w" || { WHY="no WED in this kernel"; return 1; }
 	: > "$RUN/wifi"
 	limit 30 rmmod mt7915e || { WHY="the Wi-Fi driver cannot be unloaded"; return 1; }
-	limit 60 modprobe mt7915e npu_enable="$n" wed_enable="$w" || { WHY="the Wi-Fi driver does not load"; return 1; }
+	# not modprobe: the one of OpenWrt ignores options on its command line
+	limit 60 insmod mt7915e npu_enable="$n" wed_enable="$w" || { WHY="the Wi-Fi driver does not load"; return 1; }
+	[ "$n" = 0 ] || [ "$(cat "$SYSMOD/mt7915e/parameters/npu_enable" 2>/dev/null)" = Y ] || { WHY="the Wi-Fi driver did not take npu_enable"; return 1; }
 	limit 60 wifi up
 	[ "$n" = 0 ] || npu_running || { WHY="the NPU did not start, see dmesg"; return 1; }
 }
