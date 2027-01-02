@@ -37,12 +37,12 @@ PROTECTED_STOCK_PARTS = (
     "partition@3cc0000",  # config
     "partition@3dc0000",  # userdata
     "partition@47c0000",  # safedata
-    "partition@51c0000",  # gap_inspect (28 MiB unmapped region, strictly RO)
     "partition@6dc0000",  # reservearea (MT7916 EEPROM + EN7571 BoB)
     "partition@7000000",  # bmt_pool (16 MiB vendor BMT/BBT, strictly RO)
 )
 ALL_NAND_PARTS = PROTECTED_STOCK_PARTS + (
     "partition@1ec0000",  # tclinux_slave (Slot B)
+    "partition@51c0000",  # ext_data (28 MiB Layout H optional extroot; RO in ramboot)
     "partition@6fc0000",  # bootflag (single 128 KiB eraseblock)
 )
 

@@ -532,13 +532,15 @@
 		};
 
 		/*
-		 * Unmapped 28 MiB region (0x051c0000..0x06dc0000, 224 PEBs), exposed
-		 * strictly READ-ONLY on this research branch for Layout H silicon audit.
+		 * Layout H optional /mnt/ext UBI/UBIFS data region (0x051c0000..0x06dc0000,
+		 * 28 MiB = 224 PEBs). Verified 100% erased 0xFF with 0 bad blocks
+		 * and 0 BMT/RAWB entries on GW040-NS silicon (v1.3.1-nand-h-inspect).
+		 * Unused and untouched by default; only formatted/mounted when the
+		 * user explicitly enables /usr/sbin/gw040ns-extdata.
 		 */
-		gap_inspect: partition@51c0000 {
-			label = "gap_inspect";
+		ext_data: partition@51c0000 {
+			label = "ext_data";
 			reg = <0x051c0000 0x01c00000>;
-			read-only;
 		};
 
 		/*

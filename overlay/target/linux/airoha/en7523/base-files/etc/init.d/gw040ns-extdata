@@ -1,0 +1,22 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Optional Layout H data partition (/mnt/ext, 28 MiB UBI/UBIFS).
+# Default OFF. Runs late in userspace (START=95) and never touches /overlay,
+# PPPoE, or Wi-Fi; any error cleanly detaches and lets boot finish normally.
+
+START=95
+STOP=10
+
+start() {
+	[ -e /etc/gw040ns-extdata.enabled ] || return 0
+	[ -x /usr/sbin/gw040ns-extdata ] || return 0
+	/usr/sbin/gw040ns-extdata mount || {
+		logger -t gw040ns-extdata "mount failed; continuing boot normally without /mnt/ext"
+		return 0
+	}
+}
+
+stop() {
+	[ -x /usr/sbin/gw040ns-extdata ] || return 0
+	/usr/sbin/gw040ns-extdata unmount || true
+}

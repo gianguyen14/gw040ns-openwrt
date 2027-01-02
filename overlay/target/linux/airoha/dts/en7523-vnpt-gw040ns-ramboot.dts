@@ -51,3 +51,7 @@
 &bootflag {
 	read-only;
 };
+
+&ext_data {
+	read-only;
+};

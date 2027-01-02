@@ -1,0 +1,132 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Manage optional Layout H data partition (/mnt/ext, 28 MiB UBI/UBIFS) on GW040-NS.
+#
+#   gw040ns-extdata status    Show state, MTD health, and free space
+#   gw040ns-extdata enable    Format ext_data (if needed), mount at /mnt/ext,
+#                             and enable auto-mount on boot
+#   gw040ns-extdata disable   Disable auto-mount on boot and unmount /mnt/ext
+#   gw040ns-extdata mount     Attach and mount /mnt/ext (read-safe, fail-soft)
+#   gw040ns-extdata unmount   Unmount /mnt/ext and detach UBI device
+#
+# Safety: never touches /overlay (mtd6), Slot A, Slot B, config, userdata,
+# safedata, reservearea, bootflag, or bmt_pool. Default is OFF.
+
+set -eu
+
+PROC_MTD="${GW040NS_PROC_MTD:-/proc/mtd}"
+MNT="/mnt/ext"
+FLAG="/etc/gw040ns-extdata.enabled"
+EXPECTED_SZ=29360128
+
+find_ext_mtd() {
+	awk -F: '/"ext_data"/{print $1; exit}' "$PROC_MTD" 2>/dev/null || true
+}
+
+cmd_mount() {
+	if grep -q " $MNT ubifs " /proc/mounts 2>/dev/null; then
+		echo "$MNT is already mounted"
+		return 0
+	fi
+	mtd_name=$(find_ext_mtd)
+	[ -n "$mtd_name" ] || { echo "ERROR: ext_data partition not found" >&2; return 1; }
+	mtd_idx=${mtd_name#mtd}
+	mtd_sz=$(cat "/sys/class/mtd/$mtd_name/size" 2>/dev/null || echo 0)
+	[ "$mtd_sz" = "$EXPECTED_SZ" ] || { echo "ERROR: unexpected ext_data size $mtd_sz" >&2; return 1; }
+
+	attached_here=0
+	if [ ! -e /dev/ubi0 ]; then
+		ubiattach -m "$mtd_idx" -d 0 >/dev/null 2>&1 || {
+			echo "ERROR: ubiattach failed on /dev/$mtd_name" >&2
+			return 1
+		}
+		attached_here=1
+	fi
+	if [ ! -e /dev/ubi0_0 ]; then
+		[ "$attached_here" = "1" ] && ubidetach -d 0 2>/dev/null || true
+		echo "ERROR: /dev/ubi0_0 missing (run 'gw040ns-extdata enable' first)" >&2
+		return 1
+	fi
+
+	mkdir -p "$MNT"
+	if ! mount -t ubifs -o noatime /dev/ubi0_0 "$MNT" 2>/dev/null; then
+		[ "$attached_here" = "1" ] && ubidetach -d 0 2>/dev/null || true
+		echo "ERROR: UBIFS mount failed on $MNT" >&2
+		return 1
+	fi
+	logger -t gw040ns-extdata "mounted /dev/ubi0_0 at $MNT" 2>/dev/null || true
+	echo "OK: mounted /dev/ubi0_0 at $MNT"
+}
+
+cmd_unmount() {
+	if grep -q " $MNT " /proc/mounts 2>/dev/null; then
+		sync
+		umount "$MNT" 2>/dev/null || return 1
+	fi
+	if [ -e /dev/ubi0 ]; then
+		ubidetach -d 0 2>/dev/null || true
+	fi
+	echo "OK: unmounted $MNT"
+}
+
+cmd_enable() {
+	mtd_name=$(find_ext_mtd)
+	[ -n "$mtd_name" ] || { echo "ERROR: ext_data partition not found" >&2; exit 1; }
+	mtd_idx=${mtd_name#mtd}
+	mtd_sz=$(cat "/sys/class/mtd/$mtd_name/size" 2>/dev/null || echo 0)
+	[ "$mtd_sz" = "$EXPECTED_SZ" ] || { echo "ERROR: unexpected ext_data size $mtd_sz" >&2; exit 1; }
+
+	if [ ! -e /dev/ubi0 ]; then
+		if ! ubiattach -m "$mtd_idx" -d 0 >/dev/null 2>&1; then
+			echo "Formatting /dev/$mtd_name (ext_data, 28 MiB) with ubiformat..."
+			ubiformat "/dev/$mtd_name" -y
+			ubiattach -m "$mtd_idx" -d 0
+		fi
+	fi
+	if [ ! -e /dev/ubi0_0 ]; then
+		echo "Creating max-size UBIFS volume 'ext_data'..."
+		ubimkvol /dev/ubi0 -N ext_data -m
+	fi
+
+	cmd_mount
+	touch "$FLAG"
+	sync
+	echo "OK: ext_data enabled and mounted at $MNT (auto-mounts on boot)."
+}
+
+cmd_disable() {
+	rm -f "$FLAG"
+	cmd_unmount || true
+	sync
+	echo "OK: ext_data disabled (data preserved; /mnt/ext will not auto-mount on boot)."
+}
+
+cmd_status() {
+	mtd_name=$(find_ext_mtd)
+	echo "ext_data mtd : ${mtd_name:-missing}"
+	if [ -n "$mtd_name" ]; then
+		echo "ext_data size: $(cat "/sys/class/mtd/$mtd_name/size" 2>/dev/null || echo unknown)"
+		echo "bad_blocks   : $(cat "/sys/class/mtd/$mtd_name/bad_blocks" 2>/dev/null || echo unknown)"
+		echo "ecc_failures : $(cat "/sys/class/mtd/$mtd_name/ecc_failures" 2>/dev/null || echo unknown)"
+	fi
+	if [ -e "$FLAG" ]; then
+		echo "enabled_flag : yes ($FLAG)"
+	else
+		echo "enabled_flag : no (default off)"
+	fi
+	if grep -q " $MNT ubifs " /proc/mounts 2>/dev/null; then
+		echo "mounted      : yes ($MNT)"
+		df -h "$MNT" 2>/dev/null || true
+	else
+		echo "mounted      : no"
+	fi
+}
+
+case "${1:-status}" in
+	status) cmd_status ;;
+	enable) cmd_enable ;;
+	disable) cmd_disable ;;
+	mount) cmd_mount ;;
+	unmount) cmd_unmount ;;
+	*) echo "usage: gw040ns-extdata status|enable|disable|mount|unmount" >&2; exit 2 ;;
+esac
