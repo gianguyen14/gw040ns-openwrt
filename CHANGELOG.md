@@ -2,6 +2,19 @@
 
 All notable changes to **VNPT iGate GW040-NS OpenWrt** are documented in this file.
 
+## [v1.4.0-dp6] - experimental
+
+Nothing in this entry has run on a modem yet.
+
+- **A cable loop between LAN ports:** the Ethernet driver took the whole switch tag as the port number, so a BPDU with another bit set got lost and STP could not block the loop. Now it takes the port bits only, as the vendor driver does (955-01). In the emulator the looped port is blocked. Needs STP on the bridge: `uci set network.@device[0].stp=1` for `br-lan`, off by default.
+- **A Wi-Fi client that leaves** no longer wipes the hardware flows of everybody, only its own are removed (955-02). Full wipe as before when that is not safe.
+- **Wi-Fi uploads in hardware after every boot:** option `gw040ns_accel.main.wifi_up`, also on the hardware acceleration page. Off by default, needs the NPU firmware.
+- `gw040ns-bench` measures rate, CPU, interrupts, latency and what went past the CPU. It runs on the stock firmware too, and compares runs.
+- Services with their program on `/mnt/ext` start once it is mounted. Before, they came up too early and failed. The setting of `/mnt/ext` is kept over an upgrade.
+- The hardware acceleration page said that it is never persistent and that Wi-Fi is not included. Both were out of date.
+- Four checks of `test_accel_preflight.sh` read the kernel log of the computer they ran on. They have their own now, and one more case.
+- docs/STOCK-COMPARISON.md: stock firmware and OpenWrt side by side, with what is not known.
+
 ## [v1.3.0] - 2027-01-01
 
 The files of v1.3.0-rc4, unchanged. One modem was upgraded to them from dp4.5.1: `gw040ns-validate` gave PASS=13 WARN=0 FAIL=0. The rest of the hardware run (C3 to C7) was skipped; docs/RELEASE-v1.3.0.md lists what nobody has tried.

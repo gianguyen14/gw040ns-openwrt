@@ -57,6 +57,9 @@ jobs:
       - name: EN7523 HW NAT fail-closed preflight/disable sandbox (fake omcictl, sysfs, debugfs)
         run: bash tests/test_accel_preflight.sh
 
+      - name: Measuring script and extra storage
+        run: bash tests/test_bench_modem.sh && sh tests/test_extdata.sh
+
       - name: EN7523 FOE table life cycle (real driver code, late write-backs, ASan)
         run: bash tests/test_ppe_gate_source.sh
 

@@ -33,7 +33,12 @@ Seen on the modem on 2027-01-01, a cable from LAN2 to LAN4 (dp4.5.1):
   the limit has no effect, or not the one the layout promises. Cause not known.
 - STP of the kernel: both ports went to forwarding. About one frame a second reached the
   CPU port while the ports were listening, but no BPDU arrived on lan2 or lan4. It gets lost between the
-  Ethernet driver and the LAN ports. Cause not proven.
+  Ethernet driver and the LAN ports. Patch 955-01 (DP6) is for this: the driver used all 8 bits of the
+  switch tag as the port, the vendor driver only 2:0. In the emulator a BPDU with bit 7 set is lost by the
+  old driver, and blocks the looped port with the patch (`tests/twin/hil_stp.py`). Whether the chip sets
+  such a bit: `rx_dsa_tag_flags` in `ethtool -S eth0` will tell. HYPOTHESIS until then.
+- The vendor firmware has no protection against a loop either: it switches STP off for its bridge, and
+  the loop functions of its switch driver return an error without touching the switch (SOURCE-VERIFIED).
 - The storm stopped by itself after some seconds in some of the runs, with the ports still
   up. Not understood, and not a protection.
 - What is there until this is fixed: `scripts/loop-guard.sh`, in software. It takes one

@@ -6,6 +6,18 @@
 
 START=95
 STOP=10
+SD=${GW040NS_INITD:-/etc/init.d}
+
+# An enabled service that has its program on /mnt/ext came up before this, and found
+# nothing. Start it again now.
+users_of_ext() {
+	for s in "$SD"/*; do
+		[ "${s##*/}" != gw040ns-extdata ] && grep -q '^[^#]*/mnt/ext/' "$s" 2>/dev/null || continue
+		"$s" enabled || continue
+		logger -t gw040ns-extdata "/mnt/ext is there: starting ${s##*/}"
+		"$s" restart || logger -t gw040ns-extdata "${s##*/} did not start"
+	done
+}
 
 start() {
 	[ -e /etc/gw040ns-extdata.enabled ] || return 0
@@ -14,6 +26,7 @@ start() {
 		logger -t gw040ns-extdata "mount failed; continuing boot normally without /mnt/ext"
 		return 0
 	}
+	users_of_ext
 }
 
 stop() {

@@ -1,0 +1,32 @@
+--- a/hw/misc/en7523_eth.c
++++ b/hw/misc/en7523_eth.c
+@@ -1184,6 +1184,11 @@
+ 
+     cpu_physical_memory_write(buf_addr, buf, size);
+     d.ctrl = cpu_to_le32(QDMA_DESC_DONE | ((uint32_t)size & QDMA_DESC_LEN_MASK));
++    /* what the switch adds to the port in the tag of a trapped frame is not
++     * known from hardware: the test says which bits */
++    if (size > 5 && !memcmp(buf, "\x01\x80\xc2\x00\x00", 5)) {
++        sptag |= s->rx_trap_bits;
++    }
+     d.msg0 = cpu_to_le32(sptag << 14);
+     d.msg1 = cpu_to_le32(s->ppe_rx_msg1);
+     cpu_physical_memory_write(daddr, &d, sizeof(d));
+@@ -1780,6 +1785,7 @@
+     DEFINE_PROP_UINT32("ppe-wb-repeat", EN7523EthState, ppe_wb_repeat, 1),
+     DEFINE_PROP_UINT32("ppe-wb-slot", EN7523EthState, ppe_wb_slot, 0),
+     DEFINE_PROP_UINT32("rx-port", EN7523EthState, rx_port, 1),
++    DEFINE_PROP_UINT32("rx-trap-bits", EN7523EthState, rx_trap_bits, 0),
+     DEFINE_PROP_BOOL("switch-bsr-cli-order", EN7523EthState, sw_bsr_cli_order, false),
+     DEFINE_PROP_UINT32("switch-link-speed", EN7523EthState, sw_link_speed, 1000),
+     DEFINE_PROP_END_OF_LIST(),
+--- a/include/hw/misc/en7523_eth.h
++++ b/include/hw/misc/en7523_eth.h
+@@ -87,6 +87,7 @@
+     uint32_t ppe_wb_repeat; /* 1 = one-shot, 0 = unlimited */
+     uint32_t ppe_wb_slot;   /* DRAM FOE slot offset from TB_BASE */
+     uint32_t rx_port;       /* MT7530 DSA ingress port (1..4, default 1=lan1) */
++    uint32_t rx_trap_bits;  /* set in the switch tag of 01:80:c2 frames */
+ 
+     /* Pending late/aging write-back state & virtual timers */
+     bool ppe_wb_armed[2];

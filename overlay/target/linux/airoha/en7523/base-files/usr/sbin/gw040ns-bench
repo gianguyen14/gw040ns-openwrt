@@ -1,0 +1,104 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# gw040ns-bench run NAME [SECONDS] [PING-ADDRESS]
+#     measures 10 s of rest, then SECONDS (30) of load: start a speed test when it says so
+# gw040ns-bench compare NAME NAME...
+#     puts finished runs side by side
+#
+# The same file runs on the stock firmware (copy it to /tmp, "sh gw040ns-bench run stock"): it reads
+# /proc and /sys only and changes nothing. Fair runs: same client, place, band, server and
+# time of day, three of each in the order A B B A, and no other load in the house.
+# The result is in /tmp/gw-bench-NAME.txt and holds no address, name or key of the network.
+P=${GW_PROC:-/proc} S=${GW_SYS:-/sys} OUT=${GW_OUT:-/tmp}
+DBG=$S/kernel/debug/ppe/en7523_accel
+usage() { sed -n '3,6p' "$0" | cut -c3-; exit 2; }
+good() { case "$1" in ''|*[!A-Za-z0-9._-]*) echo "NAME: letters, digits, . _ -" >&2; exit 2 ;; esac; }
+
+# everything that is counted, as "key value" lines
+snap() {
+	awk '/^cpu[0-9]/ {print $1 ".user", $2 + $3; print $1 ".sys", $4; print $1 ".irq", $7; print $1 ".softirq", $8
+		print $1 ".all", $2 + $3 + $4 + $5 + $6 + $7 + $8; print $1 ".busy", $2 + $3 + $4 + $7 + $8}
+		$1 == "processes" {print "forks", $2} $1 == "ctxt" {print "switches", $2}' $P/stat
+	awk 'NR > 1 {n = $1; v = 0; for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) v += $i
+		l = $NF; gsub(/[^A-Za-z0-9._-]/, "_", l); print "irq." n l, v}' $P/interrupts
+	awk 'NR > 1 {v = 0; for (i = 2; i <= NF; i++) v += $i; sub(":", "", $1); print "soft." $1, v}' $P/softirqs 2>/dev/null
+	sed 's/:/ /' $P/net/dev | awk 'NR > 2 {print "net." $1 ".rx", $2; print "net." $1 ".tx", $10; print "drop." $1, $5 + $13}'
+	[ ! -r $DBG ] || awk 'NF == 2 && $2 ~ /^[0-9]+$/ {print "ppe." $1, $2}' $DBG
+	ethtool -S eth1 2>/dev/null | awk '/hw_tx_ok_pkts|xpon_tx_qdma_enq|xpon_tx_oam/ {sub(":", "", $1); print "pon." $1, $2}'
+	ethtool -S eth0 2>/dev/null | awk '/rx_dsa_/ {sub(":", "", $1); print "lan." $1, $2}'
+}
+temp() { for t in $S/class/thermal/thermal_zone*/temp; do [ ! -r "$t" ] || cat "$t"; done 2>/dev/null | sort -n | tail -1; }
+up() { cut -d' ' -f1 $P/uptime; }
+# the largest receive and send counters of all devices: PPE traffic is in those of the ports
+total() { sed 's/:/ /' $P/net/dev | awk 'NR > 2 && $1 != "lo" {if ($2 > r) r = $2; if ($10 > t) t = $10} END {printf "%.0f %.0f\n", r, t}'; }
+
+phase() {	# NAME SECONDS
+	snap > $W/$1.a; u0=$(up)
+	[ -z "$PING" ] || ping -c "$2" "$PING" > $W/$1.ping 2>/dev/null &
+	n=0; peak=0; t0=$u0; set -- "$1" "$2" $(total); r=$3 t=$4
+	while [ $n -lt "$2" ]; do
+		sleep 2; n=$((n + 2)); set -- "$1" "$2" $(total) $(up)
+		peak=$(echo "$peak $3 $r $4 $t $5 $t0" | awk '{s = $6 - $7; if (s <= 0) s = 1; d = ($2 - $3) * 8e-6 / s; e = ($4 - $5) * 8e-6 / s; if (e > d) d = e; printf "%.0f", (d > $1) ? d : $1}')
+		r=$3 t=$4 t0=$5
+	done
+	snap > $W/$1.b; u1=$(up); [ -z "$PING" ] || wait
+	awk -v P="$1" -v s="$(echo "$u0 $u1" | awk '{print $2 - $1}')" -v peak="$peak" -v temp="$(temp)" '
+		NR == FNR {a[$1] = $2; next}
+		{d[$1] = $2 - a[$1]; now[$1] = $2; if (d[$1] < 0) d[$1] = 0}
+		function out(k, v) {print P "." k, v}
+		END {
+			if (s <= 0) s = 1
+			for (k in d) if (k ~ /^cpu[0-9]+\.all$/) {c = substr(k, 1, index(k, ".") - 1); n++
+				all = d[k] ? d[k] : 1; b += 100 * d[c ".busy"] / all
+				split("user sys irq softirq", q, " "); for (i = 1; i <= 4; i++) out(c "." q[i] "_percent", sprintf("%.1f", 100 * d[c "." q[i]] / all))}
+			out("seconds", s); out("cpu_percent", sprintf("%.1f", b / (n ? n : 1))); out("peak_mbit", peak)
+			for (k in d) if (k ~ /^net\./ && k !~ /^net\.lo\./) {m = d[k] * 8e-6 / s; if (m >= 1) out(k "_mbit", sprintf("%.1f", m))
+				if (k ~ /\.rx$/ && m > rx) rx = m; if (k ~ /\.tx$/ && m > tx) tx = m}
+			out("load_mbit", sprintf("%.1f", rx > tx ? rx : tx))
+			if (rx > 20 || tx > 20) out("cpu_per_100mbit", sprintf("%.1f", 100 * b / (n ? n : 1) / (rx > tx ? rx : tx)))
+			for (k in d) {if (k ~ /^(irq|soft)\./ && d[k] / s >= 20) out(k "_per_s", sprintf("%.0f", d[k] / s)); if (k ~ /^drop\./ && d[k]) out(k, d[k])}
+			out("forks_per_s", sprintf("%.1f", d["forks"] / s)); out("switches_per_s", sprintf("%.0f", d["switches"] / s))
+			h = d["pon.hw_tx_ok_pkts"]; if (h > 1000) out("upload_past_cpu_percent", sprintf("%.1f", 100 * (h - d["pon.xpon_tx_qdma_enq"] - d["pon.xpon_tx_oam"]) / h))
+			split("table_switches wdma_inplace destroy_inplace_ok busy_recovered type_mismatch fault", w, " ")
+			for (i = 1; i <= 6; i++) if ("ppe." w[i] in now) out("ppe_" w[i], w[i] == "fault" ? now["ppe." w[i]] : d["ppe." w[i]])
+			split("bound bound_gpon_upstream bound_gpon_downstream bound_wifi_upstream", w, " "); for (i = 1; i <= 4; i++) if ("ppe." w[i] in now) out("ppe_now_" w[i], now["ppe." w[i]])
+			for (k in d) if (k ~ /^lan\.rx_dsa/) out(substr(k, 5), now[k])
+			if (temp > 0) out("temp_c", sprintf("%.0f", temp > 1000 ? temp / 1000 : temp))
+		}' $W/$1.a $W/$1.b | sort
+	[ ! -s $W/$1.ping ] || awk -v P="$1" -F'[ =/]+' '/packet loss/ {for (i = 1; i <= NF; i++) if ($i ~ /%/) print P ".ping_loss", $i}
+		/min\/avg\/max/ {for (i = 1; i <= NF; i++) if ($i ~ /^[0-9.]+$/) {print P ".ping_avg_ms", $(i + 1); print P ".ping_max_ms", $(i + 2); exit}}' $W/$1.ping
+}
+
+run() {
+	good "$1"; name=$1 sec=${2:-30} PING=$3
+	case "$sec" in ''|*[!0-9]*) usage ;; esac
+	[ "$sec" -ge 10 ] && [ "$sec" -le 3600 ] || { echo "SECONDS must be 10 to 3600" >&2; exit 2; }
+	W=$(mktemp -d /tmp/gwb.XXXXXX) || exit 1; trap 'rm -rf "$W"' EXIT; trap 'exit 130' INT TERM
+	F=$OUT/gw-bench-$name.txt
+	{ echo "kernel $(uname -r)"; for k in hw_offload gpon_dir wifi_cpu wifi_up wed; do f=$S/module/airoha_eth/parameters/en7523_$k; [ ! -r $f ] || echo "set.$k $(cat $f)"; done
+	f=$S/module/mt7915e/parameters/npu_enable; [ ! -r $f ] || echo "set.npu $(cat $f)"; } > $W/out
+	echo "rest, 10 s: nobody uses the line now"; phase rest 10 >> $W/out
+	echo ">>> START THE SPEED TEST NOW, $sec s"; phase load "$sec" >> $W/out
+	cp $W/out "$F" && cat "$F" && echo "DONE: $F"
+}
+
+compare() {
+	[ $# -ge 2 ] || usage
+	l=; for n in "$@"; do good "$n"; [ -r "$OUT/gw-bench-$n.txt" ] || { echo "no run named $n" >&2; exit 1; }; l="$l $OUT/gw-bench-$n.txt"; done
+	# shellcheck disable=SC2086 # the names were checked
+	awk '
+		FNR == 1 {f++; n = FILENAME; sub(/.*gw-bench-/, "", n); sub(/\.txt$/, "", n); h[f] = n}
+		$1 == "kernel" || $1 ~ /^set\./ || $1 ~ /^(rest|load)\.(cpu_percent|cpu_per_100mbit|load_mbit|peak_mbit|ping_|forks|switches|upload_past|temp_c|ppe_table|ppe_fault|cpu[0-9]+\.softirq)/ {
+			if (!($1 in seen)) {seen[$1] = 1; o[++m] = $1} v[$1, f] = $2}
+		END {
+			printf "%-32s", ""; for (i = 1; i <= f; i++) printf "%14s", h[i]; print ""
+			for (j = 1; j <= m; j++) {printf "%-32s", o[j]; for (i = 1; i <= f; i++) printf "%14s", ((o[j], i) in v) ? v[o[j], i] : "-"; print ""}
+			for (i = 1; i <= f; i++) {x = v["load.load_mbit", i] + 0; if (i == 1 || x < lo) lo = x; if (x > hi) hi = x}
+			if (lo < 20) print "NOT COMPARABLE: a run had hardly any load"
+			else if (hi > 1.1 * lo) print "The loads differ by more than 10 %: compare cpu_per_100mbit, not cpu_percent"
+			print "One run each proves nothing. Three of each, A B B A, and the spread of A decides."
+		}' $l
+}
+
+c=$1; [ $# -gt 0 ] && shift
+case "$c" in run) run "$@" ;; compare) compare "$@" ;; *) usage ;; esac
