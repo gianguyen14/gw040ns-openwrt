@@ -316,3 +316,27 @@ the built kernel tree, `unb_l2b` latch unit test, `gw040ns-accel` reload-dedup t
 checks) and QEMU HIL 6/6 (`validate`, `ipv6`, `down`, `gpon`, `wifi`, `waccel` all `rc=0`).
 Note: in `test_accel_preflight.sh`, 4 `gw040ns-wifi-check` mock assertions read the host Linux `dmesg` (1 unrelated host
 kernel error line), returning `RESULT: FAIL` in that host environment.
+
+#### Live GW040-NS Verification (`v1.3.1-dp5.5-gw040ns`, `VERIFIED-SILICON`)
+
+1. **Double-wipe & idempotency verified on silicon:**
+   - Before `set wifi_up off`: `table_switches 5`, `quiesce_events 4`, `quiesce_block 4`.
+   - After `set wifi_up off` (`1 -> 0`) + second `set wifi_up off` (`0 -> 0`): `table_switches 6` (**`+1` wipe only**:
+     `wiped table (1 bound)`), `quiesce_events 4 -> 4` (**`+0`**), `quiesce_block 4 -> 4` (**`+0`**).
+2. **Wi-Fi 5 GHz upload HW offload (`540 down / 333 up Mbps`):**
+   - `hw_tx_ok_pkts`: `233,332 -> 421,735` (**`+188,403`**, `+198.30 MiB`)
+   - `xpon_tx_qdma_enq`: `229,219 -> 232,230` (**`+3,011`**, `1.60%` via CPU)
+   - `xpon_tx_oam`: `399 -> 399` (`+0`)
+   - **HW bypass (`PPE1 -> GDM2/GPON`):** **`+185,392` packets (`98.40%`)**
+   - `bound`: `7 -> 185` (`upstream 3 -> 56`, `downstream 4 -> 129`, `bound_wifi_upstream 0 -> 30`),
+     `wifi_up_match 1 -> 89`, `wifi_up_commit_err 0`, `wifi_up_reject 0`, `fault 0`.
+   - Stability under load: `table_switches 8 -> 8` (`+0`), `quiesce_events 6 -> 6` (`+0`).
+3. **`wifi_diag_unb_l2b` latch verified + real type-mismatch bug found:**
+   - `wifi_diag_unb_l2b` froze the first `ty=2` (`L2B`) hit on `phy2-ap1` (`sw=0x2790`, `n=3 -> 6 -> 18`) without being
+     overwritten by `wifi_diag_unb_other` (`ty=1`, `sw=0x3ac6`, `n=11`) or `wifi_diag_unb_5t` (`ty=0`, `sw=0x3c6e`, `n=89`).
+   - `sw=0x2790` matched `hw_nat.ko::FoeHashFun(L2B)` with `dram_xor = 0x0000` (destination MAC belongs to a secondary
+     router on `br-lan`, not `FE_LAN_MAC`).
+   - Before the speedtest, `wifi_diag_unb_5t n=1` captured that exact `ty=2` (`sw=0x2790`) slot being committed for a
+     pending `IPv4 5T` flow (`e != NULL`): `airoha_ppe_foe_insert_entry()` does not check that the hardware `UNBIND`
+     slot's packet type matches `e->data`'s packet type, allowing a `5T` flow to be written into a dead `L2B` bucket.
+   - Follow-up candidate (`dp5.6`): add a `hw_type == sw_type` guard in `airoha_ppe_foe_insert_entry()` on EN7523.
