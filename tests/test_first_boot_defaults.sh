@@ -67,11 +67,16 @@ what="new system"; base; run
 for l in system.@system[0].{hostname=GW040-NS,timezone=ICT-7} omci.main.olt_profile{=generic,_force=unspecified} \
 	firewall.@defaults[0].flow_offloading{=1,_hw=0} network.globals.packet_steering=1 \
 	firewall.web_not_from_wan{=rule,.src=wan,.target=REJECT} \
-	network.gpon_wan_dev{=device,.name=eth1,.macaddr=02:00:00:00:00:10} wireless.default_radio0.macaddr=02:00:00:00:00:10+1; do has "$l"; done
+	network.gpon_wan_dev{=device,.name=eth1,.macaddr=02:00:00:00:00:10} network.lan_conduit_dev{=device,.name=eth0,.macaddr=02:00:00:00:00:10} wireless.default_radio0.macaddr=02:00:00:00:00:10+1; do has "$l"; done
 no grep -q default_radio1 "$T/db"
 
 for kind in tgz tar; do
-	what="after sysupgrade ($kind)"; user; cp "$T/db" "$T/want"; archive "system omci firewall network wireless" $kind; run
+	what="after sysupgrade ($kind)"; user
+	# eth0 needs the MAC of the board for HW NAT: given to a system from before that, kept if the user has one
+	C="network.lan_conduit_dev=device network.lan_conduit_dev.name=eth0 network.lan_conduit_dev.macaddr="
+	[ $kind = tgz ] || printf '%s\n' ${C}02:cc:cc:cc:cc:cc >>"$T/db"
+	cp "$T/db" "$T/want"; [ $kind = tar ] || printf '%s\n' ${C}02:00:00:00:00:10 >>"$T/want"
+	archive "system omci firewall network wireless" $kind; run
 	sed -i 's/flow_offloading_hw=1/flow_offloading_hw=0/' "$T/want"	# must be asked for again
 	diff <(sort "$T/want") <(sort "$T/db") || { echo "[FAIL] $what: settings changed"; exit 1; }
 done

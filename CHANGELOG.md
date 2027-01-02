@@ -13,6 +13,7 @@ Nothing in this entry has run on a modem yet.
 - Services with their program on `/mnt/ext` start once it is mounted. Before, they came up too early and failed. The setting of `/mnt/ext` is kept over an upgrade.
 - The hardware acceleration page said that it is never persistent and that Wi-Fi is not included. Both were out of date.
 - Four checks of `test_accel_preflight.sh` read the kernel log of the computer they ran on. They have their own now, and one more case.
+- Two more checks of it waited 0.3 s for a reload of the Wi-Fi driver and failed on a busy computer. They wait for it now, up to 10 s. `test_first_boot_defaults.sh` did not know the MAC of eth0 that DP5 added; it now checks that it is set when missing and kept when the user has one.
 - docs/STOCK-COMPARISON.md: stock firmware and OpenWrt side by side, with what is not known.
 
 ## [v1.3.0] - 2027-01-01

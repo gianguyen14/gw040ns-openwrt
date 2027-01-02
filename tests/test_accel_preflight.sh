@@ -305,6 +305,8 @@ is() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "  ok   $1"; else fail=
 fw_now() { cat "$D/fw_staged" 2>/dev/null || cat "$D/fw_hw"; }
 off_now() { is "  switch and firewall are both off" "$(cat "$D/params/en7523_hw_offload") $(fw_now) $(cat "$D/fw_hw")" "0 0 0"; }
 gone() { for _ in $(seq 60); do [ -e "$D/run/watch" ] || break; sleep 0.1; done; sleep 0.3; }
+# two calls more than N: that comes after the watch file is gone, later on a busy computer
+reloaded() { for _ in $(seq 100); do [ "$(($(wc -l < "$D/calls") - n))" -lt 2 ] || { echo reloaded; return; }; sleep 0.1; done; }
 # the state read on hardware with v1.3.0-rc3
 silicon() { printf '%s\n' 'ready 1' 'engine 0' 'running 0' 'sw_path 1' 'quiesced 1' 'fault 1' 'fault_reason sram-port' 'last_stale 512' 'last_unreadable 0' 'bound 512' 'bound_gpon_upstream 0' 'flush_verify_fail 1' 'wipe_retry 2' 'flushed_entries 0'; }
 reset_dev; echeck "the write is accepted, the engine stays off" 1 "PPE not running"; off_now
@@ -415,7 +417,7 @@ n=$(wc -l < "$D/calls")
 printf 'ready 1\nengine 0\nrunning 0\nsw_path 0\nquiesced 1\nfault 1\nfault_reason busy\nlast_stale 0\nlast_unreadable 0\nbound 0\nbound_gpon_upstream 0\nflush_verify_fail 1\n' > "$D/dbg"
 echo N > "$D/params/en7523_hw_offload"
 gone
-is "  PPE fault with force_to_cpu=0: Wi-Fi IS reloaded (fail-closed)" "$([ "$(($(wc -l < "$D/calls") - n))" -ge 2 ] && echo reloaded) $(cat "$D/params/en7523_wed")" "reloaded 0"
+is "  PPE fault with force_to_cpu=0: Wi-Fi IS reloaded (fail-closed)" "$(reloaded) $(cat "$D/params/en7523_wed")" "reloaded 0"
 # Negative control: PPE fault when NPU is dead MUST unload Wi-Fi
 knobs_dev; wifi_on 0 0; printf 'used 0\nrunning 1\ndead 0\n' > "$T/npu"
 run set wed on >/dev/null; run set wdma on >/dev/null; run enable 60 >/dev/null; run keep >/dev/null
@@ -424,7 +426,7 @@ n=$(wc -l < "$D/calls")
 printf 'ready 1\nengine 0\nrunning 0\nsw_path 0\nquiesced 1\nfault 1\nfault_reason busy\nlast_stale 0\nlast_unreadable 0\nbound 0\nbound_gpon_upstream 0\nflush_verify_fail 1\n' > "$D/dbg"
 echo N > "$D/params/en7523_hw_offload"
 gone
-is "  PPE fault with dead NPU: Wi-Fi IS reloaded" "$([ "$(($(wc -l < "$D/calls") - n))" -ge 2 ] && echo reloaded) $(cat "$D/params/en7523_wed")" "reloaded 0"
+is "  PPE fault with dead NPU: Wi-Fi IS reloaded" "$(reloaded) $(cat "$D/params/en7523_wed")" "reloaded 0"
 knobs_dev; wifi_on 0 0; printf 'running 1\ndead 1\n' > "$T/npu"; set +e; run set npu on >/dev/null; rc=$?; set -e
 is "  an NPU that dies: back to software at once" "$rc $(cat "$D/sysmod/mt7915e/parameters/npu_enable")" "1 N"
 
