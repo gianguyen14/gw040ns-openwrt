@@ -363,3 +363,24 @@ kernel error line), returning `RESULT: FAIL` in that host environment.
   `test_patch_series.sh` 117/117 with `--fuzz=0` round-trip on 48 patches / 21 files, `driver.inc` byte-identical to
   the built kernel tree, `test_secret_scan.sh`, `test_markdown_links.py`) and QEMU HIL 6/6 (`ipv6`, `validate`,
   `down`, `gpon`, `wifi`, `waccel` all `rc=0`).
+
+#### Live GW040-NS Verification (`v1.3.1-dp5.6-gw040ns`, `VERIFIED-SILICON`)
+
+At >52 min uptime (`3,167 s`, `wifi_up on`, `force_to_cpu = 0`):
+- **`type_mismatch = 25`:** `954-10` actively caught and refused 25 attempts to commit an `IPv4 5T` flow into a
+  mismatched `STATE_UNBIND` slot (`L2B`).
+- **`wifi_diag_unb_5t` (`n=863`) clean:** `sw=0x2ec8`, `st=1`, `ty=0`, `rw=1`, `dev=phy3-ap0`,
+  `w12=00000000,00000000,00000000`.
+- **`wifi_diag_unb_l2b` (`n=191`) clean:** `sw=0x2c00`, `st=1`, `ty=2`, `rw=1`, `dev=phy3-ap0`, `len=86` (IPv6 `86dd`
+  L2 bridge traffic between two local clients, not `FE_LAN_MAC`), `w12=00000000,00000000,00000000`.
+- **`wifi_diag_unb_other` (`n=297`):** `sw=0x1e78`, `st=1`, `ty=4` (IPv6 link-local `fe80::...`).
+- **Stability & health:** `running 1`, `fault 0`, `fault_reason none`, `busy_recovered 0`, `busy_wait_max_ms 0`,
+  `destroy_inplace_ok 1,737` (`bounce 0`, `overflow 0`), `destroy_not_bound 633`, `quiesce_destroy 0`,
+  `quiesce_block 2`, `quiesce_wdma 10`, `table_switches 8` (the last five wipes at `3,116–3,167 s` were driven by
+  `quiesce_wdma` station events, not destroys or firewall reloads), `wifi_up_commit_err 0`, `wifi_up_reject 0`,
+  `omcictl state: 5`, `agent-operational: 1`, `bosa-alarms: 0`.
+- **Cumulative upstream bypass since boot:** `hw_tx_ok_pkts 1,120,377` (`638,661,321 B`),
+  `xpon_tx_qdma_enq 492,118`, `xpon_tx_oam 402` → **`627,857` packets (`56.04%`)** bypassed CPU (cumulative figure
+  includes earlier intervals before `wifi_up` was turned on).
+- Note: `xpon_tx_bql_stop 4,769` and `xpon_tx_ring_high_watermark 352` are cumulative since boot; an isolated speedtest
+  delta can verify peak queue pressure if desired.
