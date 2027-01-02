@@ -21,7 +21,8 @@ FE, Q = 0x1fb50000, (0x1fb54000, 0x1fb56000)
 REGS = {"fc%d%d" % (i, j): FE + 0x1b0 + i * 0x2000 + j * 4 for i in (0, 1) for j in range(4)}
 REGS.update({"cngst%d" % i: Q[i] + 0x10a0 for i in (0, 1)}, shaper=FE + 0x548, gdm1=FE + 0x500, gdm2=FE + 0x1500,
             glo0=Q[0] + 4, glo1=Q[1] + 4, ppe=FE + 0xe00)
-WANT = {"txfc": {"fc%d%d" % (i, j) for i in (0, 1) for j in range(4)} | {"cngst0", "cngst1"}, "pace": {"shaper"}, "coalesce": set(), "lro": set()}
+# txfc is for the LAN side only (954-02): on the GPON side T-CONT n has queue n from the reset on, and must drop
+WANT = {"txfc": {"fc0%d" % j for j in range(4)} | {"cngst0"}, "pace": {"shaper"}, "coalesce": set(), "lro": set()}
 
 
 def ok(c, w):
@@ -52,7 +53,8 @@ try:
         ok(diff(x, y) == WANT[n], "%s changes %s" % (n, ", ".join(sorted(diff(x, y))) or "none of these registers"))
         traffic(n + " on")
     y = regs()
-    ok(all(y["fc0%d" % j] == 0x00200020 and y["fc1%d" % j] == 0x00400040 for j in range(4)) and not (y["cngst0"] | y["cngst1"]) >> 30, "txfc: every channel waits for the queue it sends to")
+    ok(all(y["fc0%d" % j] == 0x00200020 and y["fc1%d" % j] == first["fc1%d" % j] for j in range(4)) and not y["cngst0"] >> 30 and y["cngst1"] == first["cngst1"],
+       "txfc: every LAN channel waits for the queue it sends to, GPON is left alone")
     ok(y["shaper"] == 0x8009c402, "pace: 2500 bytes in 20 us")
     x = regs(); g.sh("%s gw040ns-accel set txfc on; %s gw040ns-accel set pace on" % (ENV, ENV)); ok(not diff(x, regs()), "on again changes nothing")
     t = g.sh(ENV + " gw040ns-accel disable; echo RC=$?"); ok("RC=0" in t, "disable" + ("" if "RC=0" in t else ": " + t[-300:]))
