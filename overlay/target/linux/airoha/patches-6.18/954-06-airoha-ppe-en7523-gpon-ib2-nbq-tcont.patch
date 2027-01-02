@@ -1,0 +1,63 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] net: airoha: ppe: EN7523: program IB2_NBQ with GPON T-CONT
+
+On EN7523, GDM2 (PSE port 2) has 32 output queues corresponding to GPON
+T-CONTs (queue N = T-CONT N). While the CPU TX path already programs
+QDMA_ETH_TXMSG_NBOQ_MASK = xpon->tcont, airoha_ppe_foe_entry_prepare()
+and airoha_ppe_en7523_validate_bind() only populated AIROHA_FOE_CHANNEL
+in FOE data and left AIROHA_FOE_IB2_NBQ at 0.
+
+Disassembly of the stock EN7523 xpon.ko (gwan_prepare_tx_message) and
+hw_nat.ko (PpeSetPortInfo, HIR 10/12) confirms both IPv4 and IPv6 GPON
+egress entries must write the T-CONT index into ib2[4:0]
+(AIROHA_FOE_IB2_NBQ) as well as FOE channel.
+
+Live GW040-NS verification with v1.3.1-dp5.1 confirmed the consequence:
+all bound GPON upstream flows (LAN and Wi-Fi) carried ib2=0x0003e240
+(NBQ=0 instead of T-CONT 1), hw_tx_ok_pkts equalled CPU QDMA1 enqueue
+plus OAM to the exact packet (zero PPE1->GDM2 packets exited GDM2), and
+packets forwarded by PPE1 into ungranted GDM2 OQ 0 stayed trapped in the
+1280-page PSE shared pool, causing persistent QDMA1/WED backpressure
+until reboot.
+
+Set AIROHA_FOE_IB2_NBQ = xi.tcont in airoha_ppe_foe_entry_prepare() and
+revalidate/update AIROHA_FOE_IB2_NBQ in airoha_ppe_en7523_validate_bind().
+
+Not verified on hardware yet.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1151,7 +1151,9 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
+ 
+ 				qdata |= FIELD_PREP(AIROHA_FOE_CHANNEL, xi.tcont) |
+ 					 FIELD_PREP(AIROHA_FOE_QID, xi.queue);
+-				val |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT,
++				val |= FIELD_PREP(AIROHA_FOE_IB2_NBQ,
++						  xi.tcont) |
++				       FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT,
+ 						  FE_PSE_PORT_GDM2) |
+ 				       FIELD_PREP(AIROHA_FOE_IB2_DSCP, dsfield) |
+ 				       AIROHA_FOE_IB2_PSE_QOS;
+@@ -1698,7 +1700,7 @@ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
+ 	struct airoha_xpon_tx_info xi = {};
+ 	struct airoha_foe_mac_info_common *l2;
+ 	struct airoha_gdm_dev *xdev;
+-	u32 *ib2, *data, ndata, ring, wcid;
++	u32 *ib2, *data, ndata, nib2, ring, wcid;
+ 	bool vlan_valid;
+ 	int err;
+ 
+@@ -1747,8 +1749,11 @@ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
+ 	ndata = (*data & ~(AIROHA_FOE_CHANNEL | AIROHA_FOE_QID)) |
+ 		FIELD_PREP(AIROHA_FOE_CHANNEL, xi.tcont) |
+ 		FIELD_PREP(AIROHA_FOE_QID, xi.queue);
+-	if (ndata != *data || l2->etype != xi.gem_port_id) {
++	nib2 = (*ib2 & ~AIROHA_FOE_IB2_NBQ) |
++	       FIELD_PREP(AIROHA_FOE_IB2_NBQ, xi.tcont);
++	if (ndata != *data || nib2 != *ib2 || l2->etype != xi.gem_port_id) {
+ 		*data = ndata;
++		*ib2 = nib2;
+ 		l2->etype = xi.gem_port_id;
+ 		atomic64_inc(&ppe->en7523_stats.gpon_revalidate_update);
+ 		/* Never rewrite the GEM/T-CONT of a live hardware binding in

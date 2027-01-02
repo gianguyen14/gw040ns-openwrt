@@ -138,7 +138,7 @@ void dev_kfree_skb_any(struct sk_buff *s)
 
 /* ---- the Wi-Fi driver ---- */
 static int got[2], got_len, bad_data, deaths, polls;
-static void w_rx(void *priv, int band, struct sk_buff *s)
+static void w_rx(void *priv, int band, struct sk_buff *s, u32 info)
 {
 	got[band]++; got_len = s->len;
 	for (u32 i = 0; i < s->len; i++) bad_data |= s->data[i] != (u8)(i * 7 + s->len);

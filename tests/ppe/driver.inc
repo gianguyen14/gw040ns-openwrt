@@ -1205,7 +1205,7 @@ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
 	struct airoha_xpon_tx_info xi = {};
 	struct airoha_foe_mac_info_common *l2;
 	struct airoha_gdm_dev *xdev;
-	u32 *ib2, *data, ndata, ring, wcid;
+	u32 *ib2, *data, ndata, nib2, ring, wcid;
 	bool vlan_valid;
 	int err;
 
@@ -1254,8 +1254,11 @@ static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
 	ndata = (*data & ~(AIROHA_FOE_CHANNEL | AIROHA_FOE_QID)) |
 		FIELD_PREP(AIROHA_FOE_CHANNEL, xi.tcont) |
 		FIELD_PREP(AIROHA_FOE_QID, xi.queue);
-	if (ndata != *data || l2->etype != xi.gem_port_id) {
+	nib2 = (*ib2 & ~AIROHA_FOE_IB2_NBQ) |
+	       FIELD_PREP(AIROHA_FOE_IB2_NBQ, xi.tcont);
+	if (ndata != *data || nib2 != *ib2 || l2->etype != xi.gem_port_id) {
 		*data = ndata;
+		*ib2 = nib2;
 		l2->etype = xi.gem_port_id;
 		atomic64_inc(&ppe->en7523_stats.gpon_revalidate_update);
 		/* Never rewrite the GEM/T-CONT of a live hardware binding in

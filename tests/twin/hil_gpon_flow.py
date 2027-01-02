@@ -223,6 +223,10 @@ def main():
             ok(hf.csum(ip[:20]) == 0 and ip[8] == cpu[26 + 8] == 63, "IP header")
             ok(hf.csum(ip[12:20] + struct.pack("!BBH", 0, 17, len(ip) - 20) + ip[20:]) == 0, "UDP checksum")
             ok(s[0][0] >> 16 == 257, "GEM %d" % (s[0][0] >> 16))
+            bind_line = g.sh("grep 'etype=0101' /sys/kernel/debug/ppe/bind | head -n 1")
+            m_ib2 = re.search(r"ib2=([0-9a-fA-F]{8})", bind_line)
+            ok(bool(m_ib2) and (int(m_ib2.group(1), 16) & 0x1f) == 1,
+               "GPON upstream IB2_NBQ must equal T-CONT 1, got: %s" % bind_line.strip())
             h = g.hits()
             ok(all(all(shot(i)) for i in range(30)), "answers missing on the bound flow")
             ok(g.hits() - h == 30, "%d of 30 upstream packets through the PPE (downstream must not be)" % (g.hits() - h))

@@ -91,6 +91,10 @@ try:
     ok(par("en7523_offload", 15) and par("en7523_gpon_dir", 3), "switched on"); g.sh(ft)
     s = bound(); ok(s, "bound both ways")
     if s:
+        bind_line = g.sh("grep 'etype=0101' /sys/kernel/debug/ppe/bind | head -n 1")
+        m_ib2 = re.search(r"ib2=([0-9a-fA-F]{8})", bind_line)
+        ok(bool(m_ib2) and (int(m_ib2.group(1), 16) & 0x1f) == 1,
+           "IPv6 GPON upstream IB2_NBQ must equal T-CONT 1, got: %s" % bind_line.strip())
         s = shot(7)
         for k, w in enumerate(("up", "down")):
             ok(s and s[k] == cpu[k], "%s: the same frame as over the CPU path%s" % (w, "" if s and s[k] == cpu[k] else ": %s / %s" % (s and s[k].hex(), cpu[k].hex())))

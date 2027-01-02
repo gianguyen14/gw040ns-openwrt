@@ -1029,11 +1029,29 @@ static void t_gpon(void)
 	CHECK(bind(e, SLOT));
 	CHECK(((struct airoha_foe_entry *)hw(SLOT))->ipv4.l2.common.etype == 257);
 	CHECK(FIELD_GET(AIROHA_FOE_CHANNEL, ((struct airoha_foe_entry *)hw(SLOT))->ipv4.data) == 1);
+#ifdef EN7523_PPE_INV_SLOTS
+	/* 954-06: EN7523 GDM2 output queue (NBQ) must match T-CONT, not 0 */
+	CHECK(FIELD_GET(AIROHA_FOE_IB2_NBQ, ((struct airoha_foe_entry *)hw(SLOT))->ipv4.ib2) == 1);
+#endif
 	pass(1100);
 	CHECK(!ppe->en7523_fault);
-	wipe();			/* OMCI gives another GEM port */
+	wipe();			/* OMCI gives another GEM port and T-CONT */
 	gpon_service.gem_port_id = 300;
+#ifdef EN7523_PPE_INV_SLOTS
+	gpon_service.tcont = 3;
+#endif
 	CHECK(bind(e, SLOT) && ((struct airoha_foe_entry *)hw(SLOT))->ipv4.l2.common.etype == 300);
+#ifdef EN7523_PPE_INV_SLOTS
+	CHECK(FIELD_GET(AIROHA_FOE_CHANNEL, ((struct airoha_foe_entry *)hw(SLOT))->ipv4.data) == 3);
+	CHECK(FIELD_GET(AIROHA_FOE_IB2_NBQ, ((struct airoha_foe_entry *)hw(SLOT))->ipv4.ib2) == 3);
+	/* Revalidating a live bind whose NBQ drifted must quiesce rather than rewrite in place */
+	e->data.ipv4.ib2 &= ~AIROHA_FOE_IB2_NBQ;
+	spin_lock_bh(&ppe_lock);
+	CHECK(airoha_ppe_foe_commit_entry(ppe, &e->data, SLOT, false) == -EAGAIN && ppe->en7523_quiesced);
+	spin_unlock_bh(&ppe_lock);
+	wipe();
+	CHECK(bind(e, SLOT) && FIELD_GET(AIROHA_FOE_IB2_NBQ, ((struct airoha_foe_entry *)hw(SLOT))->ipv4.ib2) == 3);
+#endif
 	pass(1100);
 	CHECK(!ppe->en7523_fault);
 }

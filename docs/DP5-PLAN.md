@@ -175,3 +175,25 @@ Implemented in `954-04-airoha-ppe-en7523-reduce-wipes-and-busy-grace.patch` and 
   (binding in `ingress_match()` still requires `skb->dev->ieee80211_ptr` from `mt7915_npu_check_ppe()`), and add
   read-only counters (`wifi_up_from_br`, `wifi_up_match`, `wifi_up_commit_err`, `ingress_reject_br`, plus
   `bandX_foe_valid`, `bandX_crsn_hit`, `bandX_info_last`, `bandX_info_sample` in `airoha_npu/status`).
+
+## DP5.2: Fix GPON upstream `IB2_NBQ` (`954-06`)
+
+Live GW040-NS testing of `v1.3.1-dp5.1` (`57f28a2`, first build where Wi-Fi upload flows actually bound in PPE1)
+exposed a latent GPON upstream bug present since `950-40` (`VERIFIED-SILICON` + `VERIFIED-STOCK-RE`):
+- `954-05` worked as intended: `wifi_up_prepared 1307`, `wifi_up_from_br 1289`, `wifi_up_match 52`, `wifi_up_commit_err 0`,
+  `ingress_reject 0`, `band1_foe_valid 54100`, `band1_crsn_hit 54100`.
+- However, every bound GPON upstream entry in `/sys/kernel/debug/ppe/bind` (both LAN and Wi-Fi) carried
+  `ib2=0003e240` (`pse_port=2 GDM2`, `pse_qos=1`, **`nbq=0`**) while Internet VLAN 226 uses **T-CONT 1** (`data=007f0800`).
+- `ethtool -S eth1` proved zero PPE1-forwarded packets exited GDM2:
+  `hw_tx_ok_pkts (237,082) == xpon_tx_qdma_enq (236,682) + xpon_tx_oam (400)`.
+- Stock binary verification (`xpon.ko::gwan_prepare_tx_message` and `hw_nat.ko::PpeSetPortInfo` for EN7523 HIR 10/12)
+  confirmed EN7523 requires writing `tcont` into **both** `AIROHA_FOE_CHANNEL` and **`AIROHA_FOE_IB2_NBQ`** (`ib2[4:0]`)
+  for IPv4 and IPv6 GPON egress (matching CPU TX `QDMA_ETH_TXMSG_NBOQ_MASK = xpon->tcont`).
+- Because GDM2 has 32 PSE output queues (`OQ N = T-CONT N`) and T-CONT 0 has no OLT upstream grant, packets forwarded
+  by PPE1 with `NBQ=0` sat trapped in PSE GDM2 OQ 0 (shared 1280-page pool, `REG_PSE_SHARE_USED_THD=0x01e001f4`),
+  causing upload to drop to 23.6 Mbps, download loaded ping to spike to 310 ms, and `xpon_tx_ring_high_watermark=358` /
+  `xpon_tx_bql_stop=734` to persist even after `gw040ns-accel set wifi_up off` until reboot.
+- Fix (`954-06`): set `FIELD_PREP(AIROHA_FOE_IB2_NBQ, xi.tcont)` in `airoha_ppe_foe_entry_prepare()` and revalidate /
+  update `AIROHA_FOE_IB2_NBQ` in `airoha_ppe_en7523_validate_bind()`.
+- Status: `VERIFIED-STOCK-RE` / `SOURCE-VERIFIED` / `MODEL-TESTED`. Needs silicon test on rebooted modem (reboot clears
+  any PSE GDM2 OQ 0 pages stuck from `dp5.1`).
