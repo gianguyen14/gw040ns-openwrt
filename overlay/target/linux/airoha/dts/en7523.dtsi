@@ -223,4 +223,30 @@
 			spi-rx-bus-width = <2>;
 		};
 	};
+
+	/*
+	 * Stock G040E5 DTS (crypto_k@1fb70000, IRQ 0x2c) matches the upstream
+	 * Inside Secure SafeXcel EIP-93v2 binding. Keep disabled until read-only
+	 * silicon probe confirms PE_REVISION (0x1fc == 0x5d), PE_OPTION_0/1
+	 * (0x1f8/0x1f4), endianness (0x1cc), and ring offset handling (0x88).
+	 */
+	crypto: crypto@1fb70000 {
+		compatible = "inside-secure,safexcel-eip93ies";
+		reg = <0x1fb70000 0x1000>;
+		interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+
+	/*
+	 * Stock G040E5 DTS (trng@1faa1000, IRQ 0x23) uses the same register
+	 * block offsets (0x800..0x828) as airoha-trng.c. Keep disabled until
+	 * silicon verifies startup health-test IRQ behavior (airoha-trng.c
+	 * waits on completion after clearing SW_RST at 0x808).
+	 */
+	trng: rng@1faa1000 {
+		compatible = "airoha,en7581-trng";
+		reg = <0x1faa1000 0xc04>;
+		interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
 };

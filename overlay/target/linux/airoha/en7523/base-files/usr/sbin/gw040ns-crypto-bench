@@ -1,0 +1,118 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Read-only crypto/SIMD/HWRNG inspection, KAT sanity check, and benchmark for GW040-NS.
+# Zero MMIO writes, zero module loading unless --tcrypt is explicitly passed.
+
+set -eu
+
+RUN_BENCH=1
+RUN_TCRYPT=0
+SEC=3
+
+usage() {
+	cat <<'EOF'
+Usage: gw040ns-crypto-bench [--info-only] [--tcrypt] [--seconds N]
+  --info-only   Print CPU features, /proc/crypto, DT crypto/TRNG status, HWRNG, thermal
+  --tcrypt      Also run kernel crypto self-test/bench via tcrypt (requires kmod-crypto-test)
+  --seconds N   Seconds per OpenSSL speed test (default: 3)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--info-only) RUN_BENCH=0; shift ;;
+		--tcrypt) RUN_TCRYPT=1; shift ;;
+		--seconds) SEC="${2:?missing seconds}"; shift 2 ;;
+		-h|--help) usage; exit 0 ;;
+		*) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
+	esac
+done
+
+echo "=== System ==="
+uname -a
+uptime
+grep -m1 -E '^model name|^Hardware' /proc/cpuinfo || true
+grep -m1 '^CPU part' /proc/cpuinfo || true
+grep -m1 '^CPU revision' /proc/cpuinfo || true
+grep -m1 '^Features' /proc/cpuinfo || true
+
+echo "=== Device Tree crypto / TRNG status ==="
+for node in /sys/firmware/devicetree/base/crypto@1fb70000 /sys/firmware/devicetree/base/rng@1faa1000; do
+	if [ -d "$node" ]; then
+		st=$(tr -d '\0' <"$node/status" 2>/dev/null || echo "okay(implicit)")
+		co=$(tr '\0' ',' <"$node/compatible" 2>/dev/null || echo "unknown")
+		echo "$(basename "$node"): status=$st compatible=${co%,}"
+	else
+		echo "$(basename "$node"): absent"
+	fi
+done
+
+echo "=== Hardware RNG ==="
+if [ -d /sys/class/misc/hw_random ]; then
+	echo "rng_available: $(cat /sys/class/misc/hw_random/rng_available 2>/dev/null || echo err)"
+	echo "rng_current  : $(cat /sys/class/misc/hw_random/rng_current 2>/dev/null || echo err)"
+else
+	echo "hw_random: absent"
+fi
+
+echo "=== Active kernel crypto drivers (selected) ==="
+awk '
+	/^name[ \t]*:/ { name=$3 }
+	/^driver[ \t]*:/ { drv=$3 }
+	/^priority[ \t]*:/ { prio=$3 }
+	/^selftest[ \t]*:/ {
+		st=$3
+		if (name ~ /^(aes|cbc\(aes\)|ctr\(aes\)|ecb\(aes\)|xts\(aes\)|gcm\(aes\)|ghash|chacha20|poly1305|xchacha20|sha1|sha256|sha512|blake2|authenc)/) {
+			printf "  %-28s %-28s prio=%-4s selftest=%s\n", name, drv, prio, st
+		}
+	}
+' /proc/crypto | sort
+
+echo "=== Thermal ==="
+for tz in /sys/class/thermal/thermal_zone*; do
+	[ -r "$tz/temp" ] || continue
+	t=$(cat "$tz/temp" 2>/dev/null || echo n/a)
+	ty=$(cat "$tz/type" 2>/dev/null || echo unknown)
+	echo "  $(basename "$tz") ($ty): ${t} mC"
+done
+
+if [ "$RUN_BENCH" -eq 0 ]; then
+	exit 0
+fi
+
+echo "=== OpenSSL KAT sanity check ==="
+if command -v openssl >/dev/null 2>&1; then
+	openssl version
+	# FIPS 180-4 SHA-256("abc")
+	got=$(printf 'abc' | openssl dgst -sha256 -r | awk '{print $1}')
+	exp="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	[ "$got" = "$exp" ] && echo "  SHA-256 KAT: PASS" || { echo "  SHA-256 KAT: FAIL ($got != $exp)" >&2; exit 1; }
+	# NIST SP 800-38A F.2.1 AES-128-CBC (1 block, no padding)
+	got=$(printf '\x6b\xc1\xbe\xe2\x2e\x40\x9f\x96\xe9\x3d\x7e\x11\x73\x93\x17\x2a' | \
+		openssl enc -aes-128-cbc -K 2b7e151628aed2a6abf7158809cf4f3c \
+		-iv 000102030405060708090a0b0c0d0e0f -nopad | \
+		hexdump -v -e '/1 "%02x"')
+	exp="7649abac8119b246cee98e9b12e9197d"
+	[ "$got" = "$exp" ] && echo "  AES-128-CBC KAT: PASS" || { echo "  AES-128-CBC KAT: FAIL ($got != $exp)" >&2; exit 1; }
+
+	echo "=== OpenSSL speed (single core, ${SEC}s) ==="
+	for alg in aes-128-cbc aes-256-cbc aes-256-gcm chacha20-poly1305 sha256; do
+		openssl speed -evp "$alg" -seconds "$SEC" -bytes 1024 2>&1 | tail -n 2
+	done
+	echo "=== OpenSSL speed (2 cores, ${SEC}s) ==="
+	for alg in aes-128-cbc chacha20-poly1305 sha256; do
+		openssl speed -multi 2 -evp "$alg" -seconds "$SEC" -bytes 1024 2>&1 | tail -n 2
+	done
+else
+	echo "openssl not installed; skipping userspace KAT/benchmark"
+fi
+
+if [ "$RUN_TCRYPT" -eq 1 ]; then
+	echo "=== Kernel tcrypt ==="
+	if modinfo tcrypt >/dev/null 2>&1; then
+		modprobe tcrypt mode=200 || true
+		dmesg | grep -E 'tcrypt|testing speed' | tail -n 20 || true
+	else
+		echo "tcrypt module not installed"
+	fi
+fi
