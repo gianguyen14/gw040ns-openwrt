@@ -532,7 +532,7 @@ struct airoha_ppe {
 		u32 orig_dip;
 		u32 orig_ports;
 		char dev[16];
-	} en7523_wifi_diag[4];
+	} en7523_wifi_diag[5];
 
 	struct dentry *debugfs_dir;
 };

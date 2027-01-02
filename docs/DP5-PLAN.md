@@ -294,3 +294,25 @@ Wi-Fi 5 GHz upload hardware offload (`MT7916 -> NPU -> QDMA0 TX ring 6 -> PPE1 -
      soak testing and repeated `off -> on` toggles confirm zero `ty=2` (`L2B`) recurrence.
   2. Avoid the redundant double-wipe on `gw040ns-accel set wifi_up off` / `flow_block_released()` when `0` entries are
      bound.
+
+### Dedup Wi-Fi parameter wipes & latched `unb_l2b` diagnostic (`954-09`, `SOURCE-VERIFIED` / `MODEL-TESTED`)
+
+Follow-up to `v1.3.1-dp5.4` live findings (`v1.3.1-dp5.5-gw040ns`):
+1. **Idempotent parameter setters (`954-09`):** `en7523_wifi_up_set()` and `en7523_wifi_cpu_set()` skip `sync_flush()`
+   when the requested value matches the current state (and `FORCE_TO_CPU` is already asserted for `wifi_up=0`).
+2. **Eliminate `wifi_up off` double-wipe (`954-09` + `gw040ns-accel`):**
+   - On `en7523_wifi_up` `1 -> 0`, after restoring `FORCE_TO_CPU=1`, `airoha_ppe_en7523_drop_ingress(AIROHA_FLOW_FROM_WIFI)`
+     unlinks Wi-Fi flows from `ppe->flows` before `sync_flush()`.
+   - `gw040ns-accel do_set()` checks actual parameter state (`was`) before reloading `fw4`, skips reload when unchanged,
+     and skips the duplicate `fw4 reload` after `wifi off` / `wifi_up off` (direct sysfs writes still flush in-kernel).
+3. **Latched `wifi_diag_unb_l2b` slot (`954-09`):** dedicated slot 4 (`en7523_wifi_diag[5]`) captures and freezes the
+   first `UNBIND` `PPE_PKT_TYPE_BRIDGE` (`ty=2`) entry (incrementing `n=` on repeat hits) so subsequent `ty=1` or `ty=4`
+   packets in `wifi_diag_unb_other` can never overwrite it if `L2B ^ 0x0294` ever recurs.
+
+`en7523_wifi_up` remains off by default; all `BUSY` and fail-closed guards are unchanged.
+Verified offline (`test_ppe_gate_source.sh` ASan/UBSan + 600 fuzz + negative controls `rc3`/`test2`,
+`test_patch_series.sh` 116/116 with `--fuzz=0` round-trip on 47 patches / 21 files, `driver.inc` byte-identical to
+the built kernel tree, `unb_l2b` latch unit test, `gw040ns-accel` reload-dedup test, NPU/WED/GPON/shell/secret/MD/DT
+checks) and QEMU HIL 6/6 (`validate`, `ipv6`, `down`, `gpon`, `wifi`, `waccel` all `rc=0`).
+Note: in `test_accel_preflight.sh`, 4 `gw040ns-wifi-check` mock assertions read the host Linux `dmesg` (1 unrelated host
+kernel error line), returning `RESULT: FAIL` in that host environment.

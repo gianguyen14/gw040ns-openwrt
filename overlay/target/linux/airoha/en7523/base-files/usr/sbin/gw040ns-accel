@@ -257,6 +257,14 @@ do_set() {
 		[ "$v" = 0 ] || is_set npu || npu_running || { echo "'set npu on' first" >&2; return 1; } ;;
 	esac
 	mkdir -p "$RUN" || return 1
+	was=0
+	case "$name" in
+	downstream) [ "$(rparam en7523_gpon_dir)" = 3 ] && was=1 ;;
+	wifi) [ "$(rparam en7523_wifi_cpu)" = 1 ] && was=1 ;;
+	wifi_up) [ "$(rparam en7523_wifi_up)" = 1 ] && was=1 ;;
+	wdma) [ "$(rparam en7523_wed)" = 2 ] && was=1 ;;
+	*) is_set "$name" && was=1 ;;
+	esac
 	# first the way back
 	if [ "$v" = 1 ] && [ ! -e "$RUN/watch" ]; then
 		start_watch 180 || { log "set refused: the watcher does not run"; return 1; }
@@ -293,8 +301,14 @@ do_set() {
 		rollback "set $name $2 failed${WHY:+: $WHY}"
 		return 1
 	fi
-	# a flow is set up once: the ones that are there would stay as they are
-	case "$name" in downstream|wifi|wifi_up|ipv6|wdma) [ ! -e "$RUN/ppe" ] || "$FWINIT" reload >/dev/null 2>&1 ;; esac
+	# a flow is set up once: reload only when the switch actually changed;
+	# wifi/wifi_up off already flushes (and drops Wi-Fi flows) in the kernel
+	if [ "$was" != "$v" ] && [ -e "$RUN/ppe" ]; then
+		case "$name" in
+		downstream|ipv6|wdma) "$FWINIT" reload >/dev/null 2>&1 ;;
+		wifi|wifi_up) [ "$v" = 0 ] || "$FWINIT" reload >/dev/null 2>&1 ;;
+		esac
+	fi
 	t=$(trial_left)
 	left="until reboot"
 	[ -z "$t" ] || left="$t s left, then software again"

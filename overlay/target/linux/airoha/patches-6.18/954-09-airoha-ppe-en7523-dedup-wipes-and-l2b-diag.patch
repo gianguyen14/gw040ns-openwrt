@@ -1,0 +1,169 @@
+From: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+Subject: [PATCH] net: airoha: ppe: dedup EN7523 Wi-Fi parameter wipes and latch L2B diag
+
+Live GW040-NS testing (v1.3.1-dp5.4) showed two remaining issues:
+1. Toggling en7523_wifi_up (and en7523_wifi_cpu) off performs a full
+   sync_flush() unconditionally even when already off, and leaves stale
+   AIROHA_FLOW_FROM_WIFI entries in ppe->flows so a subsequent firewall
+   reload triggers a second 0-bound wipe via flow_block_released().
+2. wifi_diag_unb_other shares slot 0 across ty=1, ty=4, and ty=2 (L2B),
+   allowing non-5T IPv4/IPv6 traffic to overwrite any captured L2B entry.
+
+Changes:
+- Make en7523_wifi_up_set() and en7523_wifi_cpu_set() idempotent (skip
+  sync_flush() when the setting and FORCE_TO_CPU state are unchanged).
+- On en7523_wifi_up 1 -> 0, unlink AIROHA_FLOW_FROM_WIFI entries from
+  ppe->flows after restoring FORCE_TO_CPU=1 and before sync_flush().
+- Add dedicated slot 4 (wifi_diag_unb_l2b) latched on the first UNBIND
+  PPE_PKT_TYPE_BRIDGE inspection so ty=1/ty=4 cannot overwrite it.
+
+No default-path changes; en7523_wifi_up remains off by default and all
+BUSY/fail-closed checks remain unchanged.
+
+Signed-off-by: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -1022,7 +1022,7 @@
+ 		u32 orig_dip;
+ 		u32 orig_ports;
+ 		char dev[16];
+-	} en7523_wifi_diag[4];
++	} en7523_wifi_diag[5];
+ 
+ 	struct dentry *debugfs_dir;
+ };
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -104,6 +104,7 @@
+  * behaves exactly like v1.2.0 (no PPE init, xPON tc offload refused).
+  */
+ static int airoha_ppe_en7523_sync_flush(void);
++static void airoha_ppe_en7523_drop_ingress(enum airoha_flow_ingress ingress);
+ static int airoha_ppe_en7523_engine_resume(void);
+ static int airoha_ppe_en7523_setup(struct airoha_eth *eth);
+ 
+@@ -811,7 +812,7 @@
+ 
+ static int en7523_wifi_cpu_set(const char *val, const struct kernel_param *kp)
+ {
+-	unsigned int v;
++	unsigned int v, old = READ_ONCE(en7523_wifi_cpu);
+ 	int err;
+ 
+ 	err = kstrtouint(val, 0, &v);
+@@ -819,6 +820,8 @@
+ 		return err;
+ 	if (v > 1)
+ 		return -EINVAL;
++	if (v == old)
++		return 0;
+ 
+ 	WRITE_ONCE(en7523_wifi_cpu, v);
+ 
+@@ -853,15 +856,25 @@
+ 		return -EINVAL;
+ 
+ 	if (!v) {
++		bool was = READ_ONCE(en7523_wifi_up);
++		bool forced = en7523_npu_force_to_cpu();
++
+ 		WRITE_ONCE(en7523_wifi_up, 0);
+-		if (!en7523_npu_force_to_cpu()) {
++		if (!forced) {
+ 			en7523_npu_set_force_to_cpu(true);
+ 			usleep_range(1000, 2000);
+ 		}
++		if (!was && forced)
++			return 0;
++		airoha_ppe_en7523_drop_ingress(AIROHA_FLOW_FROM_WIFI);
+ 		return airoha_ppe_en7523_sync_flush();
+ 	}
+ 
+ 	ppe = READ_ONCE(en7523_ppe);
++	if (READ_ONCE(en7523_wifi_up) &&
++	    (!ppe || !airoha_ppe_en7523_running(ppe) ||
++	     !en7523_npu_force_to_cpu()))
++		return 0;
+ 	if (ppe && airoha_ppe_en7523_running(ppe)) {
+ 		err = en7523_npu_set_force_to_cpu(false);
+ 		if (err)
+@@ -2539,10 +2552,20 @@
+ 
+ 	if (!e && !(skb->dev && skb->dev->ieee80211_ptr))
+ 		return;
+-	if (st == AIROHA_FOE_STATE_UNBIND &&
+-	    ty != PPE_PKT_TYPE_IPV4_HNAPT && ty != PPE_PKT_TYPE_IPV6_ROUTE_5T)
++	if (st == AIROHA_FOE_STATE_UNBIND && ty == PPE_PKT_TYPE_BRIDGE) {
++		struct airoha_en7523_wifi_diag *l2b = &ppe->en7523_wifi_diag[4];
++
++		if (l2b->valid)
++			l2b->count++;
++		else
++			airoha_ppe_en7523_wifi_diag_fill(l2b, e, skb, sw_idx,
++							 hwe, rx_wlan);
++	} else if (st == AIROHA_FOE_STATE_UNBIND &&
++		   ty != PPE_PKT_TYPE_IPV4_HNAPT &&
++		   ty != PPE_PKT_TYPE_IPV6_ROUTE_5T) {
+ 		airoha_ppe_en7523_wifi_diag_fill(&ppe->en7523_wifi_diag[0],
+ 						 e, skb, sw_idx, hwe, rx_wlan);
++	}
+ 	if (!e)
+ 		return;
+ 	if (st == AIROHA_FOE_STATE_INVALID)
+@@ -3227,6 +3250,33 @@
+  * is traffic. Which block a flow came from is not recorded, so drop them all; a
+  * connection of another block goes on through the CPU.
+  */
++static void airoha_ppe_en7523_drop_ingress(enum airoha_flow_ingress ingress)
++{
++	struct airoha_flow_table_entry *e;
++	struct hlist_node *n;
++	struct airoha_ppe *ppe;
++
++	mutex_lock(&flow_offload_mutex);
++	ppe = READ_ONCE(en7523_ppe);
++	if (ppe && !READ_ONCE(ppe->en7523_dead)) {
++		hlist_for_each_entry_safe(e, n, &ppe->flows, all) {
++			if (e->ingress != ingress)
++				continue;
++			spin_lock_bh(&ppe_lock);
++			if (e->type == FLOW_TYPE_L2)
++				airoha_ppe_foe_remove_l2_flow(ppe, e);
++			else
++				airoha_ppe_foe_remove_flow(ppe, e);
++			spin_unlock_bh(&ppe_lock);
++			rhashtable_remove_fast(&ppe->eth->flow_table, &e->node,
++					       airoha_flow_table_params);
++			hlist_del(&e->all);
++			kfree(e);
++		}
++	}
++	mutex_unlock(&flow_offload_mutex);
++}
++
+ void airoha_ppe_flow_block_released(struct airoha_eth *eth)
+ {
+ 	struct airoha_flow_table_entry *e;
+@@ -4961,17 +5011,17 @@
+ 
+ void airoha_ppe_en7523_wifi_diag_dump(struct airoha_ppe *ppe, struct seq_file *m)
+ {
+-	static const char * const names[4] = {
+-		"unb_other", "inv", "unb_5t", "last",
++	static const char * const names[5] = {
++		"unb_other", "inv", "unb_5t", "last", "unb_l2b",
+ 	};
+-	struct airoha_en7523_wifi_diag snap[4];
++	struct airoha_en7523_wifi_diag snap[5];
+ 	int i;
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 	memcpy(snap, ppe->en7523_wifi_diag, sizeof(snap));
+ 	spin_unlock_bh(&ppe_lock);
+ 
+-	for (i = 0; i < 4; i++) {
++	for (i = 0; i < 5; i++) {
+ 		const struct airoha_en7523_wifi_diag *d = &snap[i];
+ 
+ 		if (!d->valid)
