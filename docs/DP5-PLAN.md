@@ -248,3 +248,49 @@ than writing speculative register values, `954-08` adds strictly read-only telem
    RX hits `airoha_ppe_foe_insert_entry()`.
 
 No register writes or default-path changes; `en7523_wifi_up` remains off by default.
+
+#### Live GW040-NS Verification (`v1.3.1-dp5.4-gw040ns`, `VERIFIED-SILICON`)
+
+Testing `v1.3.1-dp5.4-gw040ns` (`b01c6c69493fa4e2555f96d21a2e6e5887eec7fd2189910f963ad05ceb3f3c03`) confirmed end-to-end
+Wi-Fi 5 GHz upload hardware offload (`MT7916 -> NPU -> QDMA0 TX ring 6 -> PPE1 -> GDM2/GPON`):
+- **Run 1 (`wifi_up on`, `force_to_cpu=0`, `fw_0xfc0=0x01000000`):**
+  - Speedtest: **`473 down / 362 up Mbps`** (vs `457 / 24 Mbps` on `dp5.3`).
+  - `16/16` sampled upstream `IPv4 5T` entries (including slot-1 `01171` and Wi-Fi station flows) matched exact stock
+    `hw_nat.ko::nextCRC32_D16` / `FoeHashFun(mode=3, hir=12)` (`xor = 0x0000`).
+  - `bound 163`, `bound_gpon_upstream 57`, `bound_gpon_downstream 106`, `bound_wifi_upstream 29`, `wifi_up_commit_err 0`,
+    `wifi_up_reject 0`, `fault 0`.
+  - `wifi_diag_unb_5t` confirmed a clean L2 header entering `PPE1` (zero 2-byte shift); `wifi_diag_unb_other` captured
+    `ty=4` (`IPv6 3T` link-local), with no `ty=2` (`L2B`).
+  - Live EN7523 registers read from silicon for the first time:
+    - `ppe_diag_regs`: `flow=0x0001b300`, `seed=0x12345678`, `hash=0x00003001`, `cfg2=0x00010f03`
+      (`bit 1 = foeHashL2bSmacEn = 1` from reset).
+    - `fe_diag_regs`: `wan_port=0x00011002`, `pce=0x00000006`, `fc_wifi=0x00000040`, `cdm1_fwd=0x14000000`,
+      `cdm2_fwd=0xf4000000`.
+    - `fe_npu_regs`: `fe8=0x9b190110` (matches `npu_rv32.bin`'s `(val & 0xc0e200ff) | 0x1b190100`),
+      `q0_glb=0x76380065`, `q0_r6_base=0x83268000`, `q0_r6_cpu == q0_r6_dma` wrapping cleanly mod 1024.
+- **Run 2 (isolated before/after Wi-Fi 5 GHz speedtest delta, `327 down / 308 up Mbps`):**
+  - `hw_tx_ok_pkts`: `204,864 -> 415,830` (**`+210,966`**)
+  - `xpon_tx_qdma_enq`: `17,055 -> 20,068` (**`+3,013`**, `1.43%` via CPU)
+  - `xpon_tx_oam`: `399 -> 399` (`+0`)
+  - **HW bypass (`PPE1 -> GDM2/GPON`):** **`+207,953` packets (`98.57%`)**
+  - `eth1.226 TX`: `+3,015` pkts (`+953 KB`); `phy3-ap0 RX`: `+3,504` pkts (`+1.13 MB`)
+  - `bound`: `1 -> 200` (`upstream 0 -> 68`, `downstream 1 -> 132`, `bound_wifi_upstream 0 -> 42`),
+    `wifi_up_prepared +201`, `wifi_up_from_br +198`, `wifi_up_match +150`, `wifi_up_commit_err 0`, `wifi_up_reject 0`
+  - `q0_r6_cpu == q0_r6_dma`: `0x2fa -> 0x030` (`+310` mod 1024)
+  - Stability under load: `table_switches 23 -> 23` (`+0`), `quiesce_events 19 -> 19` (`+0`), `quiesce_block 17`,
+    `quiesce_wdma 2`, `quiesce_destroy 0`, `destroy_inplace_ok 287 -> 351` (`+64`, `bounce 0`, `overflow 0`),
+    `fault 0`, `busy_recovered 0`, `busy_wait_max_ms 0`.
+  - `wifi_diag_unb_other` (`n=114 -> 293`): last sample `ty=1` (`PPE_PKT_TYPE_IPV4_ROUTE`, `len=58`,
+    `w[3]=0xa5a5a501`, matching `hw_nat.ko`'s `0x5a5a5a00 | proto` class), zero `ty=2` (`L2B`) seen.
+- **Pre-test `table_switches = 23` root cause (`SOURCE-VERIFIED` + `VERIFIED-SILICON`):**
+  - `dmesg` matched all 23 wipes; 20/23 were `(0 bound)` or `(1-5 bound)` in `200-400 ms` pairs/clusters.
+  - `gw040ns-accel` calls `/etc/init.d/firewall reload` after changing `downstream|wifi|wifi_up|ipv6|wdma`, triggering
+    `airoha_ppe_flow_block_released()` (`allow_inplace = false`, `quiesce_block = 17`), while `en7523_wifi_up_set(0)`
+    already calls `airoha_ppe_en7523_sync_flush()`, producing double-wipes (e.g. `164 bound` followed 411 ms later by
+    `0 bound`). Normal traffic produced `quiesce_destroy = 0` and zero wipes.
+- **Open before enabling by default:**
+  1. It is not yet explained why `dp5.3` hit `L2B ^ 0x0294` (`24 Mbps`) while `dp5.4` (read-only `954-08`) passed 2/2
+     runs cleanly (`473/362` and `327/308 Mbps`, `98.57%` bypass). Keep `en7523_wifi_up` off by default until sustained
+     soak testing and repeated `off -> on` toggles confirm zero `ty=2` (`L2B`) recurrence.
+  2. Avoid the redundant double-wipe on `gw040ns-accel set wifi_up off` / `flow_block_released()` when `0` entries are
+     bound.
