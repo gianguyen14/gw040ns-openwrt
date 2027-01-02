@@ -227,6 +227,14 @@ def main():
             m_ib2 = re.search(r"ib2=([0-9a-fA-F]{8})", bind_line)
             ok(bool(m_ib2) and (int(m_ib2.group(1), 16) & 0x1f) == 1,
                "GPON upstream IB2_NBQ must equal T-CONT 1, got: %s" % bind_line.strip())
+            m_lan = re.search(r"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})",
+                              g.sh("cat /sys/class/net/lan1/address"))
+            lan_mac_raw = m_lan.group(1).replace(":", "").lower() if m_lan else ""
+            accel_mac = g.sh("grep '^fe_lan_mac ' /sys/kernel/debug/ppe/en7523_accel").strip()
+            m_lm = re.search(r"fe_lan_mac ([0-9a-f]{6}):([0-9a-f]{6})-([0-9a-f]{6})", accel_mac)
+            ok(bool(m_lm) and len(lan_mac_raw) == 12 and m_lm.group(1) == lan_mac_raw[:6]
+               and int(m_lm.group(2), 16) <= int(lan_mac_raw[6:], 16) <= int(m_lm.group(3), 16),
+               "FE_LAN_MAC must cover lan1 MAC %s, got: %s" % (lan_mac_raw, accel_mac))
             h = g.hits()
             ok(all(all(shot(i)) for i in range(30)), "answers missing on the bound flow")
             ok(g.hits() - h == 30, "%d of 30 upstream packets through the PPE (downstream must not be)" % (g.hits() - h))

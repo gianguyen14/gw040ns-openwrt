@@ -1282,6 +1282,46 @@ static void t_busy_grace_post_port(void)
 	CHECK(packet(SLOT, -1) == 0);
 }
 #endif
+#ifdef REG_FE_LAN_MAC_H
+/* 954-07: FE_LAN_MAC must track the L3 LAN bridge MAC (not eth0's random MAC)
+ * so PPE1 classifies upstream LAN/Wi-Fi packets as routed 5T rather than L2B.
+ */
+static void t_lan_mac_sync(void)
+{
+	const u8 br_mac[ETH_ALEN] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	const u8 br_mac2[ETH_ALEN] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x57 };
+	const u8 zero_mac[ETH_ALEN] = {};
+	const u8 mcast_mac[ETH_ALEN] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x01 };
+
+	/* Simulate boot with random eth0 MAC in FE_LAN_MAC */
+	airoha_fe_wr(&eth, REG_FE_LAN_MAC_H, 0x92be54);
+	airoha_fe_wr(&eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H), 0x2b4764);
+	airoha_fe_wr(&eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H), 0x2b4764);
+
+	mutex_lock(&flow_offload_mutex);
+	airoha_ppe_en7523_sync_lan_mac(&eth, zero_mac);
+	airoha_ppe_en7523_sync_lan_mac(&eth, mcast_mac);
+	CHECK(stat(lan_mac_sync) == 0 && airoha_fe_rr(&eth, REG_FE_LAN_MAC_H) == 0x92be54);
+
+	airoha_ppe_en7523_sync_lan_mac(&eth, br_mac);
+	CHECK(stat(lan_mac_sync) == 1);
+	CHECK(airoha_fe_rr(&eth, REG_FE_LAN_MAC_H) == 0x021122);
+	CHECK(airoha_fe_rr(&eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)) == 0x334455);
+	CHECK(airoha_fe_rr(&eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H)) == 0x334455);
+
+	/* Idempotent when already covered */
+	airoha_ppe_en7523_sync_lan_mac(&eth, br_mac);
+	CHECK(stat(lan_mac_sync) == 1);
+
+	/* Same OUI widens [LMIN, LMAX] without dropping the original MAC */
+	airoha_ppe_en7523_sync_lan_mac(&eth, br_mac2);
+	CHECK(stat(lan_mac_sync) == 2);
+	CHECK(airoha_fe_rr(&eth, REG_FE_LAN_MAC_H) == 0x021122);
+	CHECK(airoha_fe_rr(&eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)) == 0x334455);
+	CHECK(airoha_fe_rr(&eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H)) == 0x334457);
+	mutex_unlock(&flow_offload_mutex);
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1315,6 +1355,9 @@ int main(int argc, char **argv)
 		{ "in-place destroy burst overflow coalesces into one wipe", t_destroy_inplace_overflow },
 		{ "BUSY clearing within 5 s grace recovers on CPU path", t_busy_grace_recovers },
 		{ "BUSY clearing after late write-back re-verifies clean", t_busy_grace_post_port },
+#endif
+#ifdef REG_FE_LAN_MAC_H
+		{ "FE_LAN_MAC syncs to L3 LAN bridge address", t_lan_mac_sync },
 #endif
 #endif
 		{ "bind, wipe, bind again", t_normal },

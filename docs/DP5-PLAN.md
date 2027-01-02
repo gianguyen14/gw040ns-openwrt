@@ -195,5 +195,35 @@ exposed a latent GPON upstream bug present since `950-40` (`VERIFIED-SILICON` + 
   `xpon_tx_bql_stop=734` to persist even after `gw040ns-accel set wifi_up off` until reboot.
 - Fix (`954-06`): set `FIELD_PREP(AIROHA_FOE_IB2_NBQ, xi.tcont)` in `airoha_ppe_foe_entry_prepare()` and revalidate /
   update `AIROHA_FOE_IB2_NBQ` in `airoha_ppe_en7523_validate_bind()`.
-- Status: `VERIFIED-STOCK-RE` / `SOURCE-VERIFIED` / `MODEL-TESTED`. Needs silicon test on rebooted modem (reboot clears
-  any PSE GDM2 OQ 0 pages stuck from `dp5.1`).
+- Live GW040-NS verification (`v1.3.1-dp5.2`, `f4237ee5`, `VERIFIED-SILICON`):
+  - All bound GPON upstream entries carry `ib2=0003e241` / `2003e241` (`nbq=1` = T-CONT 1).
+  - PSE GDM2 OQ 0 starvation cleared: upload recovered from 23.6 Mbps to 285 Mbps, download loaded ping dropped from
+    310 ms to 23 ms, `fault 0`, `destroy_inplace_ok 45`, `destroy_inplace_bounce 0`, `table_switches 4`.
+  - However, `hw_tx_ok_pkts (266,768) == xpon_tx_qdma_enq (266,370) + xpon_tx_oam (399)` proved **zero** upstream
+    packets (neither LAN nor Wi-Fi) were forwarded by PPE1, and `band1_foe_valid 264,627 == band1_crsn_hit 264,627`
+    with `band1_info_last 0x0006eb67` (`sw_idx=0x2d67`, `CRSN=0x0d` `FOE_UNHIT`) while every client's flows collapsed
+    into a single 2-slot bucket (`192.168.1.111 -> 00c1a/b`, `192.168.1.244 -> 0103e/f`, `192.168.1.201 -> 02d66/7`).
+
+### FE_LAN_MAC mismatch (`954-07`, `VERIFIED-SILICON` + `VERIFIED-STOCK-RE`)
+
+Root cause proved mathematically against live silicon telemetry and stock `hw_nat.ko::FoeHashFun` +
+`fe_core.ko::setup_mac_reg`:
+- On GW040-NS, `02_network` sets `br-lan` (`lan1..lan4`) to the board factory MAC (`ethaddr=`) and `99_gw040ns_defaults`
+  sets `eth1` to the same factory MAC, while `eth0` (DSA conduit, GDM1) kept a random MAC from `eth_hw_addr_random()`.
+- `airoha_eth.c` programmed `REG_FE_LAN_MAC_H/LMIN/LMAX` (`FE+0x40..0x48`) with `eth0`'s random MAC, whereas stock
+  `fe_core.ko::setup_mac_reg()` writes the factory MAC into both `FE_LAN_MAC` (`0x40..0x48`) and `FE_WAN_MAC`
+  (`0x30..0x38`).
+- Every upstream LAN and Wi-Fi packet arrives at PPE1 with `DMAC == br-lan != FE_LAN_MAC`. PPE1 therefore classified
+  100% of upstream packets as **L2 Bridge (`L2B`)** instead of routed IPv4/IPv6 5T: computing `FoeHashFun(L2B, mode=3)`
+  on the live Wi-Fi client MAC + `br-lan` MAC yields `dram_idx=0x2b66` (`sw_idx=0x2d66`) — an exact 1-in-8192 match
+  with live `/sys/kernel/debug/ppe/bind` (`02d66/02d67`) and `band1_info_last=0x0006eb67`. Because PPE1 searched the
+  L2B bucket with an L2B key while Linux bound IPv4 5T entries there, every upstream packet missed (`CRSN=0x0d`).
+- Fix (`954-07` + `99_gw040ns_defaults`):
+  1. Set `IFF_LIVE_ADDR_CHANGE` on `airoha_eth` netdevs so `eth0` MAC can be updated while the DSA conduit is up.
+  2. Sync `REG_FE_LAN_MAC_H/LMIN/LMAX` to cover the L3 ingress interface MAC (`br-lan` for bridged LAN/Wi-Fi ports)
+     whenever a routed upstream flow is installed on EN7523, and expose `fe_lan_mac`, `fe_wan_mac`, and `lan_mac_sync`
+     in `/sys/kernel/debug/ppe/en7523_accel`.
+  3. Set `eth0` (`lan_conduit_dev`) to `$base_mac` in `99_gw040ns_defaults` so `eth0`, `lan1..lan4`, `br-lan`, and
+     `eth1` share the factory MAC from boot.
+- Status: `VERIFIED-STOCK-RE` / `SOURCE-VERIFIED` / `MODEL-TESTED`. Needs silicon test (`v1.3.1-dp5.3`) to verify
+  `hw_tx_ok_pkts > xpon_tx_qdma_enq + xpon_tx_oam` and distinct 5T buckets per upstream flow.

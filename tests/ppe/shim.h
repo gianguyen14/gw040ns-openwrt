@@ -155,6 +155,11 @@ static int quiet = 1;
 #define dev_crit dev_msg
 #define dev_err_ratelimited dev_msg
 #define dev_warn_ratelimited dev_msg
+#define dev_info_ratelimited dev_msg
+static inline bool is_valid_ether_addr(const u8 *addr)
+{
+	return !(addr[0] & 1) && (addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]);
+}
 static int fail_dma_at = -1, dma_live;
 static void *dma_alloc_coherent(struct device *d, size_t n, dma_addr_t *h, gfp_t g)
 {

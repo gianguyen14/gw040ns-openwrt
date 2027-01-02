@@ -27,3 +27,4 @@
 954-04-airoha-ppe-en7523-reduce-wipes-and-busy-grace.patch
 954-05-airoha-ppe-en7523-wifi-up-bridge-ingress.patch
 954-06-airoha-ppe-en7523-gpon-ib2-nbq-tcont.patch
+954-07-airoha-ppe-en7523-sync-fe-lan-mac.patch

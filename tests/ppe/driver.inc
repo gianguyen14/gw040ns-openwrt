@@ -107,6 +107,9 @@
 #define PPE_TB_ENTRY_SIZE_MASK			BIT(3)
 #define PPE_UNBIND_AGE_DELTA_MASK		GENMASK(7, 0)
 #define PPE_UNBIND_AGE_MIN_PACKETS_MASK		GENMASK(31, 16)
+#define REG_FE_LAN_MAC_H		0x0040
+#define REG_FE_MAC_LMAX(_n)		((_n) + 0x08)
+#define REG_FE_MAC_LMIN(_n)		((_n) + 0x04)
 #define REG_GDM_FWD_CFG(_n)		GDM_BASE(_n)
 #define REG_PPE_BIND_LIMIT0(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x22c)
 #define REG_PPE_BIND_LIMIT1(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x230)
@@ -466,6 +469,7 @@ struct airoha_ppe {
 		atomic64_t wifi_up_commit_err;
 		atomic64_t wifi_up_reject;
 		atomic64_t ingress_reject_br;
+		atomic64_t lan_mac_sync;
 		atomic64_t gpon_down_prepared;
 		atomic64_t gpon_revalidate_update;
 		atomic64_t gpon_revalidate_drop;
@@ -638,6 +642,9 @@ static void airoha_ppe_en7523_requeue_slot(struct airoha_ppe *ppe, u32 sw_idx);
 static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 					struct sk_buff *skb,
 					u32 sw_idx, bool rx_wlan);
+
+static void airoha_ppe_en7523_sync_lan_mac(struct airoha_eth *eth,
+					   const u8 *addr);
 
 static void airoha_ppe_flow_free(struct airoha_eth *eth,
 				 struct airoha_flow_table_entry *e);
@@ -1622,6 +1629,42 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		airoha_ppe_foe_commit_subflow_entry(ppe, e, sw_idx, rx_wlan);
 unlock:
 	spin_unlock_bh(&ppe_lock);
+}
+
+static void airoha_ppe_en7523_sync_lan_mac(struct airoha_eth *eth,
+					   const u8 *addr)
+{
+	u32 hi, lo, cur_hi, cur_lmin, cur_lmax;
+
+	lockdep_assert_held(&flow_offload_mutex);
+
+	if (!is_valid_ether_addr(addr))
+		return;
+
+	hi = ((u32)addr[0] << 16) | ((u32)addr[1] << 8) | addr[2];
+	lo = ((u32)addr[3] << 16) | ((u32)addr[4] << 8) | addr[5];
+
+	cur_hi = airoha_fe_rr(eth, REG_FE_LAN_MAC_H) & 0xffffff;
+	cur_lmin = airoha_fe_rr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)) & 0xffffff;
+	cur_lmax = airoha_fe_rr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H)) & 0xffffff;
+
+	if (cur_hi == hi && lo >= cur_lmin && lo <= cur_lmax)
+		return;
+
+	if (cur_hi == hi && cur_lmin <= cur_lmax) {
+		if (lo < cur_lmin)
+			airoha_fe_wr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H), lo);
+		if (lo > cur_lmax)
+			airoha_fe_wr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H), lo);
+	} else {
+		airoha_fe_wr(eth, REG_FE_LAN_MAC_H, hi);
+		airoha_fe_wr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H), lo);
+		airoha_fe_wr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H), lo);
+	}
+
+	atomic64_inc(&eth->ppe->en7523_stats.lan_mac_sync);
+	dev_info_ratelimited(eth->dev,
+			     "EN7523 PPE: synced FE_LAN_MAC to %pM\n", addr);
 }
 
 static void airoha_ppe_flow_free(struct airoha_eth *eth,

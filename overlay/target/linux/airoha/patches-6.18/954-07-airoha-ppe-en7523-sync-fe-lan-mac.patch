@@ -1,0 +1,166 @@
+From: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+Subject: [PATCH] net: airoha: ppe: sync EN7523 FE_LAN_MAC with L3 LAN bridge address
+
+On EN7523 silicon (GW040-NS), PPE1 compares the destination MAC of packets
+entering from LAN (GDM1) and Wi-Fi (NPU -> QDMA0 TX ring 6) against
+FE_LAN_MAC (FE+0x40..0x48) to distinguish L3 routed flows from L2 bridge
+(L2B) traffic.
+
+When eth0 (GDM1) is a DSA conduit without a device-tree MAC address,
+airoha_alloc_gdm_port() assigns it a random MAC and programs FE_LAN_MAC
+with that random address, while br-lan (and lan1..lan4) carry the board's
+factory MAC. Every upstream LAN and Wi-Fi packet therefore arrives with
+DMAC == br-lan != FE_LAN_MAC: PPE1 classifies all upstream packets as L2B
+and hashes them into a single 2-slot L2B bucket per client MAC (verified
+mathematically against live silicon bind entries and FoeHashFun L2B),
+causing every IPv4/IPv6 5T lookup to miss with CRSN=0x0d (FOE_UNHIT) and
+leaving 100% of upstream traffic on CPU.
+
+1. Set IFF_LIVE_ADDR_CHANGE on airoha_eth netdevs (airoha_dev_set_macaddr
+   only updates FE MAC registers and UPD_MEM) so netifd or ip link can set
+   eth0's MAC while the DSA conduit is up.
+2. When replacing a routed upstream flow (LAN or Wi-Fi) on EN7523, sync
+   REG_FE_LAN_MAC_H/LMIN/LMAX to cover the L3 ingress interface MAC
+   (br-lan when the ingress port is bridged, otherwise the ingress device),
+   matching stock fe_core.ko::setup_mac_reg() semantics.
+3. Expose fe_lan_mac, fe_wan_mac, and lan_mac_sync in
+   /sys/kernel/debug/ppe/en7523_accel for silicon diagnostics.
+
+Signed-off-by: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -6599,6 +6599,7 @@
+ 	netdev->hw_features = AIROHA_HW_FEATURES | NETIF_F_GRO_HW;
+ 	netdev->features |= AIROHA_HW_FEATURES;
+ 	netdev->vlan_features = AIROHA_HW_FEATURES;
++	netdev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
+ 	SET_NETDEV_DEV(netdev, eth->dev);
+ 
+ 	/* reserve hw queues for HTB offloading */
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -959,6 +959,7 @@
+ 		atomic64_t wifi_up_commit_err;
+ 		atomic64_t wifi_up_reject;
+ 		atomic64_t ingress_reject_br;
++		atomic64_t lan_mac_sync;
+ 		atomic64_t gpon_down_prepared;
+ 		atomic64_t gpon_revalidate_update;
+ 		atomic64_t gpon_revalidate_drop;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2743,6 +2743,49 @@
+ 					    max(*vlan, 0), &xi) != 0;
+ }
+ 
++/* On EN7523, PPE1 checks incoming LAN/Wi-Fi DMAC against FE_LAN_MAC
++ * (FE+0x40..0x48) to distinguish L3 routed packets from L2 bridge (L2B).
++ * When eth0 (GDM1) is a DSA conduit with a random MAC while br-lan carries
++ * the factory gateway MAC, DMAC misses FE_LAN_MAC and PPE1 classifies every
++ * upstream LAN/Wi-Fi packet as L2B instead of IPv4/IPv6 5T. Keep FE_LAN_MAC
++ * covering the L3 LAN interface address seen on routed upstream flows.
++ */
++static void airoha_ppe_en7523_sync_lan_mac(struct airoha_eth *eth,
++					   const u8 *addr)
++{
++	u32 hi, lo, cur_hi, cur_lmin, cur_lmax;
++
++	lockdep_assert_held(&flow_offload_mutex);
++
++	if (!is_valid_ether_addr(addr))
++		return;
++
++	hi = ((u32)addr[0] << 16) | ((u32)addr[1] << 8) | addr[2];
++	lo = ((u32)addr[3] << 16) | ((u32)addr[4] << 8) | addr[5];
++
++	cur_hi = airoha_fe_rr(eth, REG_FE_LAN_MAC_H) & 0xffffff;
++	cur_lmin = airoha_fe_rr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)) & 0xffffff;
++	cur_lmax = airoha_fe_rr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H)) & 0xffffff;
++
++	if (cur_hi == hi && lo >= cur_lmin && lo <= cur_lmax)
++		return;
++
++	if (cur_hi == hi && cur_lmin <= cur_lmax) {
++		if (lo < cur_lmin)
++			airoha_fe_wr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H), lo);
++		if (lo > cur_lmax)
++			airoha_fe_wr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H), lo);
++	} else {
++		airoha_fe_wr(eth, REG_FE_LAN_MAC_H, hi);
++		airoha_fe_wr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H), lo);
++		airoha_fe_wr(eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H), lo);
++	}
++
++	atomic64_inc(&eth->ppe->en7523_stats.lan_mac_sync);
++	dev_info_ratelimited(eth->dev,
++			     "EN7523 PPE: synced FE_LAN_MAC to %pM\n", addr);
++}
++
+ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 					   struct flow_cls_offload *f)
+ {
+@@ -2753,6 +2796,7 @@
+ 	struct flow_action_entry *act;
+ 	struct airoha_foe_entry hwe;
+ 	u8 dsfield = 0, l4proto = 0;
++	u8 lan_mac[ETH_ALEN] = {};
+ 	enum airoha_flow_ingress ingress = AIROHA_FLOW_FROM_LAN;
+ 	int err, i, offload_type, in_vlan = -1;
+ 	bool from_wifi_br = false;
+@@ -2809,6 +2853,20 @@
+ 			} else if (refuse && netif_is_bridge_master(idev)) {
+ 				atomic64_inc(&eth->ppe->en7523_stats.ingress_reject_br);
+ 			}
++			if (!refuse &&
++			    (ingress == AIROHA_FLOW_FROM_LAN ||
++			     ingress == AIROHA_FLOW_FROM_WIFI)) {
++				const struct net_device *l3_dev = idev;
++
++				if (netif_is_bridge_port(idev)) {
++					const struct net_device *br;
++
++					br = netdev_master_upper_dev_get_rcu(idev);
++					if (br)
++						l3_dev = br;
++				}
++				ether_addr_copy(lan_mac, l3_dev->dev_addr);
++			}
+ 		}
+ 		rcu_read_unlock();
+ 		if (refuse) {
+@@ -2942,6 +3000,10 @@
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++	if (airoha_is(eth, en7523) && offload_type != PPE_PKT_TYPE_BRIDGE &&
++	    is_valid_ether_addr(lan_mac))
++		airoha_ppe_en7523_sync_lan_mac(eth, lan_mac);
++
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+ 					   &data, l4proto, dsfield);
+ 	if (err) {
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -382,6 +382,13 @@
+ 		   READ_ONCE(ppe->en7523_gdm_redirected),
+ 		   airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX)),
+ 		   airoha_fe_rr(ppe->eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX)));
++	seq_printf(m, "fe_lan_mac %06x:%06x-%06x fe_wan_mac %06x:%06x-%06x\n",
++		   airoha_fe_rr(ppe->eth, REG_FE_LAN_MAC_H) & 0xffffff,
++		   airoha_fe_rr(ppe->eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)) & 0xffffff,
++		   airoha_fe_rr(ppe->eth, REG_FE_MAC_LMAX(REG_FE_LAN_MAC_H)) & 0xffffff,
++		   airoha_fe_rr(ppe->eth, REG_FE_WAN_MAC_H) & 0xffffff,
++		   airoha_fe_rr(ppe->eth, REG_FE_MAC_LMIN(REG_FE_WAN_MAC_H)) & 0xffffff,
++		   airoha_fe_rr(ppe->eth, REG_FE_MAC_LMAX(REG_FE_WAN_MAC_H)) & 0xffffff);
+ 	seq_printf(m, "glo_cfg 0x%08x tb_cfg 0x%08x tb_base 0x%08x\n",
+ 		   airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)),
+ 		   airoha_fe_rr(ppe->eth, REG_PPE_TB_CFG(0)),
+@@ -425,6 +432,7 @@
+ 	P(wifi_up_commit_err);
+ 	P(wifi_up_reject);
+ 	P(ingress_reject_br);
++	P(lan_mac_sync);
+ 	P(gpon_down_prepared);
+ 	P(gpon_revalidate_update);
+ 	P(gpon_revalidate_drop);

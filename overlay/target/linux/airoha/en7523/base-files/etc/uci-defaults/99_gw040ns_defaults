@@ -64,6 +64,9 @@ uci -q commit network
 
 base_mac=$(sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' /proc/cmdline)
 if [ -n "$base_mac" ]; then
+	default network.lan_conduit_dev device
+	default network.lan_conduit_dev.name eth0
+	default network.lan_conduit_dev.macaddr "$base_mac"
 	default network.gpon_wan_dev device
 	default network.gpon_wan_dev.name eth1
 	default network.gpon_wan_dev.macaddr "$base_mac"
