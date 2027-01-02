@@ -225,5 +225,26 @@ Root cause proved mathematically against live silicon telemetry and stock `hw_na
      in `/sys/kernel/debug/ppe/en7523_accel`.
   3. Set `eth0` (`lan_conduit_dev`) to `$base_mac` in `99_gw040ns_defaults` so `eth0`, `lan1..lan4`, `br-lan`, and
      `eth1` share the factory MAC from boot.
-- Status: `VERIFIED-STOCK-RE` / `SOURCE-VERIFIED` / `MODEL-TESTED`. Needs silicon test (`v1.3.1-dp5.3`) to verify
-  `hw_tx_ok_pkts > xpon_tx_qdma_enq + xpon_tx_oam` and distinct 5T buckets per upstream flow.
+- Status: `VERIFIED-SILICON` on `v1.3.1-dp5.3` (`a49c92cc`):
+  - `fe_lan_mac` and `fe_wan_mac` match the gateway factory MAC from boot (`lan_mac_sync 0`, `fault 0`, `table_switches 4`).
+  - **LAN upstream HW offload confirmed on silicon:** 15/15 sampled LAN upstream and downstream entries match exact
+    stock `hw_nat.ko::nextCRC32_D16` / `FoeHashFun(mode=3, hir=12)` (`xor = 0x0000`). Before/after speedtest delta
+    showed `hw_tx_ok_pkts +68,797` vs `xpon_tx_qdma_enq +67,066` (**`+1,731` HW-forwarded packets**).
+  - **Wi-Fi 5 GHz upload (`en7523_wifi_up=1`) remains broken** (`457/24 Mbps`, restoring immediately to `545/340 Mbps`
+    when `gw040ns-accel set wifi_up off`). Two separate 5 GHz stations hash to `L2B(smac, br-lan, 0, 0)` XOR a
+    constant DRAM bucket delta `0x0294` (`lin(0x0000015c) == lin(0x00fc0800) == lin(0x00180040) == 0x0294`), while
+    two background flows from station A in the same boot matched exact `5T` (`xor = 0x0000`), and earlier `dp5.1`/`dp5.2`
+    snapshots showed `L2B(0, 0)` (`xor = 0x0000`).
+
+### Read-only Wi-Fi upload & FE/PPE diagnostics (`954-08`, `SOURCE-VERIFIED` / `MODEL-TESTED`)
+
+Stock `hw_nat.ko::init_module()` also programs `0x1fb50e04` (`0x06baf7c0` vs our `0x0001b300`), `0x1fb50e50` (`BIT(24)`),
+and `0x1fb50e88` (`0x0010077f`, `bit 1 = foeHashL2bSmacEn`), and OpenWrt does not ship `devmem` on the image. Rather
+than writing speculative register values, `954-08` adds strictly read-only telemetry to `/sys/kernel/debug/ppe/en7523_accel`:
+1. `ppe_diag_regs`, `fe_diag_regs`, and `fe_npu_regs` (`0x0e04`, `0x0e44`, `0x0e50`, `0x0e88`, `0x0024`, `0x0070`,
+   `0x0190`, `0x0408`, `0x1408`, `0x0fe0..0x0fe8`, QDMA0 global config and TX ring 6 base/cpu/dma indices).
+2. Four bounded snapshots (`wifi_diag_unb_other`, `wifi_diag_inv`, `wifi_diag_unb_5t`, `wifi_diag_last`) capturing the
+   pre-overwrite hardware FOE words (`w[0..5]`, `w12[0..2]`) and up to 18 bytes of the incoming L2 header when Wi-Fi
+   RX hits `airoha_ppe_foe_insert_entry()`.
+
+No register writes or default-path changes; `en7523_wifi_up` remains off by default.

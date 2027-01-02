@@ -237,3 +237,5 @@ static inline int en7523_npu_set_force_to_cpu(bool force)
 	npu_force_cpu = force;
 	return 0;
 }
+#define airoha_ppe_en7523_wifi_diag(p, e, s, i, h, r) \
+	do { (void)(p); (void)(e); (void)(s); (void)(i); (void)(h); (void)(r); } while (0)

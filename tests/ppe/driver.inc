@@ -513,6 +513,27 @@ struct airoha_ppe {
 		atomic64_t port_learned;
 	} en7523_stats;
 
+	struct airoha_en7523_wifi_diag {
+		bool valid;
+		u8 rx_wlan;
+		u8 vlan_present;
+		u8 hdr_len;
+		u32 count;
+		u32 sw_idx;
+		u32 hw_state;
+		u32 hw_type;
+		u32 hw_w[6];
+		u32 hw_w12[3];
+		u32 skb_len;
+		u16 skb_proto;
+		u16 vlan_tci;
+		u8 hdr[18];
+		u32 orig_sip;
+		u32 orig_dip;
+		u32 orig_ports;
+		char dev[16];
+	} en7523_wifi_diag[4];
+
 	struct dentry *debugfs_dir;
 };
 
@@ -1581,6 +1602,9 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		airoha_ppe_en7523_requeue_slot(ppe, sw_idx);
 		e = airoha_ppe_find_pending_flow_by_skb(ppe, skb);
 		if (e) {
+			if (e->ingress == AIROHA_FLOW_FROM_WIFI)
+				airoha_ppe_en7523_wifi_diag(ppe, e, skb, sw_idx,
+							   hwe, rx_wlan);
 			if (!airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx,
 							 rx_wlan)) {
 				hlist_del_init(&e->list);
@@ -1592,6 +1616,9 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 			}
 			goto unlock;
 		}
+		if (rx_wlan && state == AIROHA_FOE_STATE_UNBIND)
+			airoha_ppe_en7523_wifi_diag(ppe, NULL, skb, sw_idx,
+						   hwe, rx_wlan);
 	}
 
 	if (state == AIROHA_FOE_STATE_INVALID)

@@ -1,0 +1,245 @@
+From: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+Subject: [PATCH] net: airoha: ppe: read-only EN7523 wifi_up and FE/PPE diagnostics
+
+On live GW040-NS silicon (v1.3.1-dp5.3), wired LAN upstream flows hash to
+exact IPv4 5T slots and forward via PPE1, while Wi-Fi 5 GHz upload flows
+with en7523_wifi_up=1 still collapse into L2B ^ 0x0294 on two separate
+stations even with FE_LAN_MAC matching br-lan. OpenWrt does not ship
+devmem on this image, so key PPE/FE/QDMA0-ring6 registers and the exact
+pre-overwrite UNBIND entry/header bytes seen by PPE1 cannot be inspected.
+
+Add strictly read-only telemetry to /sys/kernel/debug/ppe/en7523_accel:
+1. Dump PPE/FE/NPU/QDMA0-ring6 registers (0x0e04, 0x0e44, 0x0e50, 0x0e88,
+   0x0024, 0x0070, 0x0190, 0x0408, 0x1408, 0x0fe0..0x0fe8, QDMA0 global
+   config and TX ring 6 base/cpu/dma indices).
+2. Capture bounded pre-overwrite FOE words and up to 18 bytes of the L2
+   header in four fixed slots (unb_other, inv, unb_5t, last) when Wi-Fi
+   RX hits airoha_ppe_foe_insert_entry().
+
+No register writes, no packet modifications, no locking or default-path
+changes. en7523_wifi_up remains off by default.
+
+Signed-off-by: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -1003,6 +1003,27 @@
+ 		atomic64_t port_learned;
+ 	} en7523_stats;
+ 
++	struct airoha_en7523_wifi_diag {
++		bool valid;
++		u8 rx_wlan;
++		u8 vlan_present;
++		u8 hdr_len;
++		u32 count;
++		u32 sw_idx;
++		u32 hw_state;
++		u32 hw_type;
++		u32 hw_w[6];
++		u32 hw_w12[3];
++		u32 skb_len;
++		u16 skb_proto;
++		u16 vlan_tci;
++		u8 hdr[18];
++		u32 orig_sip;
++		u32 orig_dip;
++		u32 orig_ports;
++		char dev[16];
++	} en7523_wifi_diag[4];
++
+ 	struct dentry *debugfs_dir;
+ };
+ 
+@@ -1233,6 +1254,7 @@
+ struct net_device *airoha_ppe_en7523_wifi_dev(struct airoha_ppe *ppe,
+ 					      const u8 *addr);
+ void airoha_ppe_en7523_count_bound(struct airoha_ppe *ppe, u32 *by_ingress);
++void airoha_ppe_en7523_wifi_diag_dump(struct airoha_ppe *ppe, struct seq_file *m);
+ void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up,
+ 			    u32 *unread);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2474,6 +2474,87 @@
+ 			airoha_ppe_en7523_requeue_flow(ppe, e);
+ }
+ 
++static void
++airoha_ppe_en7523_wifi_diag_fill(struct airoha_en7523_wifi_diag *d,
++				 struct airoha_flow_table_entry *e,
++				 struct sk_buff *skb, u32 sw_idx,
++				 struct airoha_foe_entry *hwe, bool rx_wlan)
++{
++	u32 hw_w[6] = {}, hw_w12[3] = {};
++	const u8 *mac = NULL;
++	unsigned int avail = 0;
++
++	memcpy(hw_w, hwe, sizeof(hw_w));
++	memcpy(hw_w12, (const u8 *)hwe + 12 * sizeof(u32), sizeof(hw_w12));
++
++	d->valid = true;
++	d->count++;
++	d->rx_wlan = rx_wlan;
++	d->sw_idx = sw_idx;
++	d->hw_state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
++	d->hw_type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1);
++	memcpy(d->hw_w, hw_w, sizeof(d->hw_w));
++	memcpy(d->hw_w12, hw_w12, sizeof(d->hw_w12));
++	d->skb_len = skb->len;
++	d->skb_proto = ntohs(skb->protocol);
++	d->vlan_present = skb_vlan_tag_present(skb);
++	d->vlan_tci = d->vlan_present ? skb_vlan_tag_get(skb) : 0;
++	memset(d->hdr, 0, sizeof(d->hdr));
++	d->hdr_len = 0;
++	if (skb_mac_header_was_set(skb)) {
++		mac = skb_mac_header(skb);
++		if (mac >= skb->head && mac < skb_tail_pointer(skb))
++			avail = skb_tail_pointer(skb) - mac;
++	} else if (skb->data && skb->data < skb_tail_pointer(skb)) {
++		mac = skb->data;
++		avail = skb_tail_pointer(skb) - mac;
++	}
++	if (mac && avail) {
++		d->hdr_len = min_t(unsigned int, avail, sizeof(d->hdr));
++		memcpy(d->hdr, mac, d->hdr_len);
++	}
++	d->orig_sip = 0;
++	d->orig_dip = 0;
++	d->orig_ports = 0;
++	if (e && FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1) <=
++		 PPE_PKT_TYPE_IPV4_ROUTE) {
++		d->orig_sip = e->data.ipv4.orig_tuple.src_ip;
++		d->orig_dip = e->data.ipv4.orig_tuple.dest_ip;
++		d->orig_ports = e->data.ipv4.orig_tuple.ports;
++	}
++	strscpy(d->dev, skb->dev ? skb->dev->name : "-", sizeof(d->dev));
++}
++
++/* ppe_lock held */
++static void airoha_ppe_en7523_wifi_diag(struct airoha_ppe *ppe,
++					struct airoha_flow_table_entry *e,
++					struct sk_buff *skb, u32 sw_idx,
++					struct airoha_foe_entry *hwe,
++					bool rx_wlan)
++{
++	u32 st = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
++	u32 ty = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1);
++
++	lockdep_assert_held(&ppe_lock);
++
++	if (!e && !(skb->dev && skb->dev->ieee80211_ptr))
++		return;
++	if (st == AIROHA_FOE_STATE_UNBIND &&
++	    ty != PPE_PKT_TYPE_IPV4_HNAPT && ty != PPE_PKT_TYPE_IPV6_ROUTE_5T)
++		airoha_ppe_en7523_wifi_diag_fill(&ppe->en7523_wifi_diag[0],
++						 e, skb, sw_idx, hwe, rx_wlan);
++	if (!e)
++		return;
++	if (st == AIROHA_FOE_STATE_INVALID)
++		airoha_ppe_en7523_wifi_diag_fill(&ppe->en7523_wifi_diag[1],
++						 e, skb, sw_idx, hwe, rx_wlan);
++	else if (st == AIROHA_FOE_STATE_UNBIND)
++		airoha_ppe_en7523_wifi_diag_fill(&ppe->en7523_wifi_diag[2],
++						 e, skb, sw_idx, hwe, rx_wlan);
++	airoha_ppe_en7523_wifi_diag_fill(&ppe->en7523_wifi_diag[3],
++					 e, skb, sw_idx, hwe, rx_wlan);
++}
++
+ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 					struct sk_buff *skb,
+ 					u32 sw_idx, bool rx_wlan)
+@@ -2518,6 +2599,9 @@
+ 		airoha_ppe_en7523_requeue_slot(ppe, sw_idx);
+ 		e = airoha_ppe_find_pending_flow_by_skb(ppe, skb);
+ 		if (e) {
++			if (e->ingress == AIROHA_FLOW_FROM_WIFI)
++				airoha_ppe_en7523_wifi_diag(ppe, e, skb, sw_idx,
++							   hwe, rx_wlan);
+ 			if (!airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx,
+ 							 rx_wlan)) {
+ 				hlist_del_init(&e->list);
+@@ -2529,6 +2613,9 @@
+ 			}
+ 			goto unlock;
+ 		}
++		if (rx_wlan && state == AIROHA_FOE_STATE_UNBIND)
++			airoha_ppe_en7523_wifi_diag(ppe, NULL, skb, sw_idx,
++						   hwe, rx_wlan);
+ 	}
+ 
+ 	if (state == AIROHA_FOE_STATE_INVALID)
+@@ -4871,6 +4958,37 @@
+ 	spin_unlock_bh(&ppe_lock);
+ }
+ 
++
++void airoha_ppe_en7523_wifi_diag_dump(struct airoha_ppe *ppe, struct seq_file *m)
++{
++	static const char * const names[4] = {
++		"unb_other", "inv", "unb_5t", "last",
++	};
++	struct airoha_en7523_wifi_diag snap[4];
++	int i;
++
++	spin_lock_bh(&ppe_lock);
++	memcpy(snap, ppe->en7523_wifi_diag, sizeof(snap));
++	spin_unlock_bh(&ppe_lock);
++
++	for (i = 0; i < 4; i++) {
++		const struct airoha_en7523_wifi_diag *d = &snap[i];
++
++		if (!d->valid)
++			continue;
++		seq_printf(m,
++			   "wifi_diag_%s n=%u sw=0x%04x st=%u ty=%u rw=%u dev=%s len=%u proto=%04x vp=%u vt=%04x w=%08x,%08x,%08x,%08x,%08x,%08x w12=%08x,%08x,%08x mac=%*phN orig=%08x->%08x:%08x\n",
++			   names[i], d->count, d->sw_idx, d->hw_state, d->hw_type,
++			   d->rx_wlan, d->dev, d->skb_len, d->skb_proto,
++			   d->vlan_present, d->vlan_tci,
++			   d->hw_w[0], d->hw_w[1], d->hw_w[2],
++			   d->hw_w[3], d->hw_w[4], d->hw_w[5],
++			   d->hw_w12[0], d->hw_w12[1], d->hw_w12[2],
++			   d->hdr_len, d->hdr,
++			   d->orig_sip, d->orig_dip, d->orig_ports);
++	}
++}
++
+ /* Entries that are bound for a flow of ours, by the side the flow comes from */
+ void airoha_ppe_en7523_count_bound(struct airoha_ppe *ppe, u32 *by_ingress)
+ {
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -393,6 +393,25 @@
+ 		   airoha_fe_rr(ppe->eth, REG_PPE_GLO_CFG(0)),
+ 		   airoha_fe_rr(ppe->eth, REG_PPE_TB_CFG(0)),
+ 		   airoha_fe_rr(ppe->eth, REG_PPE_TB_BASE(0)));
++	seq_printf(m, "ppe_diag_regs flow=0x%08x seed=0x%08x hash=0x%08x cfg2=0x%08x\n",
++		   airoha_fe_rr(ppe->eth, REG_PPE_PPE_FLOW_CFG(0)),
++		   airoha_fe_rr(ppe->eth, REG_PPE_HASH_SEED(0)),
++		   airoha_fe_rr(ppe->eth, REG_PPE_TB_HASH_CFG(0)),
++		   airoha_fe_rr(ppe->eth, 0x0e88));
++	seq_printf(m, "fe_diag_regs wan_port=0x%08x pce=0x%08x fc_wifi=0x%08x cdm1_fwd=0x%08x cdm2_fwd=0x%08x\n",
++		   airoha_fe_rr(ppe->eth, REG_FE_WAN_PORT),
++		   airoha_fe_rr(ppe->eth, REG_FE_PCE_CFG),
++		   airoha_fe_rr(ppe->eth, REG_QDMA_FC_WIFI_SP),
++		   airoha_fe_rr(ppe->eth, REG_CDM_FWD_CFG(1)),
++		   airoha_fe_rr(ppe->eth, REG_CDM_FWD_CFG(2)));
++	seq_printf(m, "fe_npu_regs fe0=0x%08x fe4=0x%08x fe8=0x%08x q0_glb=0x%08x q0_r6_base=0x%08x q0_r6_cpu=0x%08x q0_r6_dma=0x%08x\n",
++		   airoha_fe_rr(ppe->eth, 0x0fe0),
++		   airoha_fe_rr(ppe->eth, 0x0fe4),
++		   airoha_fe_rr(ppe->eth, 0x0fe8),
++		   airoha_qdma_rr(&ppe->eth->qdma[0], REG_QDMA_GLOBAL_CFG),
++		   airoha_qdma_rr(&ppe->eth->qdma[0], REG_TX_RING_BASE(6)),
++		   airoha_qdma_rr(&ppe->eth->qdma[0], REG_TX_CPU_IDX(6)),
++		   airoha_qdma_rr(&ppe->eth->qdma[0], REG_TX_DMA_IDX(6)));
+ 	seq_printf(m, "quiesced %d\n", READ_ONCE(ppe->en7523_quiesced));
+ 	seq_printf(m, "fault %d\n", READ_ONCE(ppe->en7523_fault));
+ 	seq_printf(m, "fault_reason %s\n",
+@@ -472,6 +491,7 @@
+ #undef P
+ 	seq_printf(m, "retired_dirty_entries %u\n",
+ 		   ready ? airoha_ppe_en7523_retired_dirty(ppe) : 0);
++	airoha_ppe_en7523_wifi_diag_dump(ppe, m);
+ 
+ 	return 0;
+ }
