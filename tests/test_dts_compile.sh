@@ -108,10 +108,11 @@ assert 'type = "critical";' not in dts
 
 protected = [
     "partition@0", "partition@80000", "partition@c0000",
-    "partition@3cc0000", "partition@3dc0000", "partition@47c0000", "partition@6dc0000",
+    "partition@3cc0000", "partition@3dc0000", "partition@47c0000",
+    "partition@51c0000", "partition@6dc0000", "partition@7000000",
 ]
 if mode == "ramboot":
-    protected += ["partition@1ec0000", "partition@6fc0000", "partition@7000000"]
+    protected += ["partition@1ec0000", "partition@6fc0000"]
 
 for part in protected:
     m = re.search(rf"{part}\s*\{{[^}}]+\}}", dts)

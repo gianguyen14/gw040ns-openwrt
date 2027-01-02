@@ -51,13 +51,3 @@
 &bootflag {
 	read-only;
 };
-
-&nand {
-	partitions {
-		bmt_pool: partition@7000000 {
-			label = "bmt_pool";
-			reg = <0x07000000 0x01000000>;
-			read-only;
-		};
-	};
-};

@@ -37,12 +37,13 @@ PROTECTED_STOCK_PARTS = (
     "partition@3cc0000",  # config
     "partition@3dc0000",  # userdata
     "partition@47c0000",  # safedata
+    "partition@51c0000",  # gap_inspect (28 MiB unmapped region, strictly RO)
     "partition@6dc0000",  # reservearea (MT7916 EEPROM + EN7571 BoB)
+    "partition@7000000",  # bmt_pool (16 MiB vendor BMT/BBT, strictly RO)
 )
 ALL_NAND_PARTS = PROTECTED_STOCK_PARTS + (
     "partition@1ec0000",  # tclinux_slave (Slot B)
     "partition@6fc0000",  # bootflag (single 128 KiB eraseblock)
-    "partition@7000000",  # bmt_pool (16 MiB vendor BMT/BBT read-only for R8 inspection)
 )
 
 
@@ -146,7 +147,7 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
             for dis_node in ("xmac@1fb60000", "phy@1faf0000", "lddla@70", "pcie@1fa91000", "pcie@1fa92000"):
                 m = re.search(rf"{dis_node}\s*\{{(.*?)\n\t?\}};", dts, re.S)
                 assert m and 'status = "disabled";' in m.group(1), f"{dis_node} is NOT disabled in ramboot DTB!"
-            print("[PASS] Embedded DTB (R7/R8 RAM-boot): ALL 10 SPI-NAND partitions read-only + GPON/BoB/PCIe disabled!")
+            print("[PASS] Embedded DTB (R7/R8 RAM-boot): ALL 11 SPI-NAND partitions read-only + GPON/BoB/PCIe disabled!")
         else:
             print("[PASS] Embedded DTB (Sysupgrade): 7 stock parts read-only, bootflag=128 KiB (0x20000), BoB@140477")
     except FileNotFoundError:

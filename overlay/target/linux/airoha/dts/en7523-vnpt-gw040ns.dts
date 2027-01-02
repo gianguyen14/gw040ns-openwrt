@@ -532,6 +532,16 @@
 		};
 
 		/*
+		 * Unmapped 28 MiB region (0x051c0000..0x06dc0000, 224 PEBs), exposed
+		 * strictly READ-ONLY on this research branch for Layout H silicon audit.
+		 */
+		gap_inspect: partition@51c0000 {
+			label = "gap_inspect";
+			reg = <0x051c0000 0x01c00000>;
+			read-only;
+		};
+
+		/*
 		 * Factory block at 0x06dc0000 (first 2.00 MiB of stock 2.25 MiB
 		 * reservearea, strictly read-only). Verified directly against live
 		 * GW040-NS mtd11.bin dump:
@@ -563,6 +573,16 @@
 		bootflag: partition@6fc0000 {
 			label = "bootflag";
 			reg = <0x06fc0000 0x00020000>;
+		};
+
+		/*
+		 * Trailing 16 MiB vendor BMT/BBT pool (0x07000000..0x08000000, 128 PEBs),
+		 * exposed strictly READ-ONLY for /sbin/gw040ns-bmt-inspect.
+		 */
+		bmt_pool: partition@7000000 {
+			label = "bmt_pool";
+			reg = <0x07000000 0x01000000>;
+			read-only;
 		};
 	};
 };
