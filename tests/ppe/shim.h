@@ -138,6 +138,8 @@ struct delayed_work { struct work_struct work; u64 due; };
 #define schedule_delayed_work(w, d) \
 	({ if (!(w)->work.pending) { (w)->work.pending = true; (w)->due = now_us + (d) * 10000ULL; } })
 static void run_pending_flush(void);
+#define flush_delayed_work(w) \
+	do { no_atomic(); if ((w)->work.pending) { (w)->work.pending = false; airoha_ppe_en7523_inv_work(&(w)->work); } } while (0)
 #define cancel_work_sync(w) ((w)->pending = false)
 #define cancel_delayed_work_sync(w) ((w)->work.pending = false)
 

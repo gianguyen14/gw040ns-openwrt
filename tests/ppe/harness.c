@@ -1253,6 +1253,74 @@ static void t_destroy_inplace_overflow(void)
 	pass(80);
 	CHECK(engine() && !ppe->en7523_fault && stat(table_switches) == sw0 + 1);
 }
+/* 955-02: a station leaves. Its flows are gone when the call returns, those of
+ * the others stay bound and the engine is never stopped.
+ */
+static struct airoha_flow_table_entry *wifi_flow(int ring, int wcid)
+{
+	struct airoha_flow_table_entry *e = flow();
+
+	e->data.ipv4.ib2 = FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, FE_PSE_PORT_GDM3) |
+			   AIROHA_FOE_IB2_PSE_QOS | FIELD_PREP(AIROHA_FOE_IB2_NBQ, ring);
+	e->data.ipv4.data = FIELD_PREP(AIROHA_FOE_CHANNEL, 6);
+	e->data.ipv4.l2.common.etype = wcid << 6;
+	return e;
+}
+static void t_station_leaves(void)
+{
+	struct airoha_flow_table_entry *a = wifi_flow(0, 5), *b = wifi_flow(1, 5);
+	long sw0 = stat(table_switches), q0 = stat(quiesce_events);
+
+	wed_allowed = true;
+	CHECK(bind(a, SLOT) && bind(b, SLOT + 1));
+	CHECK(bind(wifi_flow(0, 6), SLOT + 2));	/* another station */
+	CHECK(bind(wifi_flow(2, 5), SLOT + 3));	/* the same number on the other band */
+	CHECK(bind(flow(), SLOT + 4));
+	airoha_ppe_en7523_wdma_drop(&eth, 0, 5);
+	CHECK(engine() && !packet(SLOT, -1) && !packet(SLOT + 1, -1));
+	CHECK(packet(SLOT + 2, -1) && packet(SLOT + 3, -1) && packet(SLOT + 4, -1));
+	CHECK(!bind(a, SLOT) && !bind(b, SLOT + 1));
+	CHECK(stat(wdma_dropped) == 2 && stat(wdma_inplace) == 1);
+	CHECK(stat(table_switches) == sw0 && stat(quiesce_events) == q0);
+	airoha_ppe_en7523_wdma_drop(&eth, 0, 9);	/* had no flows: no wait, nothing */
+	CHECK(stat(wdma_inplace) == 1 && engine());
+	pass(1200);
+	CHECK(!ppe->en7523_fault && stat(orphan_bind) == 0);
+}
+/* The hardware writes the old entry back: known before the number is given away */
+static void t_station_bounce(void)
+{
+	wed_allowed = true;
+	CHECK(bind(wifi_flow(0, 5), SLOT));
+	packet(SLOT, 10);
+	airoha_ppe_en7523_wdma_drop(&eth, 0, 5);
+	CHECK(!engine() && stat(destroy_inplace_bounce) == 1);
+	pass(80);
+	CHECK(engine() && !packet(SLOT, -1) && !ppe->en7523_fault);
+}
+/* too many flows, the switch back to the old way, a whole WED: stop and wipe */
+static void t_station_wipe(void)
+{
+	wed_allowed = true;
+	for (int i = 0; i <= EN7523_PPE_INV_SLOTS; i++)
+		CHECK(bind(wifi_flow(0, 5), SLOT + i));
+	airoha_ppe_en7523_wdma_drop(&eth, 0, 5);
+	CHECK(!engine() && stat(quiesce_wdma) >= 1 && stat(wdma_inplace) == 0);
+	pass(80);
+	for (int i = 0; i <= EN7523_PPE_INV_SLOTS; i++)
+		CHECK(!packet(SLOT + i, -1));
+	CHECK(bind(wifi_flow(0, 5), SLOT));
+	en7523_destroy_wipe = 1;
+	airoha_ppe_en7523_wdma_drop(&eth, 0, 5);
+	CHECK(!engine());
+	pass(80);
+	en7523_destroy_wipe = 0;
+	CHECK(engine() && bind(wifi_flow(1, 7), SLOT));
+	airoha_ppe_en7523_wdma_drop(&eth, 0, -1);
+	CHECK(!engine());
+	pass(80);
+	CHECK(engine() && !packet(SLOT, -1) && !ppe->en7523_fault);
+}
 /* 954-04: BUSY stays set for 1500 ms (> 20 ms) while PPE stays stopped on CPU
  * path, then clears -> recovers cleanly without faulting and never sets EN=1
  * while BUSY=1.
@@ -1353,6 +1421,9 @@ int main(int argc, char **argv)
 		{ "in-place destroy verifies clean without table switches", t_destroy_inplace_clean },
 		{ "in-place destroy bounce triggers full table wipe", t_destroy_inplace_bounce },
 		{ "in-place destroy burst overflow coalesces into one wipe", t_destroy_inplace_overflow },
+		{ "a station leaves: only its flows go, no wipe", t_station_leaves },
+		{ "a station leaves, a slot comes back: wipe before the number is free", t_station_bounce },
+		{ "a station with many flows, a WED that goes away: wipe", t_station_wipe },
 		{ "BUSY clearing within 5 s grace recovers on CPU path", t_busy_grace_recovers },
 		{ "BUSY clearing after late write-back re-verifies clean", t_busy_grace_post_port },
 #endif

@@ -31,3 +31,4 @@
 954-08-airoha-ppe-en7523-wifi-up-diag.patch
 954-09-airoha-ppe-en7523-dedup-wipes-and-l2b-diag.patch
 954-10-airoha-ppe-en7523-foe-type-match.patch
+955-02-airoha-ppe-en7523-station-leaves-in-place.patch

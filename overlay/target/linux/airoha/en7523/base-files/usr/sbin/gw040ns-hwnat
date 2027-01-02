@@ -8,6 +8,7 @@
 # gw040ns-accel writes that option back to 0 at every boot and when it stops, so what the
 # user wants is kept in gw040ns_accel.main.auto. $BOX says that the option shows it now:
 # only then does a 0 mean that the user took it away.
+# gw040ns_accel.main.wifi_up=1 (default 0) adds Wi-Fi uploads, it needs the NPU.
 # Without the NPU firmware, or when the Wi-Fi part fails, only HW NAT is started. A modem
 # that dies while this starts keeps $T: nothing is started until the user asks again.
 R=${ROOT:-} A=${ACCEL:-gw040ns-accel} U=${UNIT:-1}
@@ -58,7 +59,14 @@ run() {
 		fi
 	else say "no NPU firmware: HW NAT only"; fi
 	if [ "$wed" = 1 ]; then set -- wdma; else set -- wifi; fi
-	if ! { $A set downstream on && $A set "$1" on && $A enable 900; }; then
+	ok=0
+	if $A set downstream on && $A set "$1" on; then
+		# its own wish, off by default: without it everything else still starts
+		[ "$wed" = 0 ] || [ "$(uci -q get gw040ns_accel.main.wifi_up)" != 1 ] || $A set wifi_up on ||
+			say "no hardware for Wi-Fi uploads this time"
+		$A enable 900 && ok=1
+	fi
+	if [ "$ok" = 0 ]; then
 		say "HW NAT refused: software"; off; rm -f "$T"; sync; return 1
 	fi
 	# it runs: the firewall page may say so. The boot script takes it back before the

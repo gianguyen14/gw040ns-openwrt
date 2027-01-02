@@ -1,0 +1,120 @@
+From: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+Subject: [PATCH] net: airoha: ppe: EN7523: clear only the flows of a leaving station
+
+Every Wi-Fi station that left stopped the PPE and wiped the whole table, and the
+flows of everybody else went through the CPU until they were bound again. With
+mesh nodes and roaming phones that is the most common reason for a wipe.
+
+Use the verified clearing of single slots, as for a closed connection. The
+station number may be given to another station afterwards, so wait for the check
+before returning. SRAM slots, more than 64 slots at once, a slot that the
+hardware writes back, en7523_destroy_wipe=1 and a WED that goes away as a
+whole still stop the engine and wipe.
+
+Signed-off-by: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -995,6 +995,7 @@
+ 		atomic64_t wdma_bind_prepared;
+ 		atomic64_t wdma_reject;
+ 		atomic64_t wdma_dropped;
++		atomic64_t wdma_inplace;
+ 		atomic64_t destroy_not_bound;
+ 		atomic64_t unbind_dropped;
+ 		atomic64_t sram_slot_skipped;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -5086,9 +5086,12 @@
+ 
+ /* A WED is going away (wcid < 0) or one of its stations is (wcid >= 0): no
+  * flow may reach it any more. The software entries are unlinked first, so a
+- * packet cannot bind them again, then the engine is stopped and the table
+- * wiped and verified by the flush work before it restarts. When this returns
+- * the PPE forwards nothing from the old table. The nf_flowtable entries stay
++ * packet cannot bind them again. For one station with few flows only its slots
++ * are cleared, and read again after the settle time before this returns: the
++ * flows of everybody else go on. Otherwise, or when the hardware has written a
++ * slot back, the engine is stopped and the table wiped and verified by the
++ * flush work before it restarts. Either way, when this returns the PPE forwards
++ * nothing to the station. The nf_flowtable entries stay
+  * and use the CPU path until they time out or are torn down.
+  * Process context; must not be called with hw_lock of the WED driver held.
+  */
+@@ -5098,6 +5101,7 @@
+ 	struct airoha_flow_table_entry *e;
+ 	struct rhashtable_iter iter;
+ 	u32 ring, id, dropped = 0;
++	bool wipe = wcid < 0, stopped = false;
+ 
+ 	if (!ppe || !airoha_is(eth, en7523) || !READ_ONCE(ppe->en7523_ready))
+ 		return;
+@@ -5112,27 +5116,45 @@
+ 			break;
+ 		}
+ 		spin_lock_bh(&ppe_lock);
+-		if (e->type == FLOW_TYPE_L4 &&
+-		    airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) &&
+-		    ring / 2 == wdma_idx &&
+-		    (wcid < 0 || id == wcid)) {
+-			hlist_del_init(&e->list);
+-			e->hash = 0xffff;
+-			/* now for the slot just given up, and again below for
+-			 * a flow that was bound after an early wipe
+-			 */
+-			if (!dropped++)
+-				airoha_ppe_en7523_quiesce_for(ppe,
+-							      EN7523_Q_WDMA);
++		if (e->type != FLOW_TYPE_L4 ||
++		    !airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) ||
++		    ring / 2 != wdma_idx || (wcid >= 0 && id != wcid)) {
++			spin_unlock_bh(&ppe_lock);
++			continue;
+ 		}
++		dropped++;
++		if (!wipe) {
++			/* e stays valid under flow_offload_mutex */
++			spin_unlock_bh(&ppe_lock);
++			if (!airoha_ppe_foe_flow_remove_one(ppe, e, true))
++				continue;
++			wipe = true;
++			spin_lock_bh(&ppe_lock);
++		}
++		hlist_del_init(&e->list);
++		e->hash = 0xffff;
++		/* now for the slot just given up, and again below for
++		 * a flow that was bound after an early wipe
++		 */
++		if (!stopped)
++			airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_WDMA);
++		stopped = true;
+ 		spin_unlock_bh(&ppe_lock);
+ 	}
+ 	rhashtable_walk_stop(&iter);
+ 	rhashtable_walk_exit(&iter);
+-	if (dropped)
++	if (dropped && wipe)
+ 		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_WDMA);
+ 	mutex_unlock(&flow_offload_mutex);
+ 
++	if (dropped && !wipe) {
++		/* the station number may be given away after this: wait for the
++		 * check, which stops the engine if a slot came back
++		 */
++		msleep(2 * EN7523_PPE_INV_SETTLE_MS);
++		flush_delayed_work(&ppe->en7523_inv_work);
++		atomic64_inc(&ppe->en7523_stats.wdma_inplace);
++	}
+ 	atomic64_add(dropped, &ppe->en7523_stats.wdma_dropped);
+ }
+ 
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -482,6 +482,7 @@
+ 	P(wdma_bind_prepared);
+ 	P(wdma_reject);
+ 	P(wdma_dropped);
++	P(wdma_inplace);
+ 	P(destroy_not_bound);
+ 	P(unbind_dropped);
+ 	P(sram_slot_skipped);

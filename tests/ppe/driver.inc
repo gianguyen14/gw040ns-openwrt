@@ -503,6 +503,7 @@ struct airoha_ppe {
 		atomic64_t wdma_bind_prepared;
 		atomic64_t wdma_reject;
 		atomic64_t wdma_dropped;
+		atomic64_t wdma_inplace;
 		atomic64_t destroy_not_bound;
 		atomic64_t unbind_dropped;
 		atomic64_t sram_slot_skipped;
@@ -3178,6 +3179,7 @@ void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid)
 	struct airoha_flow_table_entry *e;
 	struct rhashtable_iter iter;
 	u32 ring, id, dropped = 0;
+	bool wipe = wcid < 0, stopped = false;
 
 	if (!ppe || !airoha_is(eth, en7523) || !READ_ONCE(ppe->en7523_ready))
 		return;
@@ -3192,27 +3194,45 @@ void airoha_ppe_en7523_wdma_drop(struct airoha_eth *eth, int wdma_idx, int wcid)
 			break;
 		}
 		spin_lock_bh(&ppe_lock);
-		if (e->type == FLOW_TYPE_L4 &&
-		    airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) &&
-		    ring / 2 == wdma_idx &&
-		    (wcid < 0 || id == wcid)) {
-			hlist_del_init(&e->list);
-			e->hash = 0xffff;
-			/* now for the slot just given up, and again below for
-			 * a flow that was bound after an early wipe
-			 */
-			if (!dropped++)
-				airoha_ppe_en7523_quiesce_for(ppe,
-							      EN7523_Q_WDMA);
+		if (e->type != FLOW_TYPE_L4 ||
+		    !airoha_ppe_en7523_is_wdma_egress(&e->data, &ring, &id) ||
+		    ring / 2 != wdma_idx || (wcid >= 0 && id != wcid)) {
+			spin_unlock_bh(&ppe_lock);
+			continue;
 		}
+		dropped++;
+		if (!wipe) {
+			/* e stays valid under flow_offload_mutex */
+			spin_unlock_bh(&ppe_lock);
+			if (!airoha_ppe_foe_flow_remove_one(ppe, e, true))
+				continue;
+			wipe = true;
+			spin_lock_bh(&ppe_lock);
+		}
+		hlist_del_init(&e->list);
+		e->hash = 0xffff;
+		/* now for the slot just given up, and again below for
+		 * a flow that was bound after an early wipe
+		 */
+		if (!stopped)
+			airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_WDMA);
+		stopped = true;
 		spin_unlock_bh(&ppe_lock);
 	}
 	rhashtable_walk_stop(&iter);
 	rhashtable_walk_exit(&iter);
-	if (dropped)
+	if (dropped && wipe)
 		airoha_ppe_en7523_quiesce_for(ppe, EN7523_Q_WDMA);
 	mutex_unlock(&flow_offload_mutex);
 
+	if (dropped && !wipe) {
+		/* the station number may be given away after this: wait for the
+		 * check, which stops the engine if a slot came back
+		 */
+		msleep(2 * EN7523_PPE_INV_SETTLE_MS);
+		flush_delayed_work(&ppe->en7523_inv_work);
+		atomic64_inc(&ppe->en7523_stats.wdma_inplace);
+	}
 	atomic64_add(dropped, &ppe->en7523_stats.wdma_dropped);
 }
 

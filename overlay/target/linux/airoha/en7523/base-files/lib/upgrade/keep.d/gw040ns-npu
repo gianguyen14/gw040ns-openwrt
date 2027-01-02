@@ -1,2 +1,3 @@
 /lib/firmware/airoha/en7523_npu_rv32.bin
 /lib/firmware/airoha/en7523_npu_data.bin
+/etc/gw040ns-extdata.enabled

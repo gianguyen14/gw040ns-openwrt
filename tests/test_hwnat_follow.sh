@@ -20,10 +20,10 @@ X
 	cat >> "$T/bin/accel" <<'X'
 case "$1" in enable) : > $ROOT/var/run/gw040ns-accel/ppe ;; disable) rm -f $ROOT/var/run/gw040ns-accel/ppe; echo 0 > $ROOT/../hw ;; esac
 X
-	echo 0 > "$T/hw"; echo 0 > "$T/auto"
+	echo 0 > "$T/hw"; echo 0 > "$T/auto"; echo 0 > "$T/up"
 	cat > "$T/bin/uci" <<X
 #!/bin/sh
-case "\$3" in *offloading_hw*) f=$T/hw ;; *auto*) f=$T/auto ;; esac
+case "\$3" in *offloading_hw*) f=$T/hw ;; *auto*) f=$T/auto ;; *wifi_up*) f=$T/up ;; esac
 case "\$2" in get) cat \$f ;; set) echo "\${3#*=}" > \$f ;; esac
 X
 	chmod +x "$T"/bin/*; rm -f "$T/fail" "$T/onsleep"
@@ -34,6 +34,10 @@ grow='case "$1" in 600) sed -i "s/band0_rx_packets .*/band0_rx_packets 99/" '$T'
 ALL="preflight;arm 900;set wed on;set downstream on;set wdma on;enable 900;"
 
 mk; echo "$grow" > "$T/onsleep"; go; is "all three" "$calls $tried $rc" "${ALL}keep;tried kept; 0 0"
+UP="preflight;arm 900;set wed on;set downstream on;set wdma on;set wifi_up on;enable 900;"
+mk; echo 1 > "$T/up"; echo "$grow" > "$T/onsleep"; go; is "uploads asked for: all four" "$calls $tried $rc" "${UP}keep;tried kept; 0 0"
+mk; echo 1 > "$T/up"; echo "set wifi_up on" > "$T/fail"; echo "$grow" > "$T/onsleep"; go; is "uploads refused: the rest starts" "$calls $tried $rc" "${UP}keep;tried kept; 0 0"
+mk; echo 1 > "$T/up"; rm "$ROOT"/lib/firmware/airoha/*data.bin; go; is "uploads asked for, no NPU firmware: not tried" "$calls" "preflight;set downstream on;set wifi on;enable 900;keep;tried kept;"
 mk; go; is "Wi-Fi hears nobody: software" "$calls $tried $rc" "${ALL}disable; 0 1"
 mk; rm "$ROOT"/lib/firmware/airoha/*data.bin; go; is "no firmware: HW NAT only" "$calls $tried" "preflight;set downstream on;set wifi on;enable 900;keep;tried kept; 0"
 mk; npu 1 1 5; go; is "NPU used in this boot: HW NAT only" "$calls" "preflight;set downstream on;set wifi on;enable 900;keep;tried kept;"

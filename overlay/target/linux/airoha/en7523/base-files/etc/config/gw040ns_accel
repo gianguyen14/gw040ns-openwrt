@@ -12,3 +12,6 @@ config accel 'main'
 	option ipv4_udp '1'
 	option ipv6_tcp '0'
 	option ipv6_udp '0'
+	# Wi-Fi uploads through the NPU and the PPE, whenever the firewall option starts
+	# HW NAT, WED and NPU. EXPERIMENTAL. 1: on
+	option wifi_up '0'

@@ -3,16 +3,32 @@
 		"description": "GW040-NS EN7523 hardware acceleration",
 		"read": {
 			"file": {
-				"/usr/sbin/gw040ns-accel status --json": [ "exec" ],
-				"/usr/sbin/gw040ns-accel validate": [ "exec" ]
-			}
+				"/usr/sbin/gw040ns-accel status --json": [
+					"exec"
+				],
+				"/usr/sbin/gw040ns-accel validate": [
+					"exec"
+				]
+			},
+			"uci": [
+				"gw040ns_accel"
+			]
 		},
 		"write": {
 			"file": {
-				"/usr/sbin/gw040ns-accel enable": [ "exec" ],
-				"/usr/sbin/gw040ns-accel keep": [ "exec" ],
-				"/usr/sbin/gw040ns-accel disable": [ "exec" ]
-			}
+				"/usr/sbin/gw040ns-accel enable": [
+					"exec"
+				],
+				"/usr/sbin/gw040ns-accel keep": [
+					"exec"
+				],
+				"/usr/sbin/gw040ns-accel disable": [
+					"exec"
+				]
+			},
+			"uci": [
+				"gw040ns_accel"
+			]
 		}
 	}
 }

@@ -1,0 +1,83 @@
+From: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+Subject: [PATCH] net: airoha: find the LAN port of frames the EN7523 switch traps
+
+The receive descriptor carries 8 bits of the switch tag. Only bits 2:0 are the
+port; the whole field was used as an index. A frame with another bit set got no
+port and was lost in the DSA code.
+
+The vendor driver of this modem takes bits 2:0 as the port, ignores bits 7 to 9
+and treats a frame with any other bit as not from a LAN port. Do the same with
+the bits that are in the field. This fits what was seen with a cable loop on a
+modem: BPDUs reached eth0 and never lan2 or lan4, so STP put both ports to
+forwarding. Which bit the trap sets has not been read on hardware:
+rx_dsa_tag_flags and rx_dsa_no_port in "ethtool -S eth0" count both cases.
+
+Signed-off-by: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2141,10 +2141,23 @@
+ 			u32 msg0 = le32_to_cpu(READ_ONCE(desc->msg0));
+ 			u32 sptag = FIELD_GET(QDMA_ETH_RXMSG_SPTAG, msg0);
+ 
++			/* EN7523: the switch sets more than the port. Taken
++			 * as a port number, such a frame has no port and is
++			 * lost in the DSA code.
++			 */
++			if (airoha_is(eth, en7523) &&
++			    sptag > EN7523_SPTAG_PORT_MASK &&
++			    !(sptag & EN7523_SPTAG_FOREIGN_MASK)) {
++				atomic64_inc(&port->sptag_flags);
++				sptag &= EN7523_SPTAG_PORT_MASK;
++			}
++
+ 			if (sptag < ARRAY_SIZE(port->dsa_meta) &&
+ 			    port->dsa_meta[sptag])
+ 				skb_dst_set_noref(q->skb,
+ 						  &port->dsa_meta[sptag]->dst);
++			else
++				atomic64_inc(&port->sptag_no_port);
+ 		}
+ 
+ 		msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
+@@ -6201,6 +6214,8 @@
+ 	"hw_lro_packets",
+ 	"hw_lro_segs",
+ 	"hw_lro_dropped",
++	"rx_dsa_tag_flags",
++	"rx_dsa_no_port",
+ };
+ 
+ /* Of all rings of the QDMA block: the ports of one block share them. */
+@@ -6327,6 +6342,8 @@
+ 	data[46] = xpon_sum[22];
+ 	data[47] = xpon_sum[23];
+ 	data[48] = xpon_sum[24];
++	data[52] = dev->port ? atomic64_read(&dev->port->sptag_flags) : 0;
++	data[53] = dev->port ? atomic64_read(&dev->port->sptag_no_port) : 0;
+ }
+ 
+ static const struct ethtool_ops airoha_ethtool_ops = {
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -802,6 +802,8 @@
+ 	spinlock_t lock;
+ 
+ 	struct metadata_dst *dsa_meta[AIROHA_MAX_DSA_PORTS];
++	atomic64_t sptag_flags;		/* port found next to other bits */
++	atomic64_t sptag_no_port;
+ };
+ 
+ #define AIROHA_RXD4_PPE_CPU_REASON			GENMASK(20, 16)
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -1002,6 +1002,9 @@
+ #define EN7523_QDMA_ETH_RXMSG_GEM_MASK	GENMASK(29, 14)
+ #define EN7523_QDMA_ETH_RXMSG_NO_MIC_MASK	BIT(30)
+ #define QDMA_ETH_RXMSG_SPTAG		GENMASK(21, 14)
++/* of the SPTAG: the port, and bits that no frame of a LAN port has */
++#define EN7523_SPTAG_PORT_MASK		GENMASK(2, 0)
++#define EN7523_SPTAG_FOREIGN_MASK	GENMASK(6, 3)
+ /* RX MSG1 */
+ #define QDMA_ETH_RXMSG_DEI_MASK		BIT(31)
+ #define EN7523_QDMA_ETH_RXMSG_DEI_MASK	BIT(30)

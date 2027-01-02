@@ -439,6 +439,8 @@ air() { mkdir -p "$D/air/ap0/statistics" "$D/air/lan1/statistics"; : > "$D/air/a
 	echo \$((\$(cat \$S/tx_bytes) + $1)) > \$S/tx_bytes; echo \$((\$(cat \$S/tx_packets) + 1000)) > \$S/tx_packets
 	x=\$(awk '\$1 == "wifi_cpu_xmit" {print \$2}' "$D/dbg"); sed -i "/^wifi_cpu_xmit/d" "$D/dbg"; echo "wifi_cpu_xmit \$((\${x:-0} + $2))" >> "$D/dbg"
 	EOF
+	# the kernel log of the modem, not of the computer the test runs on
+	printf '#!/bin/sh\necho "[ 1.0] airoha_eth: fine"\ncat %s/klog 2>/dev/null\nexit 0\n' "$D" > "$D/bin/dmesg"; rm -f "$D/klog"
 	chmod +x "$D/bin/"*; }
 wc_run() { set +e; out=$(env PATH="$D/bin:$PATH" GW040NS_WIFICHECK_OUT="$D/out.txt" GW040NS_WIFICHECK_ACCEL="$D/bin/accel" GW040NS_WIFICHECK_NET="$D/air" GW040NS_WIFICHECK_STAT="$D/stat" GW040NS_ACCEL_DBG="$D/dbg" ${WSH:-sh} $WC 10 2>&1); rc=$?; set -e; }
 last() { echo "$rc $(echo "$out" | grep -o 'RESULT: [A-Z ]*[A-Z]' | tail -1) $(tail -1 "$D/acalls")"; }
@@ -450,6 +452,7 @@ is "  and what the driver counted" "$(echo "$out" | grep -c '^RESULT: NOT PROVEN
 knobs_dev; air 1000 0; wc_run; is "  nobody downloads" "$(last)" "1 RESULT: NOTHING PROVEN disable"
 knobs_dev; air 100000000 1000; touch "$D/refuse"; wc_run; is "  HW NAT refused" "$(last)" "1 RESULT: HW NAT disable"
 knobs_dev; air 100000000 1000; sed -i 's/^fault 0/fault 1/' "$D/dbg"; wc_run; is "  PPE fault" "$(last)" "1 RESULT: FAIL disable"
+knobs_dev; air 100000000 1000; echo "[ 2.0] WARNING: CPU: 0 PID: 1 at net" > "$D/klog"; wc_run; is "  a warning in the kernel log" "$(last)" "1 RESULT: FAIL disable"
 
 # a kernel that rejects the write (fault latched, -EIO) must not look like success
 reset_dev; echo 1 > "$D/fw_hw"; mkdir "$D/params/ro"; rm "$D/params/en7523_hw_offload"

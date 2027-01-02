@@ -16,3 +16,4 @@
 940-03-airoha-eth-pcs-api-legacy.patch
 940-06-airoha-pcs-en7523-api-port.patch
 951-01-net-dsa-mt7530-en7523-storm-control-policer.patch
+955-01-net-airoha-en7523-lan-port-of-trapped-frames.patch
