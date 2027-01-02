@@ -340,3 +340,26 @@ kernel error line), returning `RESULT: FAIL` in that host environment.
      pending `IPv4 5T` flow (`e != NULL`): `airoha_ppe_foe_insert_entry()` does not check that the hardware `UNBIND`
      slot's packet type matches `e->data`'s packet type, allowing a `5T` flow to be written into a dead `L2B` bucket.
    - Follow-up candidate (`dp5.6`): add a `hw_type == sw_type` guard in `airoha_ppe_foe_insert_entry()` on EN7523.
+4. **22-minute soak test (`uptime 22 min`, `load 0.19, 0.25, 0.25`):**
+   - `hw_tx_ok_pkts`: `421,735 -> 1,230,656` (`+808,921`, `+587.47 MiB`); `xpon_tx_qdma_enq`: `232,230 -> 278,482`
+     (`+46,252`, `5.72%` via CPU); `xpon_tx_oam`: `399 -> 400`.
+   - **HW bypass (`PPE1 -> GDM2/GPON`):** **`+762,668` packets (`94.28%`)** during 18 minutes of normal use (`951,774`
+     total since boot).
+   - **Zero wipes for 18 straight minutes** (`table_switches 8 -> 8`, last wipe at `232.9 s`); `quiesce_events 6 -> 6`,
+     `quiesce_destroy 0`, `destroy_inplace_ok 2,272` (`bounce 0`, `overflow 0`), `destroy_not_bound 842`, `fault 0`,
+     `busy_recovered 0`, `busy_wait_max_ms 0`, `wifi_up_commit_err 0`, `wifi_up_reject 0`, `omcictl state: 5`,
+     `agent-operational: 1`, `bosa-alarms: 0`.
+   - Confirmed smoking-gun dead-bucket thrash: `wifi_diag_unb_5t n=947 sw=0x2791 st=1 ty=2 rw=1 dev=phy2-ap1` showed
+     `w12` containing the rewritten PPPoE BRAS MAC and gateway MAC from a prior `IPv4 5T` commit inside `L2B` slot
+     `0x2791`, recurring `n=18 -> 324` (`+306` hits in 18 minutes). Zero `L2B ^ 0x0294` recurrence on `phy3-ap0`.
+
+### Refuse commit on `STATE_UNBIND` packet-type mismatch (`954-10`, `SOURCE-VERIFIED` / `MODEL-TESTED`)
+
+- In `airoha_ppe_foe_insert_entry()` on EN7523, when `state == AIROHA_FOE_STATE_UNBIND` and
+  `FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) != FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1)`,
+  skip the commit, keep `e` in `pending_flows`, and increment `type_mismatch` in `/sys/kernel/debug/ppe/en7523_accel`.
+- `en7523_wifi_up` remains off by default; all `BUSY` and fail-closed guards remain unchanged.
+- Verified offline (`test_ppe_gate_source.sh` ASan/UBSan + 600 fuzz + negative controls `rc3`/`test2`,
+  `test_patch_series.sh` 117/117 with `--fuzz=0` round-trip on 48 patches / 21 files, `driver.inc` byte-identical to
+  the built kernel tree, `test_secret_scan.sh`, `test_markdown_links.py`) and QEMU HIL 6/6 (`ipv6`, `validate`,
+  `down`, `gpon`, `wifi`, `waccel` all `rc=0`).

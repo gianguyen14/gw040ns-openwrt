@@ -506,6 +506,7 @@ struct airoha_ppe {
 		atomic64_t destroy_not_bound;
 		atomic64_t unbind_dropped;
 		atomic64_t sram_slot_skipped;
+		atomic64_t type_mismatch;
 		atomic64_t audit_runs;
 		atomic64_t orphan_bind;
 		atomic64_t sram_port_fail;
@@ -1605,6 +1606,12 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 			if (e->ingress == AIROHA_FLOW_FROM_WIFI)
 				airoha_ppe_en7523_wifi_diag(ppe, e, skb, sw_idx,
 							   hwe, rx_wlan);
+			if (state == AIROHA_FOE_STATE_UNBIND &&
+			    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
+			    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1)) {
+				atomic64_inc(&ppe->en7523_stats.type_mismatch);
+				goto unlock;
+			}
 			if (!airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx,
 							 rx_wlan)) {
 				hlist_del_init(&e->list);

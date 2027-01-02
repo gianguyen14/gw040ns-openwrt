@@ -1,0 +1,55 @@
+From: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+Subject: [PATCH] net: airoha: ppe: refuse EN7523 commit on UNBIND packet-type mismatch
+
+On live GW040-NS silicon (v1.3.1-dp5.5, 22-minute soak test), a Wi-Fi
+station behind a secondary router on br-lan sends routed IPv4 frames
+whose DMAC is that router's MAC rather than FE_LAN_MAC. PPE1 hashes
+them as L2B (ty=2, sw=0x2790/0x2791), while Linux matches the pending
+IPv4 5T flow (ty=0) by tuple and overwrites the L2B slot with a 5T
+entry (verified by w12 holding the rewritten PPPoE BRAS MAC in 0x2791).
+PPE1 then re-emits UNBIND ty=2, thrashing the dead bucket 324 times in
+18 minutes.
+
+On EN7523, when the offered slot is STATE_UNBIND, refuse to commit if
+the hardware packet type differs from e->data's packet type. Leave the
+flow in pending_flows and count skips in debugfs (type_mismatch).
+
+No default-path changes; en7523_wifi_up remains off by default.
+
+Signed-off-by: Truong Pham Gia Nguyen <231934554+gianguyen14@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -996,6 +996,7 @@
+ 		atomic64_t destroy_not_bound;
+ 		atomic64_t unbind_dropped;
+ 		atomic64_t sram_slot_skipped;
++		atomic64_t type_mismatch;
+ 		atomic64_t audit_runs;
+ 		atomic64_t orphan_bind;
+ 		atomic64_t sram_port_fail;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2625,6 +2625,12 @@
+ 			if (e->ingress == AIROHA_FLOW_FROM_WIFI)
+ 				airoha_ppe_en7523_wifi_diag(ppe, e, skb, sw_idx,
+ 							   hwe, rx_wlan);
++			if (state == AIROHA_FOE_STATE_UNBIND &&
++			    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
++			    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1)) {
++				atomic64_inc(&ppe->en7523_stats.type_mismatch);
++				goto unlock;
++			}
+ 			if (!airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx,
+ 							 rx_wlan)) {
+ 				hlist_del_init(&e->list);
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -451,6 +451,7 @@
+ 	P(wifi_up_commit_err);
+ 	P(wifi_up_reject);
+ 	P(ingress_reject_br);
++	P(type_mismatch);
+ 	P(lan_mac_sync);
+ 	P(gpon_down_prepared);
+ 	P(gpon_revalidate_update);
