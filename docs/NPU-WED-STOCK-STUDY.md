@@ -52,8 +52,8 @@ Everything past that is imported from the kernel image: `boot_npu_core`,
 buffer address through a mailbox, i.e. the NPU is a **Wi-Fi offload engine**,
 and `get_gdmpSram_dev` suggests it also sits behind a GDM-side SRAM.
 `host_dump_npu_csr` prints per core: cycle and instruction counters, `MTVAL`,
-`MCAUSE`, `MEPC`, `MSTATUS`, `MICAUSE` (standard RISC-V machine CSRs plus an
-Andes-style `MICAUSE`).
+`MCAUSE`, `MEPC`, `MSTATUS`, `MICAUSE` (standard RISC-V machine CSRs plus a
+MediaTek `MD32RV` custom `MICAUSE`; corrected from earlier Andes heuristic in [DP7.3-NPU-ISA.md](dp7/DP7.3-NPU-ISA.md)).
 
 **What the firmware touches (address constants built with lui/addi, aligned
 only; 19,730 instructions decoded):**

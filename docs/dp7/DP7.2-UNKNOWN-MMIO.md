@@ -10,7 +10,7 @@ Pure static RE & binary archaeology (zero production edits, zero firmware builds
 | `g040e5_kernel.bin` (Linux `4.4.115`, ARM32) | `7,376,896 B` | `VA = file_off + 0xc0088000` (both `.text` & `.rodata`) | `__ksymtab` @ `0x644884` (`ENABLE_BUS_UTIL` fn `0xc00a665c` -> file `0x1e65c`, str `0xc06ddf68` -> file `0x655f68`) |
 | `mtd0.bin` (`BL2`, ARM32 + Thumb-2) | `524,288 B` | Pre-BL2 stub `0x0000..0x0bff`; **BL2 starts @ `0x0c00`, `VA = 0x08000000 + (file_off - 0xc00)`** | `0x1e823990` (file `0x3990`) loads `0x0801a3fb` -> file `0x1affb` (`\r\nERROR !!! Rbus timeout happended before !!!`) |
 | `bl31_or_bl32.bin` (TF-A v2.1, AArch64 EL3) | `32,896 B` | **`VA = 0x80003000 + file_off`** | Pointer @ `0x6438` = `0x800093c4` -> file `0x63c4` (`"armpll(500~950MHz)"`) |
-| `npu_rv32.bin` (Andes RV32IMC) | `60,552 B` | **`VA = 0x84000000 + file_off`** | Byte-identical across `G040E5` & `42X6` (`sha256: 672713bed56b29fe...`); `.data` (`npu_data.bin`, `712 B`, `546d7e0bcf97b7d7...`) at `0x1e900000` |
+| `npu_rv32.bin` (MediaTek `MD32RV` RV32IMC) | `60,552 B` | **`VA = 0x84000000 + file_off`** | Byte-identical across `G040E5` & `42X6` (`sha256: 672713bed56b29fe...`); `.data` (`npu_data.bin`, `712 B`, `546d7e0bcf97b7d7...`) at `0x1e900000` |
 | Stock DTB (`G040E5` `fdt@1.bin` vs `42X6` `dtb_0xfc.dtb`) | `7,961 B` | Identical (`0` diff lines) | Confirmed via `dtc -I dtb -O dts` + `difflib.unified_diff` |
 
 ---

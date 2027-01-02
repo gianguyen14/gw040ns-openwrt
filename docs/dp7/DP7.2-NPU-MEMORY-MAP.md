@@ -10,10 +10,10 @@ Sources analyzed:
 
 ## 1. NPU Instruction Architecture & Firmware Capabilities (`STOCK-VERIFIED`)
 
-Static scan via `rv32_andes_study.py` + `riscv64-linux-gnu-objdump -m riscv:rv32` on `npu_rv32.bin`:
-- **ISA:** **Andes V5 RV32IMC + vendor extensions** (`std_rv32i_m = 9,340`, `rv32c_16b = 10,020`, `std_csr = 95`, `andes_csr = 24`, **`vendor_0x67 = 615`**, **`custom_ext = 54`** — 669 total Andes vendor instructions).
-- **Toolchain signature:** `npu_data.bin` @ `0x1c4` carries `Dinkumware V6.40:0009` (Andes AndeSight/vendor RV32 SDK). Build date in `.rodata` (`0x8400dca7`): **`Nov 10 2022`**, version string (`0x8400e11d`): **`V1.001`**.
-- **Boot PMA / Cache Table (`0x84000020..0x840000f8`, Andes CSRs `0x7c0`, `0x9c0`, `0x9dd/0x9df`, `0x9e0..0x9e6`, `0x9f0..0x9f6`):**
+Static scan via `riscv64-linux-gnu-objdump -D -b binary -m riscv:rv32 -M no-aliases` cross-referenced with `OpenNPU` (superseding the earlier heuristic `rv32_andes_study.py` label; full breakdown in [DP7.3-NPU-ISA.md](DP7.3-NPU-ISA.md)):
+- **ISA:** **MediaTek `MD32RV` RV32IMC + vendor extensions** (**`1,183` non-RV32IMC instruction occurrences / `917` unique 32-bit encodings** across `18,316` `.text` instructions: `607` `op=0x67` branch-imm, `536` `op=0x33` bitmanip/scaled-add/clz, `38` `op=0x0b` post-inc load/store, and `2` `op=0x0f, f3=4` `0x0005400f` `md.cache.op a0`). Earlier DP7.2 heuristic scanning mislabeled these cores "Andes V5" (`669` hits) due to overlapping custom CSR numbers (`0x7c0`, `0x9c0`, `0x9e0..0x9f6`).
+- **Toolchain signature:** `npu_data.bin` @ `0x1c4` carries `Dinkumware V6.40:0009` (MediaTek/vendor `MD32RV` RV32 SDK). Build date in `.rodata` (`0x8400dca7`): **`Nov 10 2022`**, version string (`0x8400e11d`): **`V1.001`**.
+- **Boot PMA / Cache Table (`0x84000020..0x840000f8`, `MD32RV` custom CSRs `0x7c0`, `0x9c0`, `0x9dd/0x9df`, `0x9e0..0x9e6`, `0x9f0..0x9f6`):**
   - `0x00000000..0x00000400` (`0x360`)
   - `0x1c000000..0x1e800000` (Device/NC `0x0e0`)
   - **`0x1e800000..0x1e860000`** (**384 KiB NPU Packet SRAM — Cacheable `0x3e0`**)

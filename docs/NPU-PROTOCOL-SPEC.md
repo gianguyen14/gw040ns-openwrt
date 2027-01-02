@@ -31,9 +31,9 @@ and `0x8400f000`).
 The packet buffer that `npu.ko` hands over with command 9 is 22 MiB (`0x1600000`),
 taken from low memory by the stock kernel at boot.
 
-The firmware is an Andes-style RV32IMC core (custom CSRs `0x7c0..`, `0x9c0..`
-for memory attributes; capstone mis-decodes a few custom opcodes as
-`.byte`). Entry: the first `0x20` bytes are NOP vectors, init at `0x20`
+The firmware runs on a MediaTek `MD32RV` RV32IMC core (custom CSRs `0x7c0..`, `0x9c0..`
+overlap Andes CSR numbering; corrected in [DP7.3-NPU-ISA.md](dp7/DP7.3-NPU-ISA.md);
+capstone mis-decodes vendor opcodes as `.byte`). Entry: the first `0x20` bytes are NOP vectors, init at `0x20`
 programs the memory-attribute CSRs for `0x1c000000`, `0x1e800000`,
 `0x1e860000`, `0x20000000`, `0x30000000`, `0x80000000`; hart 0 then checks
 `0x1ec0c140`, clears bss, sets `sp = 0x30004000` and calls `main`.

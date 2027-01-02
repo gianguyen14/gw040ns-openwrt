@@ -1,5 +1,7 @@
 # DP7.3 — Handoff to Claude (NPU Microarchitecture, Dataplane, RBUS Telemetry & P2 Blocks)
 
+> **Unified Final Entry Point:** All DP7–DP7.3 findings, corrected BL31/MD32RV audits, cross-engine conflict matrices, variant plans, and executable silicon validation tasks are consolidated in **[CLAUDE-MASTER-HANDOFF.md](CLAUDE-MASTER-HANDOFF.md)**. Start there for implementation.
+
 Continues directly from [DP7.2-CLAUDE-HANDOFF.md](DP7.2-CLAUDE-HANDOFF.md) (commit `e37b1651f5ecfd6f661fb9b6d19a5ce7bbbf10e5cfc13551c3720d5195300d44`).
 **Research-only scope upheld:** Zero production driver edits, zero firmware builds, zero flashing, zero MMIO writes, zero eFuse operations, zero undocumented SMC calls, zero overclocking, and zero reserved-memory reclamation.
 

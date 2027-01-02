@@ -39,7 +39,7 @@ Continues from [DP7.1-CLAUDE-HANDOFF.md](DP7.1-CLAUDE-HANDOFF.md). Pure static R
 - [DP7.2-UNKNOWN-MMIO.md](DP7.2-UNKNOWN-MMIO.md) — 14/14 undecoded DP7.1 regions resolved, 7 partial upgraded, 4 new blocks discovered, honest gap log
 - [DP7.2-UNZIPMEM.md](DP7.2-UNZIPMEM.md) — `NP-SCU + 0x954` disassembly, 0-caller audit, `down_Unzip`/`up_Unzip` software semaphore proof
 - [DP7.2-SMC-INVENTORY.md](DP7.2-SMC-INVENTORY.md) — complete BL31 `rt_svc_descs`, `ecnt_sip_svc`, `arm_arch_svc`, `std_svc`/PSCI, PLL table, MMIO map
-- [DP7.2-NPU-MEMORY-MAP.md](DP7.2-NPU-MEMORY-MAP.md) — Andes RV32IMC + PMA + internal `0x1ec0xxxx` fabric + GDMA ch0 proof + 39 MiB DRAM audit
+- [DP7.2-NPU-MEMORY-MAP.md](DP7.2-NPU-MEMORY-MAP.md) — MediaTek `MD32RV` RV32IMC + PMA + internal `0x1ec0xxxx` fabric + GDMA ch0 proof + 39 MiB DRAM audit
 - [DP7.2-RBUS-REVERSE.md](DP7.2-RBUS-REVERSE.md) — 33 decoded RBUS registers (`0x1fa000a0..0x1fa0014c`) + `cpu_top` (`0x1efbc800`) + contention safety
 - [DP7.2-MMIO-COVERAGE.json](DP7.2-MMIO-COVERAGE.json) — machine-readable v2 MMIO coverage matrix (`remaining_undecoded: 0`, `remaining_partial: 6`)
 - [DP7.2-CLAUDE-HANDOFF.md](DP7.2-CLAUDE-HANDOFF.md) — this handoff document
